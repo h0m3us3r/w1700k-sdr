@@ -23,7 +23,7 @@ import json
 import re
 import shutil
 
-from . import backup, config, nand as parts, stock
+from . import backup, config, nand as parts, port, stock
 from . import console as unit
 from .config import partitions
 from .console import StepFailed, command
@@ -107,6 +107,7 @@ def run(settings, output=None):
             raise StepFailed(f'{output} exists; a raw dump is never overwritten')
         dump_bytes = size + size // page * oob
         backup.set_network(console, settings)
+        port.for_serial(console, serial)
         print(f'  reading all {dump_bytes >> 20} MiB raw, ECC off (about two minutes, silent)')
         text = console.must_run(f'mtd read.raw.oob.dontskipbad spi-nand0 {BUFFER:#x} 0 '
                                 f'{size:#x}', limit=1800, heartbeat=15, about=100)

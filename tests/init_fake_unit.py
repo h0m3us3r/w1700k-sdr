@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'init'))
 from initkit.config import partitions  # noqa: E402
+import boards  # noqa: E402  platform/, which initkit.config put on the path
 from initkit.uart import MUTATING  # noqa: E402
 import init_fake_loadb  # noqa: E402
 
@@ -87,8 +88,10 @@ class FakeLine:
 class FakeUnit:
     def __init__(self, served, chip_bytes=0x420000, installed=False,
                  translation='vendor BBT/BMT', part=partitions.KV, stock_pool=None,
-                 loadb=True, line='clean', layout=None):
+                 loadb=True, line='clean', layout=None, serial=None, names_boards=True):
         self.served = Path(served)
+        # Whether the installed loader has `board_id` (one from before boards were told apart has not).
+        self.names_boards = names_boards
         # The partitions the installed loader was built with, as its `mtd list` names them.
         self.layout = dict(layout or partitions.GEOMETRY)
         # Stock's `loadb`: whether it has the command, the address a transfer is
@@ -119,7 +122,8 @@ class FakeUnit:
         self.buffer = ''
         # The vendor-logical NAND data: the dumper reads it, the restorer rewrites it.
         self.nand = bytearray(b'\xff' * chip_bytes)
-        self.nand[0x400000:0x400000 + len(IDENTITY)] = IDENTITY
+        identity = IDENTITY.replace(b'W1700KTEST0001', serial.encode()) if serial else IDENTITY
+        self.nand[0x400000:0x400000 + len(identity)] = identity
         self.nand[0x405000:0x405000 + len(CALIBRATION)] = CALIBRATION
         self.nand_writes = []          # (offset, length)
         self.catcher_armed = True
@@ -281,6 +285,18 @@ class FakeUnit:
         name, _, value = line[len('setenv '):].partition(' ')
         self.env[name] = value.strip("'")
         return '', 0
+
+    def any_run(self, line, words):
+        """`run board_id`, at the loader: the unit named from its identity, as the loader's script
+        does (tests/test_loader_update.py runs the script itself)."""
+        if self.state != 'loader' or words[1:] != ['board_id'] or not self.names_boards:
+            return f'## Error: "{" ".join(words[1:])}" not defined', 1
+        found = re.search(rb'serial_number=([^\n]*)', bytes(self.nand[0x400000:0x400800]))
+        self.env['board'] = boards.for_serial(found.group(1).decode()) if found else boards.UNKNOWN
+        return '', 0
+
+    def any_echo(self, line, words):
+        return re.sub(r'\$\{(\w+)\}', lambda name: self.env.get(name.group(1), ''), line[len('echo '):]), 0
 
     def any_printenv(self, line, words):
         return '\n'.join(f'{key}={value}' for key, value in self.env.items()), 0
