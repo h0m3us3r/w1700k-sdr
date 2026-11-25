@@ -69,6 +69,19 @@ class Fits(unittest.TestCase):
         self.assertEqual(its.count('algo = "sha256";'), 3)
         self.assertIn(f'load = <{images.KERNEL_LOAD:#x}>; ', its.replace('\n', ' '))
 
+    def test_linux_fit_source_has_a_configuration_for_each_boards_tree(self):
+        """One kernel and one ramdisk, a device tree a board: the W1700K's is the default."""
+        its = images.linux_fit('test', '/k', '/d', '/r', {'conf-w1701k': ('fdt-w1701k', '/d2')})
+        self.assertIn('default = "conf-sdr";', its)
+        self.assertIn('conf-sdr { kernel = "kernel"; fdt = "fdt"; ramdisk = "ramdisk"; };', its)
+        self.assertIn('conf-w1701k { kernel = "kernel"; fdt = "fdt-w1701k"; ramdisk = "ramdisk"; };', its)
+        self.assertEqual(its.count('algo = "sha256";'), 4)
+        self.assertEqual(its.count('type = "kernel"'), 1)
+        self.assertEqual(its.count('type = "ramdisk"'), 1)
+        sys.path.insert(0, str(ROOT / 'platform'))
+        import boards
+        self.assertEqual({board.fit_config for board in boards.ALL}, set(images.TREES))
+
     def test_stock_fits_carry_sha1_only(self):
         its = uboot.stock_fit('test', 'loader', 'payload', 'lzma', 'dtb')
         self.assertEqual(its.count('algo = "sha1";'), 2)
@@ -130,9 +143,11 @@ class BuiltImages(unittest.TestCase):
         tree = fdt.nodes((IMAGES / 'w1700k-system.itb').read_bytes())
         self.assertEqual(tree['/images/kernel']['data'], buildlib.KERNEL_IMAGE.read_bytes())
         self.assertEqual(tree['/images/fdt']['data'], buildlib.DTB.read_bytes())
+        self.assertEqual(tree['/images/fdt-w1701k']['data'], buildlib.DTB_W1701K.read_bytes())
+        self.assertEqual(fdt.string(tree['/configurations/conf-w1701k']['fdt']), 'fdt-w1701k')
         entries = cpio_entries(tree['/images/ramdisk']['data'])
         self.assertNotIn('rootfs.squashfs', entries)
-        for name in ('kernel', 'fdt', 'ramdisk'):
+        for name in ('kernel', 'fdt', 'fdt-w1701k', 'ramdisk'):
             node = tree[f'/images/{name}']
             self.assertEqual(tree[f'/images/{name}/hash-1']['value'],
                              hashlib.sha256(node['data']).digest())

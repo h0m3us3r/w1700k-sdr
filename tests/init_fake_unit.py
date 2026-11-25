@@ -236,7 +236,7 @@ class FakeUnit:
             self.state = 'restorer'
         elif b'loader' in image[:16]:
             self.state = 'loader-countdown'
-        elif b'recovery' in image[:16] and line.endswith('#conf-sdr'):
+        elif b'recovery' in image[:16] and line.endswith('#' + boards.fit_config(self.env.get('board', boards.UNKNOWN))):
             self.state = 'linux'
             self.buffer += 'W1700K_BOOT_READY\n/ # '
         else:

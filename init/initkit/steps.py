@@ -182,4 +182,4 @@ def boot_recovery(session):
     command(console, f'hash sha256 {layout.LOAD:#x} {size:#x}', expect=digest, limit=120)
     verify_fit(console, layout.LOAD, 'sha256')
     command(console, f"setenv bootargs '{layout.recovery_bootargs()}'", limit=20)
-    return unit.boot_linux(console, session.log, f'bootm {layout.LOAD:#x}#conf-sdr')
+    return unit.boot_linux(console, session.log, f'bootm {layout.LOAD:#x}#{port.fit_config(console)}')
