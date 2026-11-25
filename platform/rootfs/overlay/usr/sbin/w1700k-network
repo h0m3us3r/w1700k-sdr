@@ -2,7 +2,15 @@
 # SPDX-License-Identifier: MIT
 # Bring up the management and IQ export ports from /etc/w1700k/network.conf.
 set -u
-. /etc/w1700k/network.conf
+# Which interface is which is the board's, and the device tree this system was started with
+# is the board's (platform/boards.py: `tree`, `mgmt_if`): a W1701K has no port on the switch,
+# and its management port is the one its U-Boot uses. network.conf may name others.
+case "$(tr '\0' '\n' < "${W1700K_TREE:-/proc/device-tree}/compatible" 2>/dev/null | head -n 1)" in
+axon,w1701k-sdr) MGMT_IF=eth2 ;;
+*) MGMT_IF=lan3 ;;
+esac
+EXPORT_IF=eth1
+. "${W1700K_NETWORK_CONF:-/etc/w1700k/network.conf}"
 failed=0
 fail() { echo "w1700k-network: $*" >&2; failed=1; }
 
