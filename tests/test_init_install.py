@@ -94,6 +94,63 @@ class Bench(unittest.TestCase):
         self.fail(f'no command matches {pattern!r}')
 
 
+class Port(Bench):
+    """Which of U-Boot's Ethernet devices a transfer goes by is the board's (platform/boards.py),
+    made the active device before the first transfer of each of our U-Boots: a W1701K's ports
+    are on the SoC's SerDes, where the other boards send through its switch, and the dumper that
+    could only use the switch read a W1701K's NAND and could not send it."""
+
+    def chosen(self, state, transfer):
+        """The device made active in `state`, which must be before its first `transfer` there."""
+        lines = self.commands(state)
+        first = next(number for number, line in enumerate(lines) if line.startswith(transfer))
+        made = [(number, line) for number, line in enumerate(lines) if 'setenv ethact ' in line]
+        self.assertTrue(made, f'no device was chosen at the {state}')
+        self.assertLess(made[0][0], first, f'chosen after the first {transfer}')
+        for _, line in made:
+            self.assertRegex(line, r'^setenv ethact \S+; setenv ethrotate no$',
+                             'and U-Boot is never left to go round the others')
+        devices = {line.split()[2].rstrip(';') for _, line in made}
+        self.assertEqual(len(devices), 1)
+        return devices.pop()
+
+    def test_a_w1700k_sends_by_the_switch(self):
+        self.make_unit()
+        self.assertEqual(self.install(), 0)
+        self.assertEqual(self.chosen('dumper', 'tftpput'), 'airoha-gdm1')
+        self.assertEqual(self.chosen('loader', 'tftpboot'), 'airoha-gdm1')
+
+    def test_a_w1701k_sends_by_the_port_stock_started(self):
+        self.make_unit(serial='W1701KTEST0001')
+        self.assertEqual(self.install(), 0)
+        self.assertEqual(self.chosen('dumper', 'tftpput'), 'airoha-gdm4')
+        self.assertEqual(self.chosen('loader', 'tftpboot'), 'airoha-gdm4')
+        self.assertIn('run board_id', self.commands('loader'), 'the loader is asked its name for the unit')
+
+    def test_an_update_asks_the_loader_too(self):
+        for serial, device in (('W1700KTEST0001', 'airoha-gdm1'), ('XR1710GTEST0001', 'airoha-gdm1'),
+                               ('W1701KTEST0001', 'airoha-gdm4'), ('ZZ9000TEST0001', 'airoha-gdm1')):
+            with self.subTest(serial=serial):
+                self.settings.data_dir = self.work / serial     # a run's log is named by the second
+                self.make_unit(installed=True, serial=serial)
+                self.assertEqual(self.flash(fit=True), 0)
+                self.assertEqual(self.chosen('loader', 'tftpboot'), device)
+
+    def test_a_loader_that_names_no_board_is_sent_to_by_the_switch(self):
+        """One from before boards were told apart has no `board_id`, and ran on the W1700K alone."""
+        self.make_unit(installed=True, names_boards=False)
+        self.assertEqual(self.flash(fit=True), 0)
+        self.assertEqual(self.chosen('loader', 'tftpboot'), 'airoha-gdm1')
+
+    def test_the_table_has_a_device_for_every_board_and_for_none(self):
+        sys.path.insert(0, str(ROOT / 'platform'))
+        import boards
+        self.assertEqual({board.key: board.uboot_port for board in boards.ALL},
+                         {'w1700k': 'airoha-gdm1', 'xr1710g': 'airoha-gdm1', 'w1701k': 'airoha-gdm4'})
+        self.assertEqual(boards.uboot_port(boards.UNKNOWN), 'airoha-gdm1')
+        self.assertEqual(boards.uboot_port('a-board-a-newer-loader-names'), 'airoha-gdm1')
+
+
 class Install(Bench):
     def test_a_stock_unit_is_backed_up_and_installed(self):
         unit = self.make_unit()

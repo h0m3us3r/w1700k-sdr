@@ -8,7 +8,7 @@ the run at once; every step can be repeated.
 from pathlib import Path
 import shutil
 
-from . import config, console as unit, layout, nand as parts, stock
+from . import config, console as unit, layout, nand as parts, port, stock
 from .console import StepFailed, command, verify_fit
 from .log import sha256_file
 
@@ -25,6 +25,7 @@ def loader_network(session):
     command(session.console, f'setenv ipaddr {settings.device_ip}; '
                              f'setenv serverip {settings.host_ip}; '
                              f'setenv tftpdstp {settings.transfer_port}', limit=20)
+    port.at_loader(session.console)
 
 
 def padded_loader(session):

@@ -31,7 +31,7 @@ to the host, and NAND blocks that already hold the backup are not rewritten.
 import gzip
 import re
 
-from . import backup, config, nand as parts, stock
+from . import backup, config, nand as parts, port, stock
 from . import console as unit
 from .config import partitions
 from .console import StepFailed, command
@@ -110,7 +110,9 @@ def check_unit(session, accept_untested=False):
     if 'writeable' not in listing:
         raise StepFailed('the restorer does not report the chip writable:\n' + listing[-600:])
     parts.check_pool(nand, console.view(), listing, verb='restore')
-    return backup.read_serial(console), nand
+    serial = backup.read_serial(console)
+    port.for_serial(console, serial)
+    return serial, nand
 
 
 def choose_backup(settings, serial, backup_path=None, expected=None, force=False):

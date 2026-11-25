@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import shutil
 
+from . import port
 from .config import partitions
 from .console import StepFailed
 from .log import sha256_file
@@ -173,6 +174,7 @@ def dump(console, log, settings, served_dir, unit_directory, serial):
     if target.exists():
         raise StepFailed(f'{target} exists; a backup is never overwritten')
     set_network(console, settings)
+    port.for_serial(console, serial)
     check_translated(list_chip(console, log, 'mtd-list-dump.txt'))
     print('  reading the NAND data (about a minute, silent)')
     text = console.must_run(f'mtd read.dontskipbad spi-nand0 {DUMP_BUFFER:#x} 0 '
