@@ -85,6 +85,10 @@ Every quarter of a second `w1700k-led` looks at what the unit knows of itself:
 `w1700k-led /dev/w1700k-sdr --status` prints the first three and the look that goes with it;
 `--demo` walks through every look, and `--show H S B` sets one colour.
 
+On a unit whose radio does not answer there is no `/dev/w1700k-sdr`, and the LED is reached
+through `/dev/w1700k-led`, which the driver has either way: the unit's startup uses it then,
+and the LED says what it can without a radio (the link, and the reset button).
+
 ## How it shows it
 
 Colours are hue, saturation and brightness (`kernel/w1700k_sdr/ledd.h`). Every look is a colour

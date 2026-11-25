@@ -271,6 +271,9 @@ struct w1700k_sdr_ctl {
  * board, not to the MT7996: the call works whatever the radio and a stream are
  * doing, and the LED keeps its levels when the module is replaced. What the
  * LED says is w1700k-led's business (kernel/w1700k_sdr/ledd.h).
+ *
+ * The module also has it at /dev/w1700k-led, which is there whether or not an
+ * MT7996 answered and takes GET_INFO (this capability alone) and this call.
  */
 struct w1700k_sdr_led {
 	__u8 red, green, blue, white;
