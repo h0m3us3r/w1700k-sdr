@@ -67,7 +67,7 @@ LZMA_DICTIONARY = 0x800000
 ENABLED = ('AN7581_W1700K_SDR', 'POSITION_INDEPENDENT', 'LINUX_KERNEL_IMAGE_HEADER',
            'OF_SEPARATE', 'FIT', 'SHA256', 'CMD_BOOTM', 'CMD_MTD', 'CMD_UBI',
            'CMD_TFTPBOOT', 'CMD_HASH', 'AUTOBOOT', 'MTD_SPI_NAND', 'AIROHA_BMT',
-           'AIROHA_BMT_WRITE', 'MTD_UBI', 'AIROHA_SNFI_SPI', 'AIROHA_ETH',
+           'AIROHA_BMT_WRITE', 'MTD_UBI', 'AIROHA_SNFI_SPI', 'AIROHA_ETH', 'PCS_AIROHA_AN7581',
            'ENV_IS_IN_UBI', 'ENV_REDUNDANT', 'CMD_SAVEENV', 'BOOTCOUNT_LIMIT',
            'BOOTCOUNT_ENV',
            # the staged root update (update_apply in the environment): a file from the
