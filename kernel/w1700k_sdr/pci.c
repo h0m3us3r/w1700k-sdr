@@ -1087,6 +1087,40 @@ static const struct pci_device_id sdr_ids_table[] = {
 };
 MODULE_DEVICE_TABLE(pci, sdr_ids_table);
 
+/*
+ * The LED's own device, /dev/w1700k-led: there with the module, whether or not an MT7996
+ * answers (a board whose radio is absent or silent has its LED all the same, and no
+ * /dev/w1700k-sdr to reach it by). It takes the identity call and the LED call, and nothing
+ * else.
+ */
+static long sdr_led_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	static const struct w1700k_sdr_info info = {
+		.abi_version = W1700K_SDR_ABI_VERSION, .capabilities = W1700K_SDR_CAP_LED,
+	};
+	void __user *user = (void __user *)arg;
+
+	if (cmd == W1700K_SDR_GET_INFO)
+		return copy_to_user(user, &info, sizeof(info)) ? -EFAULT : 0;
+	if (cmd != W1700K_SDR_LED)
+		return -ENOTTY;
+	if (!capable(CAP_SYS_RAWIO))
+		return -EPERM;
+	return sdr_do_led(user);
+}
+
+static const struct file_operations sdr_led_fops = {
+	.owner = THIS_MODULE, .unlocked_ioctl = sdr_led_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl = compat_ptr_ioctl,
+#endif
+};
+
+static struct miscdevice sdr_led_misc = {
+	.minor = MISC_DYNAMIC_MINOR, .name = "w1700k-led", .fops = &sdr_led_fops, .mode = 0600,
+};
+static bool sdr_led_misc_up;
+
 static struct pci_driver sdr_driver = {
 	.name = "w1700k_sdr", .id_table = sdr_ids_table,
 	.probe = sdr_probe, .remove = sdr_remove,
@@ -1096,16 +1130,27 @@ static int __init sdr_init(void)
 {
 	int ret;
 
-	sdr_led_init(&sdr_led);		/* without it the receiver works all the same */
+	/* Without the LED, or its device, the receiver works all the same. */
+	if (!sdr_led_init(&sdr_led)) {
+		ret = misc_register(&sdr_led_misc);
+		sdr_led_misc_up = !ret;
+		if (ret)
+			pr_warn("w1700k_sdr: no /dev/w1700k-led (%d)\n", ret);
+	}
 	ret = pci_register_driver(&sdr_driver);
-	if (ret)
+	if (ret) {
+		if (sdr_led_misc_up)
+			misc_deregister(&sdr_led_misc);
 		sdr_led_exit(&sdr_led);
+	}
 	return ret;
 }
 
 static void __exit sdr_exit(void)
 {
 	pci_unregister_driver(&sdr_driver);
+	if (sdr_led_misc_up)
+		misc_deregister(&sdr_led_misc);
 	sdr_led_exit(&sdr_led);
 }
 
