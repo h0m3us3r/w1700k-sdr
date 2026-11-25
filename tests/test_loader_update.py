@@ -617,13 +617,15 @@ class BoardName(GpsReceiver):
         sys.path.insert(0, str(ROOT / 'platform'))
         import boards
         for serial in ('W1700KTEST0001', 'W1700K2TEST0001', 'XR1710GTEST0001', 'XR1710G', 'W1700K', 'W1700L000001',
-                       'XR1710H000001', 'XR1710', 'xr1710gtest0001', 'GTK0000000001', 'AXR1710GTEST0001'):
+                       'XR1710H000001', 'XR1710', 'xr1710gtest0001', 'GTK0000000001', 'AXR1710GTEST0001',
+                       'W1701KTEST0001', 'W1701K', 'W1701L000001', 'W1701', 'w1701ktest0001', 'W1702KTEST0001'):
             with self.subTest(serial=serial):
                 self.identity(serial)
                 self.assertEqual(self.named(), boards.for_serial(serial))
         self.assertEqual({boards.for_serial('W1700KTEST0001'), boards.for_serial('W1700K2TEST0001')}, {'w1700k'},
                          'a serial does not tell a W1700K2 from a W1700K')
         self.assertEqual(boards.for_serial('XR1710GTEST0001'), 'xr1710g')
+        self.assertEqual(boards.for_serial('W1701KTEST0001'), 'w1701k', 'which a W1700K\'s test does not take')
 
     def test_the_loader_knows_the_prefixes_the_table_lists(self):
         sys.path.insert(0, str(ROOT / 'platform'))
@@ -652,6 +654,33 @@ class BoardName(GpsReceiver):
         self.assertEqual(self.led_or_receiver_line(), (True, True))
         self.assertEqual(self.register('DATA'), 0x00004800, 'and no other line is touched')
         self.assertEqual(self.register('DIRECTION'), 0x10400000)
+
+    def test_on_a_w1701k_the_line_is_let_go_again(self):
+        """On that board the line is an input that something else holds high (docs/boards/w1701k.md):
+        `gps_off` drove it low before the unit could be named; once it is, the line is no output
+        any more, in either register that makes it one, and no other line is touched."""
+        self.identity('W1701KTEST0001')
+        self.assertEqual(self.named(), 'w1701k')
+        self.assertFalse(self.register('ENABLE') & 0x800, 'not enabled as an output')
+        self.assertEqual(self.register('ENABLE'), self.AS_THE_BOARD_COMES_UP['ENABLE'])
+        self.assertEqual(self.register('DIRECTION'), self.AS_THE_BOARD_COMES_UP['DIRECTION'], 'nor an output by its direction')
+        self.assertEqual(self.register('DATA') & ~0x800, self.AS_THE_BOARD_COMES_UP['DATA'] & ~0x800)
+        script = (self.model / 'env' / 'board_w1701k').read_text()
+        self.assertLess(script.index('0x1fbf0278'), script.index('0x1fbf0260'), 'the drive goes before the direction')
+        self.assertNotIn('0x1fbf0270', script, 'the level is nothing to an input')
+
+    def test_what_the_loader_does_with_the_line_is_what_the_table_says(self):
+        sys.path.insert(0, str(ROOT / 'platform'))
+        import boards
+        seen = {}
+        for board in boards.ALL:
+            self.identity(board.serial_prefix + 'TEST0001')
+            self.assertEqual(self.named(), board.key)
+            output, level = self.led_or_receiver_line()
+            seen[board.key] = 'input' if not output else 'high' if level else 'low'
+        self.assertEqual(seen, {board.key: board.line_43 for board in boards.ALL})
+        self.assertEqual({board.line_43 for board in boards.ALL if board.gps_line is not None}, {'low'},
+                         'a receiver\'s power stays off')
 
     def test_a_unit_that_cannot_be_named_is_taken_for_one_with_a_receiver(self):
         """Erased flash, a partition that cannot be read, an identity with no serial, a serial of
