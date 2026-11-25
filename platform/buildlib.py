@@ -27,6 +27,8 @@ CROSS_COMPILE = str(HOST_BIN / 'aarch64-buildroot-linux-musl-')
 LINUX_OUT = BUILD / 'linux'
 KERNEL_IMAGE = LINUX_OUT / 'arch/arm64/boot/Image'
 DTB = LINUX_OUT / 'sdr/an7581-w1700k-sdr.dtb'
+# The W1701K's tree: the same kernel and root, started with it on that board (platform/boards.py).
+DTB_W1701K = LINUX_OUT / 'sdr/an7581-w1701k-sdr.dtb'
 ROOTFS_IMAGE = BUILDROOT_OUT / 'images/rootfs.squashfs'
 MKIMAGE = BUILD / 'mkimage/tools/mkimage'
 

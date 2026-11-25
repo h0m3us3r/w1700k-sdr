@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Axon W1701K: the W1700K's tree with this board's Ethernet (docs/boards/w1701k.md).
+ *
+ * Everything else is the W1700K's and is taken from its tree as it stands: the SoC, the
+ * flash and its partitions, the radio's two PCIe ports, the board monitor, the button. The
+ * same kernel and root run on both; the loader, which names the unit from its serial,
+ * starts the system with this tree on a W1701K (the FIT's `conf-w1701k`).
+ */
+#include "an7581-w1700k-sdr.dts"
+
+/ {
+	model = "Axon W1701K SDR persistent development system";
+	compatible = "axon,w1701k-sdr", "airoha,an7581", "airoha,en7581";
+};
+
+/*
+ * Nothing is wired to the SoC's switch on this board: its four 1 GbE PHYs answer on the bus
+ * and reach no connector. The switch itself stays, since the two ports' PHYs are on its MDIO
+ * bus.
+ */
+&gsw_port1 {
+	status = "disabled";
+};
+
+&gsw_phy1 {
+	status = "disabled";
+};
+
+&gsw_port2 {
+	status = "disabled";
+};
+
+&gsw_phy2 {
+	status = "disabled";
+};
+
+/*
+ * The two 2.5 GbE ports: an EN8811H on each SerDes, 2500base-x on its host side whatever its
+ * line runs at, neither lane inverted (the PHYs' own polarity word under stock is the
+ * driver's default). The PHY at 14 is on the Ethernet SerDes, GDM4: it is the one stock
+ * U-Boot starts, its reset on GPIO 46 [measured]. The PHY at 15 is on the PON SerDes, GDM2;
+ * its reset line is not known, and it is found out of reset. Each runs nothing until the
+ * driver has given it its firmware, which the kernel has built in.
+ */
+/delete-node/ &phy5;
+/delete-node/ &phy8;
+
+&mdio {
+	phy14: ethernet-phy@e {
+		compatible = "ethernet-phy-id03a2.a411";
+		reg = <14>;
+		reset-gpios = <&en7581_pinctrl 46 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <10000>;
+		reset-deassert-us = <20000>;
+	};
+
+	phy15: ethernet-phy@f {
+		compatible = "ethernet-phy-id03a2.a411";
+		reg = <15>;
+	};
+};
+
+&gdm2 {
+	/delete-property/ managed;
+	phy-handle = <&phy15>;
+	phy-mode = "2500base-x";
+};
+
+&gdm4 {
+	/delete-property/ managed;
+	phy-handle = <&phy14>;
+	phy-mode = "2500base-x";
+};

@@ -30,8 +30,48 @@ LINKED = ('airoha_probe', 'mtk_pcie_probe', 'an7581_phy_probe', 'airoha_snand_pr
           'spinand_probe', 'ubi_attach_mtd_dev', 'ubifs_read_superblock',
           'sdr_bmt_attach', 'airoha_bmt_translate', 'airoha_bmt_transaction_recover',
           'airoha_bmt_publish', 'rtl826x_probe', 'rtl8261x_probe', 'rtl8261x_config_init',
-          '_fw_rtl8261n_bin_bin', '_fw_rtl_nic_rtl8261c_bin_bin', 'w25n04lv_ooblayout_ecc')
+          '_fw_rtl8261n_bin_bin', '_fw_rtl_nic_rtl8261c_bin_bin', 'w25n04lv_ooblayout_ecc',
+          'en8811h_probe', '_fw_airoha_EthMD32_dm_bin_bin', '_fw_airoha_EthMD32_DSP_bin_bin')
 NOT_LINKED = ('mtk_bmt_attach', 'airoha_npu_probe')
+
+# (MAC, PCS, PHY label, MDIO address, reset GPIO or None) of the W1701K's two 2.5 GbE ports
+# (docs/boards/w1701k.md): GDM4's PHY is the one stock U-Boot starts.
+TWO_POINT_FIVE = (('gdm2', 'pon_pcs', 'phy15', 15, None), ('gdm4', 'eth_pcs', 'phy14', 14, 46))
+EN8811H = 'ethernet-phy-id03a2.a411'
+
+
+def w1701k(dtb, w1700k_dtb):
+    """The W1701K's tree: the W1700K's, with two EN8811H ports at 2500base-x and no switch port."""
+    tree, base = fdt.nodes(dtb), fdt.nodes(w1700k_dtb)
+    symbols = tree['/__symbols__']
+
+    def node(label):
+        return tree[fdt.string(symbols[label])]
+
+    require(fdt.strings(tree['/']['compatible'])[0] == 'axon,w1701k-sdr', 'W1701K DTB: wrong board compatible')
+    require(tree['/chosen']['bootargs'] == base['/chosen']['bootargs'],
+            'W1701K DTB: boot arguments differ from the W1700K tree\'s')
+    for label in ('pcie0', 'pcie2', 'eth', 'gdm1', 'gdm2', 'gdm4', 'pon_pcs', 'eth_pcs', 'switch', 'i2c0', 'snfi'):
+        require(fdt.string(node(label).get('status', b'okay\0')) == 'okay', f'W1701K DTB: {label} is not enabled')
+    for label in DISABLED + ('gsw_port1', 'gsw_port2', 'gsw_phy1', 'gsw_phy2'):
+        require(fdt.string(node(label).get('status', b'okay\0')) == 'disabled',
+                f'W1701K DTB: {label} is not disabled')
+    require('phy5' not in symbols and 'phy8' not in symbols, 'W1701K DTB: a 10 GbE PHY is described')
+    for mac, pcs, phy, address, reset in TWO_POINT_FIVE:
+        require(node(mac)['phy-mode'] == b'2500base-x\0' and 'managed' not in node(mac) and
+                node(mac)['phy-handle'] == node(phy)['phandle'] and
+                node(mac)['pcs-handle'] == node(pcs)['phandle'] and
+                fdt.cells(node(phy)['reg']) == [address] and
+                fdt.strings(node(phy)['compatible']) == [EN8811H],
+                f'W1701K DTB: 2.5 GbE port {mac} is not wired to the EN8811H at {address}')
+        held = fdt.cells(node(phy)['reset-gpios'])[1:] if 'reset-gpios' in node(phy) else None
+        require(held == ([reset, 1] if reset is not None else None),
+                f'W1701K DTB: the PHY at {address} has the wrong reset line')
+    # The flash is the W1700K's: the same partitions at the same places.
+    for path in base:
+        if '/partitions' in path:
+            require(tree.get(path) == base[path], f'W1701K DTB: {path} differs from the W1700K tree\'s')
+
 
 
 def board(dtb):

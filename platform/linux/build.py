@@ -22,7 +22,7 @@ import urllib.request
 
 UNIT = Path(__file__).resolve().parent
 sys.path.insert(0, str(UNIT.parent))
-from buildlib import (BUILD, CROSS_COMPILE, DOWNLOADS, DTB, KERNEL_IMAGE, LINUX_OUT, LOGS,
+from buildlib import (BUILD, CROSS_COMPILE, DOWNLOADS, DTB, DTB_W1701K, KERNEL_IMAGE, LINUX_OUT, LOGS,
                       SRC, apply_patches, build_env, copy_if_changed, jobs,
                       kconfig, main_guard, mark_prepared, patch_stamp, prepared,
                       require, run, sha256_file, sources, write_if_changed)
@@ -35,6 +35,8 @@ FIRMWARE_DIR = BUILD / 'linux-firmware'
 PHY_FIRMWARE = FIRMWARE_DIR / 'rtl8261n.bin'
 # The kernel's name for it; the RTL8261CE driver requests it by this path.
 CE_FIRMWARE = FIRMWARE_DIR / 'rtl_nic/rtl8261c.bin'
+# The W1701K's two 2.5 GbE PHYs, as the kernel's driver names their two files.
+EN8811H_FIRMWARE = FIRMWARE_DIR / 'airoha'
 LOG = LOGS / 'linux.log'
 # OpenWrt's kernel patch series, applied in this order before ours.
 OPENWRT_PATCH_DIRS = ('target/linux/generic/backport-6.18',
@@ -58,6 +60,7 @@ PROJECT_FILES = {
                                      'airoha_bmt_mtd_write.h')},
 }
 DTS = UNIT / 'dts/an7581-w1700k-sdr.dts'
+DTS_W1701K = UNIT / 'dts/an7581-w1701k-sdr.dts'
 
 
 def local_patches():
@@ -150,6 +153,27 @@ def ce_firmware():
     shutil.copyfile(cached, CE_FIRMWARE)
 
 
+def en8811h_firmware():
+    """airoha/EthMD32.dm.bin and airoha/EthMD32.DSP.bin, the EN8811H's firmware, built into
+    the kernel.
+
+    The W1701K's two 2.5 GbE ports are EN8811H PHYs, which run nothing until they are given
+    these two files: stock U-Boot gives its own copy to the one PHY it starts, and the second
+    port has no link under any system that does not load them. The kernel's driver asks for
+    them when a PHY is first configured, which is before any root is mounted. Airoha's files
+    from linux-firmware (redistributable: its LICENSE.airoha), pinned by commit and each
+    checked against its hash.
+    """
+    pin = sources()['en8811h']
+    for name, digest in pin['files'].items():
+        target = EN8811H_FIRMWARE / name
+        if target.is_file() and sha256_file(target) == digest:
+            continue
+        cached = fetch.download(pin['url'] + name, digest, name=f'en8811h-{name}')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(cached, target)
+
+
 def kernel_make(*targets):
     run(['make', '-C', LINUX_SRC, f'O={LINUX_OUT}', 'ARCH=arm64',
          f'CROSS_COMPILE={CROSS_COMPILE}', f'-j{jobs()}', *targets],
@@ -171,16 +195,17 @@ def configure():
     require(not dropped, 'Kconfig dropped requested settings: ' + ', '.join(dropped))
 
 
-def device_tree(openwrt):
-    """Preprocess and compile the board DTS against OpenWrt's SoC include."""
+def device_tree(openwrt, dts=DTS, dtb=DTB):
+    """Preprocess and compile a board DTS against OpenWrt's SoC include."""
     kernel_make('scripts_dtc')
-    out = DTB.parent
+    out = dtb.parent
     out.mkdir(parents=True, exist_ok=True)
-    preprocessed = out / 'an7581-w1700k-sdr.dts.tmp'
+    preprocessed = out / (dts.name + '.tmp')
     run([CROSS_COMPILE + 'gcc', '-E', '-nostdinc', '-undef', '-D__DTS__',
          '-x', 'assembler-with-cpp', '-I', LINUX_SRC / 'include',
-         '-I', openwrt / OPENWRT_DTS, DTS, '-o', preprocessed], env=build_env(), log=LOG)
-    run([LINUX_OUT / 'scripts/dtc/dtc', '-@', '-I', 'dts', '-O', 'dtb', '-o', DTB,
+         '-I', openwrt / OPENWRT_DTS, '-I', dts.parent, dts, '-o', preprocessed],
+        env=build_env(), log=LOG)
+    run([LINUX_OUT / 'scripts/dtc/dtc', '-@', '-I', 'dts', '-O', 'dtb', '-o', dtb,
          preprocessed], log=LOG)
 
 
@@ -191,10 +216,13 @@ def main():
     openwrt = prepare_source()
     phy_firmware(openwrt)
     ce_firmware()
+    en8811h_firmware()
     configure()
     kernel_make('Image', 'modules')
     device_tree(openwrt)
     board_check.board(DTB.read_bytes())
+    device_tree(openwrt, DTS_W1701K, DTB_W1701K)
+    board_check.w1701k(DTB_W1701K.read_bytes(), DTB.read_bytes())
     board_check.linked((LINUX_OUT / 'System.map').read_text())
     print(f'linux: {KERNEL_IMAGE} ({KERNEL_IMAGE.stat().st_size} bytes), {DTB}')
     return 0
