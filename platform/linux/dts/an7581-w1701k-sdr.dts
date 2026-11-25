@@ -39,9 +39,9 @@
  * The two 2.5 GbE ports: an EN8811H on each SerDes, 2500base-x on its host side whatever its
  * line runs at, neither lane inverted (the PHYs' own polarity word under stock is the
  * driver's default). The PHY at 14 is on the Ethernet SerDes, GDM4: it is the one stock
- * U-Boot starts, its reset on GPIO 46 [measured]. The PHY at 15 is on the PON SerDes, GDM2;
- * its reset line is not known, and it is found out of reset. Each runs nothing until the
- * driver has given it its firmware, which the kernel has built in.
+ * U-Boot starts, its reset on GPIO 46 [measured]. The PHY at 15 is on the PON SerDes, GDM2,
+ * its reset on GPIO 27 [measured]. Each runs nothing until the driver has given it its
+ * firmware, which the kernel has built in.
  */
 /delete-node/ &phy5;
 /delete-node/ &phy8;
@@ -55,9 +55,14 @@
 		reset-deassert-us = <20000>;
 	};
 
+	/* Stock pulses this line, and line 46, before it loads either PHY's firmware. Without
+	 * a reset before the load this PHY links at 100 and 1000 and never at 2500 [measured]. */
 	phy15: ethernet-phy@f {
 		compatible = "ethernet-phy-id03a2.a411";
 		reg = <15>;
+		reset-gpios = <&en7581_pinctrl 27 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <10000>;
+		reset-deassert-us = <20000>;
 	};
 };
 

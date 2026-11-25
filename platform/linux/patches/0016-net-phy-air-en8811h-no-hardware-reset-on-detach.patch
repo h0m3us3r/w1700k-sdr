@@ -1,0 +1,32 @@
+SPDX-License-Identifier: GPL-2.0-only
+Subject: [PATCH] net: phy: air_en8811h: no hardware reset when the PHY is detached
+
+The EN8811H runs firmware that the driver loads once, in .probe(). When a
+network device is closed, phylib detaches the PHY and asserts its reset line,
+if it has one, and at the next open .config_init() only restarts the PHY's
+MCU: the firmware is not loaded again. A PHY reset that way came back
+negotiating as before and passing nothing. [measured on a W1701K, the PHY on
+the PON SerDes at 2500 Mbit/s: after `ip link set down; up` the link was up
+at 2500 in 12 of 12 cycles and a ping was answered in 1; with the driver
+bound again before each `up`, so that the firmware was loaded after the
+reset, 9 of 9 were answered. In the state that passes nothing, the PHY's
+count of its host side regaining sync kept rising. With this patch 12 of 12
+cycles were answered on that port, and 12 of 12 on the other, at 1000.]
+
+PHY_DETACH_NO_HW_RESET is the flag for a PHY whose firmware does not outlast
+a reset (as21xxx sets it): the reset line is then used when the PHY is
+registered, before the firmware is loaded, and not after.
+---
+--- a/drivers/net/phy/air_en8811h.c
++++ b/drivers/net/phy/air_en8811h.c
+@@ -1214,6 +1214,10 @@
+ {
+ 	PHY_ID_MATCH_MODEL(EN8811H_PHY_ID),
+ 	.name			= "Airoha EN8811H",
++	/* The firmware is loaded once, in .probe(): a hardware reset after
++	 * that leaves a PHY that links and passes nothing.
++	 */
++	.flags			= PHY_DETACH_NO_HW_RESET,
+ 	.probe			= en8811h_probe,
+ 	.get_features		= en8811h_get_features,
+ 	.config_init		= en8811h_config_init,
