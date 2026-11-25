@@ -22,7 +22,20 @@ The one thing that depends on the board is done when the unit starts:
   W1700K: the chip does nothing unasked, so a board that cannot be named loses
   nothing by being left alone, and a line whose use is not known is not driven.
 
-A unit whose identity cannot be read, or whose serial begins with neither name,
+Axon's W1701K is the same platform with other Ethernet (docs/boards/w1701k.md):
+two 2.5 GbE ports on the SoC's SerDes and none on its switch, no GPS receiver
+and no low-power radio. The same images run on it, and two things depend on it:
+
+  Line 43 is not this board's to drive: under stock U-Boot it is an input that
+  reads high, held there by something that is not known. The loader, which has
+  driven it low before it could name the unit, makes it an input again as soon
+  as it has.
+
+  U-Boot reaches a host through `airoha-gdm4` there, the SerDes port whose PHY
+  stock U-Boot has started, and through `airoha-gdm1`, the switch, on the other
+  boards (`uboot_port`; the install tools make it the active device).
+
+A unit whose identity cannot be read, or whose serial begins with none of these names,
 is `unknown` and is treated as a W1700K for the GPS receiver (and left alone for
 the low-power radio). A serial does not tell a W1700K from a
 W1700K2 (one of each kind has been seen, and a W1700K2's begins "W1700K2" as a
@@ -46,15 +59,35 @@ class Board:
     # LE, Zigbee/Thread), which the loader holds low unless the owner's switch says on; None on
     # a board without that chip, where the line is left alone.
     efr32_reset_line: 'int | None'
+    # What the loader leaves line 43 as once it has named the unit: 'low', still driven low
+    # (the receiver's power, off); 'high', driven high (a port LED, out); 'input', let go.
+    line_43: str = 'low'
+    # The U-Boot Ethernet device a transfer goes by on this board.
+    uboot_port: str = 'airoha-gdm1'
 
 
 W1700K = Board('w1700k', 'W1700K', 'W1700K', gps_line=43, efr32_reset_line=24)
 # GPIO 43 is the green LED of a 1 GbE port here, lit when low [measured on a unit:
 # stock's device tree and its kernel's GPIO table].
 # No such chip on the board [photo], and what GPIO 24 does there is not known.
-XR1710G = Board('xr1710g', 'XR1710G', 'XR1710G', gps_line=None, efr32_reset_line=None)
-ALL = (W1700K, XR1710G)
+XR1710G = Board('xr1710g', 'XR1710G', 'XR1710G', gps_line=None, efr32_reset_line=None, line_43='high')
+# Line 43 is an input that reads high under stock U-Boot, and its two Ethernet ports are on the
+# SerDes [measured on a unit: the GPIO registers at stock's prompt, and a transfer by each port].
+W1701K = Board('w1701k', 'W1701K', 'W1701K', gps_line=None, efr32_reset_line=None, line_43='input',
+               uboot_port='airoha-gdm4')
+ALL = (W1700K, XR1710G, W1701K)
 UNKNOWN = 'unknown'
+
+
+def named(key):
+    """The board of that name, or None: `unknown`, and a name from a loader that knows more boards."""
+    return next((board for board in ALL if board.key == key), None)
+
+
+def uboot_port(key):
+    """The U-Boot Ethernet device for a unit the loader named `key`; the switch's for one it could not."""
+    board = named(key)
+    return board.uboot_port if board else Board.uboot_port
 
 
 def for_serial(serial):

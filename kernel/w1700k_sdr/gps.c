@@ -23,7 +23,7 @@
  * That is the W1700K. The same loader and root run on the XR1710G, which has no receiver:
  * line 43 there is the green LED of a 1 GbE port. The loader tells the board from the serial
  * number in the unit's factory identity and hands its name to the system in the device tree
- * (`/chosen/w1700k,board`: w1700k, xr1710g or unknown); on the XR1710G it puts the LED out
+ * (`/chosen/w1700k,board`: w1700k, xr1710g, w1701k or unknown); on the XR1710G it puts the LED out
  * again after `gps_off`. On a board named as one without a receiver this does nothing and
  * says so, whatever it was asked. A board the loader could not name is treated as a W1700K.
  */
@@ -45,7 +45,7 @@ enum { OFF, ON, STATUS };
 #endif
 
 /* Boards this system runs on that carry no GPS receiver (platform/boards.py: gps_line None). */
-static const char *const no_receiver[] = { "xr1710g" };
+static const char *const no_receiver[] = { "xr1710g", "w1701k" };
 
 /* The board's name if it is one without a receiver, else NULL: also where no name was handed
  * over (a loader from before boards were told apart, which ran on the W1700K alone). */
