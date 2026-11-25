@@ -34,9 +34,10 @@ LINKED = ('airoha_probe', 'mtk_pcie_probe', 'an7581_phy_probe', 'airoha_snand_pr
           'en8811h_probe', '_fw_airoha_EthMD32_dm_bin_bin', '_fw_airoha_EthMD32_DSP_bin_bin')
 NOT_LINKED = ('mtk_bmt_attach', 'airoha_npu_probe')
 
-# (MAC, PCS, PHY label, MDIO address, reset GPIO or None) of the W1701K's two 2.5 GbE ports
-# (docs/boards/w1701k.md): GDM4's PHY is the one stock U-Boot starts.
-TWO_POINT_FIVE = (('gdm2', 'pon_pcs', 'phy15', 15, None), ('gdm4', 'eth_pcs', 'phy14', 14, 46))
+# (MAC, PCS, PHY label, MDIO address, reset GPIO) of the W1701K's two 2.5 GbE ports
+# (docs/boards/w1701k.md): GDM4's PHY is the one stock U-Boot starts. Each PHY needs its
+# reset before its firmware is loaded: without it GDM2's never links at 2500.
+TWO_POINT_FIVE = (('gdm2', 'pon_pcs', 'phy15', 15, 27), ('gdm4', 'eth_pcs', 'phy14', 14, 46))
 EN8811H = 'ethernet-phy-id03a2.a411'
 
 
