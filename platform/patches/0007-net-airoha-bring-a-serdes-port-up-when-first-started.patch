@@ -1,0 +1,93 @@
+SPDX-License-Identifier: GPL-2.0+
+Subject: [PATCH] net: airoha: bring a SerDes port up when it is first started
+
+A port on one of the SoC's SerDes (GDM2, GDM4) had its PCS configured, in the
+mode its node names, when the port was probed, and every Ethernet port is
+probed each time U-Boot starts. One image serves boards that send through the
+switch (the Gemtek W1700K: GDM1) and a board whose only ports are on the
+SerDes (the Axon W1701K: two EN8811H, 2500base-x). With the SerDes nodes
+enabled for the second, the first would have had both its SerDes set to
+2500base-x at every start, behind 10 GbE PHYs, for nothing.
+
+Configure the PCS, and look for a PHY, the first time the port is started,
+which is when it is the active device. A port never used is never touched.
+
+A node without "managed" is one that does not negotiate in band; the string
+was compared without a look at whether it was there.
+
+--- a/drivers/net/airoha_eth.c
++++ b/drivers/net/airoha_eth.c
+@@ -328,6 +328,7 @@
+ 	struct udevice *pcs_dev;
+ 	phy_interface_t mode;
+ 	bool neg_mode;
++	bool serdes_up;
+ 
+ 	struct phy_device *phydev;
+ };
+@@ -722,8 +723,8 @@
+ 	port->pcs_dev = pcs_dev;
+ 	port->mode = dev_read_phy_mode(dev);
+ 	managed = dev_read_string(dev, "managed");
+-	port->neg_mode = !strncmp(managed, "in-band-status",
+-				  sizeof("in-band-status"));
++	port->neg_mode = managed && !strncmp(managed, "in-band-status",
++					     sizeof("in-band-status"));
+ 
+ 	airoha_pcs_pre_config(pcs_dev, port->mode);
+ 
+@@ -990,15 +991,14 @@
+ 		return ret;
+ 
+ 	if (port->id > 1) {
+-#if defined(CONFIG_PCS_AIROHA)
+-		ret = airoha_pcs_init(dev);
+-		if (ret)
+-			return ret;
+-
+-		port->phydev = dm_eth_phy_connect(dev);
+-#else
+-		return -EINVAL;
+-#endif
++		/*
++		 * A SerDes port is brought up when it is first started, not here:
++		 * every port is probed at each start of U-Boot, and a board that
++		 * sends through its switch has no use for its SerDes being set to
++		 * this tree's mode behind whatever is on them.
++		 */
++		if (!IS_ENABLED(CONFIG_PCS_AIROHA))
++			return -EINVAL;
+ 	} else {
+ 		/*
+ 		 * GDM1 device connected to airoha switch. Probe airoha switch
+@@ -1032,10 +1032,20 @@
+ 
+ #if defined(CONFIG_PCS_AIROHA)
+ 	if (port->id > 1) {
+-		struct phy_device *phydev = port->phydev;
++		struct phy_device *phydev;
+ 		int speed, duplex;
+ 		int ret;
+ 
++		if (!port->serdes_up) {
++			ret = airoha_pcs_init(dev);
++			if (ret)
++				return ret;
++
++			port->phydev = dm_eth_phy_connect(dev);
++			port->serdes_up = true;
++		}
++
++		phydev = port->phydev;
+ 		if (phydev) {
+ 			ret = phy_config(phydev);
+ 			if (ret)
+@@ -1082,7 +1092,7 @@
+ 	struct airoha_qdma *qdma = port->qdma;
+ 
+ #if defined(CONFIG_PCS_AIROHA)
+-	if (port->id > 1) {
++	if (port->id > 1 && port->serdes_up) {
+ 		if (port->phydev)
+ 			phy_shutdown(port->phydev);
+ 

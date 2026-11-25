@@ -12,11 +12,26 @@
 
 &gdm1 { status = "okay"; };
 
+// The SerDes ports, for a board that has no port on the switch: the Axon W1701K's two 2.5 GbE
+// ports are EN8811H PHYs, one on each SerDes (docs/boards/w1701k.md). Stock U-Boot, which starts
+// this image, has by then started the PHY on the Ethernet SerDes, and nothing here resets it;
+// a PHY's host side is 2500base-x whatever its line runs at. So no PHY is named, and none of
+// Airoha's PHY firmware is needed: the port is the SerDes at 2500base-x. A port is brought up
+// only when it is made the active one (`ethact`; platform/patches/0007), so a board that sends
+// through its switch, as the W1700K does, never has its SerDes touched by this.
+&gdm2 {
+	status = "okay";
+	phy-mode = "2500base-x";
+	managed = "auto";
+};
+
+&gdm4 {
+	status = "okay";
+	phy-mode = "2500base-x";
+	managed = "auto";
+};
+
 /delete-node/ &mmc0;
-/delete-node/ &gdm2;
-/delete-node/ &gdm4;
-/delete-node/ &pon_pcs;
-/delete-node/ &eth_pcs;
 /delete-node/ &pcie0;
 /delete-node/ &pcie1;
 /delete-node/ &pciephy;
