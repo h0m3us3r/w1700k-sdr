@@ -275,15 +275,23 @@ which only the first page had been read.
 
 One set of images runs on the W1700K, the W1700K2 and the XR1710G, the same
 design under another label ([`docs/boards/xr1710g.md`](../docs/boards/xr1710g.md)).
-[`boards.py`](boards.py) has the boards and what each has of its own, which is
-one thing: the W1700K has a GPS receiver on line 43 of the pin controller, and
-on the XR1710G that line is a port LED.
+[`boards.py`](boards.py) has the boards and what each has of its own. Between
+those it is one thing: the W1700K has a GPS receiver on line 43 of the pin
+controller, and on the XR1710G that line is a port LED.
+
+The same images run on Axon's W1701K too
+([`docs/boards/w1701k.md`](../docs/boards/w1701k.md)), whose Ethernet is two
+2.5 GbE ports on the SoC's SerDes. There the loader lets line 43 go, starts the
+system with that board's device tree (the configuration `conf-w1701k` of the
+same FIT, `bootconf`), and the system's management port is `eth2`
+(`w1700k-network`, by the tree it was started with). The install tools reach
+its U-Boot through `airoha-gdm4`.
 
 - **The loader names the unit at every boot** (`board_id`, second in
   `bootcmd`): it reads the first page of `calibration`, takes
   `serial_number` from the factory identity there and nothing else, and goes by
-  how the serial begins. `XR1710G…` is `xr1710g`, `W1700K…` is `w1700k`, and
-  anything else, or an identity it cannot read, is `unknown`.
+  how the serial begins. `XR1710G…` is `xr1710g`, `W1700K…` is `w1700k`,
+  `W1701K…` is `w1701k`, and anything else, or an identity it cannot read, is `unknown`.
 - **Nothing on the unit can change the answer**: `calibration` is read-only to
   the loader and to Linux, and nothing is stored anywhere else.
 - **The system is told** in the device tree, `/chosen/w1700k,board`, and on the

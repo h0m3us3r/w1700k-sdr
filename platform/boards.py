@@ -40,6 +40,10 @@ and no low-power radio. The same images run on it, and two things depend on it:
   configuration `conf-w1701k` there, and by `conf-sdr` on every other board
   (`fit_config`).
 
+  Under our system its management port is `eth2`, the port U-Boot uses, where
+  the others have `lan3` on the switch; the unit's network script goes by the
+  device tree it was started with (`tree`, `mgmt_if`).
+
 A unit whose identity cannot be read, or whose serial begins with none of these names,
 is `unknown` and is treated as a W1700K for the GPS receiver (and left alone for
 the low-power radio). A serial does not tell a W1700K from a
@@ -72,6 +76,11 @@ class Board:
     # The configuration of the system and recovery FITs it is started with: the kernel and
     # root are every board's, the device tree is the board's (platform/images.py).
     fit_config: str = 'conf-sdr'
+    # How that device tree names the board (the first of its `compatible`), and the interface
+    # that is its management port under our system: w1700k-network goes by the first to the
+    # second. The IQ export port is eth1 on every board.
+    tree: str = 'gemtek,w1700k-sdr'
+    mgmt_if: str = 'lan3'
 
 
 W1700K = Board('w1700k', 'W1700K', 'W1700K', gps_line=43, efr32_reset_line=24)
@@ -82,7 +91,7 @@ XR1710G = Board('xr1710g', 'XR1710G', 'XR1710G', gps_line=None, efr32_reset_line
 # Line 43 is an input that reads high under stock U-Boot, and its two Ethernet ports are on the
 # SerDes [measured on a unit: the GPIO registers at stock's prompt, and a transfer by each port].
 W1701K = Board('w1701k', 'W1701K', 'W1701K', gps_line=None, efr32_reset_line=None, line_43='input',
-               uboot_port='airoha-gdm4', fit_config='conf-w1701k')
+               uboot_port='airoha-gdm4', fit_config='conf-w1701k', tree='axon,w1701k-sdr', mgmt_if='eth2')
 ALL = (W1700K, XR1710G, W1701K)
 UNKNOWN = 'unknown'
 
