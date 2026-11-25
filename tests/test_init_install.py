@@ -142,6 +142,20 @@ class Port(Bench):
         self.assertEqual(self.flash(fit=True), 0)
         self.assertEqual(self.chosen('loader', 'tftpboot'), 'airoha-gdm1')
 
+    def test_the_recovery_system_is_started_with_the_boards_own_tree(self):
+        """The recovery FIT carries each board's device tree; the tool starts the one the loader
+        would, by its name for the unit."""
+        for serial, conf in (('W1700KTEST0001', 'conf-sdr'), ('XR1710GTEST0001', 'conf-sdr'),
+                             ('W1701KTEST0001', 'conf-w1701k'), ('ZZ9000TEST0001', 'conf-sdr')):
+            with self.subTest(serial=serial):
+                self.settings.data_dir = self.work / ('recovery-' + serial)
+                self.make_unit(installed=True, serial=serial)
+                self.assertEqual(self.flash(recovery=True), 0)
+                started = [line for line in self.commands('loader') if line.startswith('bootm ')]
+                self.assertEqual(len(started), 1)
+                self.assertTrue(started[0].endswith('#' + conf), started[0])
+                self.assertEqual(self.chosen('loader', 'tftpboot'), 'airoha-gdm4' if conf == 'conf-w1701k' else 'airoha-gdm1')
+
     def test_the_table_has_a_device_for_every_board_and_for_none(self):
         sys.path.insert(0, str(ROOT / 'platform'))
         import boards

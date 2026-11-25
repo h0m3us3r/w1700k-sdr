@@ -173,7 +173,7 @@ iminfo() { [ "$(tail -n 1 "$M/ram/$1")" = END ]; }
 bootm() {
     # The system, a stage at a time and in order; `go` is the boot.
     case $1 in
-    start) [ "$stage" = none ] && [ "$2" = "$loadaddr#$bootconf" ] || return 1; stage=start; return 0 ;;
+    start) [ "$stage" = none ] && [ "$2" = "$loadaddr#$bootconf" ] || return 1; stage=start; echo "${2#*#}" > "$M/started"; return 0 ;;
     loados) [ "$stage" = start ] || return 1; stage=loados; return 0 ;;
     ramdisk) [ "$stage" = loados ] || return 1; stage=ramdisk; return 0 ;;
     fdt) [ "$stage" = ramdisk ] || return 1; stage=fdt; return 0 ;;
@@ -668,6 +668,22 @@ class BoardName(GpsReceiver):
         script = (self.model / 'env' / 'board_w1701k').read_text()
         self.assertLess(script.index('0x1fbf0278'), script.index('0x1fbf0260'), 'the drive goes before the direction')
         self.assertNotIn('0x1fbf0270', script, 'the level is nothing to an input')
+
+    def test_each_board_is_started_with_its_own_device_tree(self):
+        """One system for every board, the tree the board's: the FIT's configuration is the
+        table's (platform/boards.py: `fit_config`), and the W1700K's for a unit with no name."""
+        sys.path.insert(0, str(ROOT / 'platform'))
+        import boards
+        for board in boards.ALL:
+            with self.subTest(board=board.key):
+                self.identity(board.serial_prefix + 'TEST0001')
+                self.assertEqual(self.named(), board.key)
+                self.assertEqual((self.model / 'started').read_text().strip(), board.fit_config)
+        self.identity('ZZ9000TEST0001')
+        self.assertEqual(self.named(), 'unknown')
+        self.assertEqual((self.model / 'started').read_text().strip(), 'conf-sdr')
+        self.assertEqual({board.fit_config for board in boards.ALL}, {'conf-sdr', 'conf-w1701k'})
+        self.assertEqual(boards.fit_config('unknown'), 'conf-sdr')
 
     def test_what_the_loader_does_with_the_line_is_what_the_table_says(self):
         sys.path.insert(0, str(ROOT / 'platform'))

@@ -30,10 +30,22 @@ def for_serial(console, serial):
     return use(console, boards.uboot_port(boards.for_serial(serial or '')))
 
 
-def at_loader(console):
-    """At the loader's prompt: the device of the board the loader names this unit. A loader from
-    before boards were told apart has no `board_id` and names nothing: the switch's."""
+def named_by_loader(console):
+    """At the loader's prompt: the loader's name for this unit. A loader from before boards were
+    told apart has no `board_id` and names nothing: `unknown`."""
     console.run('run board_id', limit=30)
     text, _ = console.run('echo board=${board}', limit=20)
     found = NAMED.search(text.replace('\r', ''))
-    return use(console, boards.uboot_port(found.group(1) if found else boards.UNKNOWN))
+    return found.group(1) if found else boards.UNKNOWN
+
+
+def at_loader(console):
+    """At the loader's prompt: the device of the board the loader names this unit; the switch's
+    for a unit it does not name."""
+    return use(console, boards.uboot_port(named_by_loader(console)))
+
+
+def fit_config(console):
+    """At the loader's prompt: the FIT configuration the loader would start this unit's system
+    with, the board's own device tree (platform/boards.py)."""
+    return boards.fit_config(named_by_loader(console))

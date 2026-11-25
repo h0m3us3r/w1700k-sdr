@@ -35,6 +35,11 @@ and no low-power radio. The same images run on it, and two things depend on it:
   stock U-Boot has started, and through `airoha-gdm1`, the switch, on the other
   boards (`uboot_port`; the install tools make it the active device).
 
+  Its device tree is its own (the two ports are EN8811H PHYs at 2500base-x), in
+  the same FITs as the W1700K's: the loader starts the system by the
+  configuration `conf-w1701k` there, and by `conf-sdr` on every other board
+  (`fit_config`).
+
 A unit whose identity cannot be read, or whose serial begins with none of these names,
 is `unknown` and is treated as a W1700K for the GPS receiver (and left alone for
 the low-power radio). A serial does not tell a W1700K from a
@@ -64,6 +69,9 @@ class Board:
     line_43: str = 'low'
     # The U-Boot Ethernet device a transfer goes by on this board.
     uboot_port: str = 'airoha-gdm1'
+    # The configuration of the system and recovery FITs it is started with: the kernel and
+    # root are every board's, the device tree is the board's (platform/images.py).
+    fit_config: str = 'conf-sdr'
 
 
 W1700K = Board('w1700k', 'W1700K', 'W1700K', gps_line=43, efr32_reset_line=24)
@@ -74,7 +82,7 @@ XR1710G = Board('xr1710g', 'XR1710G', 'XR1710G', gps_line=None, efr32_reset_line
 # Line 43 is an input that reads high under stock U-Boot, and its two Ethernet ports are on the
 # SerDes [measured on a unit: the GPIO registers at stock's prompt, and a transfer by each port].
 W1701K = Board('w1701k', 'W1701K', 'W1701K', gps_line=None, efr32_reset_line=None, line_43='input',
-               uboot_port='airoha-gdm4')
+               uboot_port='airoha-gdm4', fit_config='conf-w1701k')
 ALL = (W1700K, XR1710G, W1701K)
 UNKNOWN = 'unknown'
 
@@ -88,6 +96,12 @@ def uboot_port(key):
     """The U-Boot Ethernet device for a unit the loader named `key`; the switch's for one it could not."""
     board = named(key)
     return board.uboot_port if board else Board.uboot_port
+
+
+def fit_config(key):
+    """The FIT configuration for a unit the loader named `key`; the W1700K's for one it could not."""
+    board = named(key)
+    return board.fit_config if board else Board.fit_config
 
 
 def for_serial(serial):

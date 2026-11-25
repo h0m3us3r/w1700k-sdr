@@ -33,9 +33,10 @@ import uuid
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from buildlib import (BUILD, BUILDROOT_OUT, DTB, IMAGES, KERNEL_IMAGE, LINUX_OUT,
+from buildlib import (BUILD, BUILDROOT_OUT, DTB, DTB_W1701K, IMAGES, KERNEL_IMAGE, LINUX_OUT,
                       LOGS, MKIMAGE, PLATFORM, REPRODUCIBLE_ENV, ROOTFS_IMAGE, main_guard,
                       require, run, write_if_changed)
+import boards
 import fdt
 import partitions
 import uboot
@@ -100,7 +101,15 @@ def bootstrap(root=None):
 # FITs
 # --------------------------------------------------------------------------
 
-def linux_fit(description, kernel, dtb, initrd):
+# Each board's device tree in the FITs, by the configuration it is started with
+# (platform/boards.py: `fit_config`): the image's name and the tree. One kernel and one
+# ramdisk serve them all.
+TREES = {'conf-sdr': ('fdt', DTB), 'conf-w1701k': ('fdt-w1701k', DTB_W1701K)}
+
+
+def linux_fit(description, kernel, dtb, initrd, trees=None):
+    """`dtb` is the W1700K's tree, `conf-sdr`; `trees` the others, {configuration: (image, path)}."""
+    trees = {'conf-sdr': ('fdt', dtb), **(trees or {})}
     def image(name, path, kind, load, extra=''):
         return f'''        {name} {{
             description = "{description} {name}";
@@ -115,11 +124,12 @@ def linux_fit(description, kernel, dtb, initrd):
             '    images {\n'
             + image('kernel', kernel, 'kernel', KERNEL_LOAD,
                     f' os = "linux"; entry = <{KERNEL_LOAD:#x}>;')
-            + image('fdt', dtb, 'flat_dt', FDT_LOAD)
+            + ''.join(image(name, path, 'flat_dt', FDT_LOAD) for name, path in trees.values())
             + image('ramdisk', initrd, 'ramdisk', INITRD_LOAD, ' os = "linux";')
             + '    };\n    configurations {\n        default = "conf-sdr";\n'
-            '        conf-sdr { kernel = "kernel"; fdt = "fdt"; ramdisk = "ramdisk"; };\n'
-            '    };\n};\n')
+            + ''.join(f'        {conf} {{ kernel = "kernel"; fdt = "{name}"; ramdisk = "ramdisk"; }};\n'
+                      for conf, (name, _) in trees.items())
+            + '    };\n};\n')
 
 
 def check_layout(fit, kernel, initrd_bytes):
@@ -147,10 +157,19 @@ def check_fit(path, payloads):
 
 
 def build_fit(path, description, initrd):
-    uboot.make_fit(linux_fit(description, KERNEL_IMAGE, DTB, initrd), path,
+    others = {conf: tree for conf, tree in TREES.items() if conf != 'conf-sdr'}
+    require({board.fit_config for board in boards.ALL} == set(TREES),
+            'the FITs do not carry a device tree for exactly the boards\' configurations')
+    uboot.make_fit(linux_fit(description, KERNEL_IMAGE, DTB, initrd, others), path,
                    LINUX_OUT / 'scripts/dtc', LOG)
-    check_fit(path, {'kernel': KERNEL_IMAGE.read_bytes(), 'fdt': DTB.read_bytes(),
-                     'ramdisk': initrd.read_bytes()})
+    check_fit(path, {'kernel': KERNEL_IMAGE.read_bytes(), 'ramdisk': initrd.read_bytes(),
+                     **{name: tree.read_bytes() for name, tree in TREES.values()}})
+    tree = fdt.nodes(path.read_bytes())
+    for conf, (name, _) in TREES.items():
+        require(fdt.string(tree[f'/configurations/{conf}']['fdt']) == name and
+                fdt.string(tree[f'/configurations/{conf}']['kernel']) == 'kernel' and
+                fdt.string(tree[f'/configurations/{conf}']['ramdisk']) == 'ramdisk',
+                f'{path.name}: {conf} does not start the kernel and the ramdisk with its own tree')
     check_layout(path, KERNEL_IMAGE.read_bytes(), initrd.stat().st_size)
 
 
@@ -231,7 +250,7 @@ def update_archive(root):
 
 
 def main():
-    for path in (KERNEL_IMAGE, DTB, ROOTFS_IMAGE, BUSYBOX, MKIMAGE, LOADER_B):
+    for path in (KERNEL_IMAGE, DTB, DTB_W1701K, ROOTFS_IMAGE, BUSYBOX, MKIMAGE, LOADER_B):
         require(path.is_file(), f'{path} is missing; build it first (see the top-level Makefile)')
     IMAGES.mkdir(parents=True, exist_ok=True)
     root = ROOTFS_IMAGE.read_bytes()
