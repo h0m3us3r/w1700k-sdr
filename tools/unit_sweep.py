@@ -8,8 +8,9 @@ Needs the unit reachable and w1700k-stream running on this host (host/stream). F
 configures the band and sample rate, starts the stream under one packing, reads S seconds of it
 from the host's ring, and stops it. The modes: every band at every sample rate with the packing
 the controller picks for the link; on one band, every other packing that fits the link at each
-rate; and the 6 GHz band's 640/2 capture. A rate that no packing fits on the link (320 Msps
-below 5 Gbit/s) is a mode too: it passes when the controller refuses it and says what the link
+rate; and the 6 GHz band's 640/2 capture: of the bands the board brings up (on the W1701K
+the 5 and 6 GHz bands; its 2.4 GHz band is not available). A rate that no packing fits on the
+link (320 Msps below 5 Gbit/s) is a mode too: it passes when the controller refuses it and says what the link
 would have to carry. Any other mode passes when
 
   - the stream arrives at the sample rate that was set (within 1.5 %, or the 0.15 s by which
@@ -68,12 +69,13 @@ def chosen_for(rate, link_mbps, piece, second=None, senders_second=True):
         return None
 
 
-def modes(link_mbps, piece, second=None, senders_second=True):
+def modes(link_mbps, piece, second=None, senders_second=True, bands=(0, 1, 2)):
     """(name, what, band, rate, capture rate, packing: None for the controller's choice, or REFUSED
-    for a rate that nothing fits on the link, or on the two paths with a `second`)."""
+    for a rate that nothing fits on the link, or on the two paths with a `second`), of `bands`,
+    the bands that are up; the packings set by hand on the first of them."""
     out = []
     chosen = {rate: chosen_for(rate, link_mbps, piece, second, senders_second) for rate in RATES}
-    for band in (0, 1, 2):
+    for band in bands:
         for rate in RATES:
             fits = chosen[rate] is not None
             out.append((f'{BAND_NAME[band]} at {rate // 10**6} Msps', 'the packing the link gives' if fits else TOO_MUCH,
@@ -81,20 +83,21 @@ def modes(link_mbps, piece, second=None, senders_second=True):
     for rate in RATES:
         for packing in PACKINGS:
             if packing != chosen[rate] and packing_fits(packing, rate, link_mbps, piece, second, senders_second):
-                out.append((f'{BAND_NAME[0]} at {rate // 10**6} Msps, packing {packing}', 'set by hand',
-                            0, rate, rate, packing))
+                out.append((f'{BAND_NAME[bands[0]]} at {rate // 10**6} Msps, packing {packing}', 'set by hand',
+                            bands[0], rate, rate, packing))
     fits = chosen[320_000_000] is not None
-    out.append((f'{BAND_NAME[2]} at 320 Msps, captured at 640', 'every other sample kept' if fits else TOO_MUCH,
-                2, 320_000_000, 640_000_000, None if fits else REFUSED))
+    if 2 in bands:
+        out.append((f'{BAND_NAME[2]} at 320 Msps, captured at 640', 'every other sample kept' if fits else TOO_MUCH,
+                    2, 320_000_000, 640_000_000, None if fits else REFUSED))
     return out
 
 
-def two_channel_modes(link_mbps, piece, second=None, senders_second=True):
+def two_channel_modes(link_mbps, piece, second=None, senders_second=True, bands=(0, 1, 2)):
     """The same of two-channel streams (chains 0 and 1 of a band together), with a seventh field,
-    the channels: every band at each rate two channels are streamed at. Two channels at a rate
-    cost the link what one costs at twice it, and are refused where that does not fit."""
+    the channels: every band of `bands` at each rate two channels are streamed at. Two channels at
+    a rate cost the link what one costs at twice it, and are refused where that does not fit."""
     out = []
-    for band in (0, 1, 2):
+    for band in bands:
         for rate in (40_000_000, 80_000_000, 160_000_000):
             fits = chosen_for(2 * rate, link_mbps, piece, second, senders_second) is not None
             out.append((f'{BAND_NAME[band]}, two channels at {rate // 10**6} Msps',
@@ -271,8 +274,11 @@ def main():
         except StreamError as error:
             print(f'unit_sweep: export.second is not used: {error}')
     senders_second = Controller._sender_second(cfg.export) is not None
-    todo = [m for m in modes(link, cfg.export.piece, second, senders_second) +
-            two_channel_modes(link, cfg.export.piece, second, senders_second)
+    bands = tuple(ctl.state()['radio']['bands_up'])
+    for band in sorted(set(BAND_NAME) - set(bands)):
+        print(f'unit_sweep: band {band} ({BAND_NAME[band]}) is not available on this board: its modes are left out')
+    todo = [m for m in modes(link, cfg.export.piece, second, senders_second, bands) +
+            two_channel_modes(link, cfg.export.piece, second, senders_second, bands)
             if not args.only or args.only in m[0]]
     print(f'unit_sweep: {len(todo)} modes on a {link} Mbit/s link'
           + (f' and a second of {second} Mbit/s ({by.interface})' if second else '') + f', {args.seconds:g} s each')

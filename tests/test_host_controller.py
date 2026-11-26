@@ -16,8 +16,8 @@ from host_fake import RADIO_ERR_HW, RADIO_ERR_ORDER
 from w1700k import config as host_config
 from w1700k import radio, rf, stream
 from w1700k.stream import StreamError
-from w1700k.controller import (LOCK_MARGIN_HZ, LOCK_RESOLUTION_HZ, ControlError, Controller, handle, packing_fits,
-                               packing_for, paths_for, serve)
+from w1700k.controller import (LOCK_MARGIN_HZ, LOCK_RESOLUTION_HZ, ControlError, Controller, Refused, handle,
+                               packing_fits, packing_for, paths_for, serve)
 
 def setup(band, hz, bw):
     """SETUP's arguments: band, the LO's low and high words, the bandwidth class."""
@@ -1517,6 +1517,89 @@ class Sessions(ControllerTest):
         keys = list(self.record())
         for key in ('session', 'busy', 'busy_since'):
             self.assertGreater(keys.index(key), max(keys.index(k) for k in ('loaded', 'band', 'bands', 'packing')))
+
+
+class BoardWithBandOff(ControllerTest):
+    """The W1701K's 577 board: its bring-up brings bands 1 and 2 up and leaves band 0 (an MT7975)
+    off, and our WM refuses every command of band 0 (host_fake FakeDevice.bands_off)."""
+    OFF = 'band 0 is not available on this board: its die is an MT7975'
+
+    def setUp(self):
+        super().setUp()
+        self.dev.bands_off = {0}
+
+    def test_a_load_sets_up_bands_1_and_2(self):
+        self.ctl.load()
+        self.assertEqual(self.dev.radio_commands,
+                         [('bringup', ()), setup(2, 6_105_000_000, 3), ('capture', (2, 3)), setup(1, 5_250_000_000, 3),
+                          ('capture', (1, 3)), ('select', (1,))])
+        self.assertFalse([o for o in self.dev.rf_ops if o[1] == 0 and o[0] != rf.RF_LOCKS], 'nothing of band 0')
+        self.assertEqual(self.dev.rf_ops[-1], (rf.RF_LOCKS, 0, 0, 0))
+        state = self.ctl.state()
+        self.assertEqual((state['radio']['loaded'], state['radio']['band']), (True, 1))
+        self.assertEqual((state['radio']['bands_up'], state['radio']['bands_ready']), ([1, 2], [1, 2]))
+        self.assertEqual(state['radio']['synth_locked'], [None, True, True])
+        self.assertEqual(sorted(self.ctl.lo_lock), [1, 2])
+        self.assertIsNone(state['error'])
+
+    def test_band_0_is_refused_and_says_why(self):
+        """Once a load has found the board: before anything is sent. Before: the load runs,
+        captures band 1, and then the request is refused."""
+        with self.assertRaisesRegex(Refused, self.OFF):
+            self.ctl.configure(0)
+        self.assertEqual(self.commands()[0], 'bringup')
+        self.assertEqual(self.ctl.state()['radio']['band'], 1)
+        self.assertTrue(self.ctl.state()['radio']['loaded'])
+        self.assertIsNone(self.ctl.state()['error'], 'a refusal, not an error of the receiver')
+        self.dev.radio_commands.clear()
+        replacements = self.unit.module_replacements
+        for request in (lambda: self.ctl.configure(0), lambda: self.ctl.configure(0, 40_000_000),
+                        lambda: self.ctl.load(0)):
+            with self.assertRaisesRegex(Refused, self.OFF + r'.*; bands 1 and 2 are$'):
+                request()
+        self.assertEqual((self.dev.radio_commands, self.unit.module_replacements), ([], replacements))
+        self.assertTrue(any(self.OFF in text for text in self.logs()))
+
+    def test_a_load_asked_for_band_0_on_a_unit_not_loaded_yet(self):
+        with self.assertRaisesRegex(Refused, self.OFF):
+            self.ctl.load(0)
+        self.assertEqual((self.ctl.state()['radio']['loaded'], self.ctl.state()['radio']['band']), (True, 1))
+
+    def test_bands_1_and_2_work_as_on_a_w1700k(self):
+        self.loaded(1)
+        self.ctl.start()
+        self.ctl.configure(2)
+        self.assertEqual(self.dev.rf_ops[-2:], [(rf.RF_BAND, 2, 0, 0), (rf.RF_LOCKS, 0, 0, 0)])
+        self.ctl.tune(6_200_000_000)
+        self.ctl.configure(2, sample_rate=160_000_000)
+        self.ctl.filter_follow(True)
+        self.assertEqual(self.ctl.state()['radio']['synth_locked'], [None, True, True])
+        self.ctl.stop()
+        self.ctl.configure(1, 40_000_000, 5_200_000_000)
+        self.ctl.start(channels=2)
+        self.ctl.tune(5_210_000_000)                      # two channels: the lock kept (HOLD), LOCKS read
+        self.assertEqual([o[0] for o in self.dev.rf_ops[-2:]], [rf.RF_HOLD, rf.RF_LOCKS])
+        self.ctl.stop()
+        self.assertFalse([o for o in self.dev.rf_ops if o[1] == 0 and o[0] != rf.RF_LOCKS], 'nothing of band 0')
+        self.assertFalse([c for c in self.dev.radio_commands if c[0] != 'stream' and c[1][:1] == (0,)])
+        self.assertIsNone(self.ctl.state()['error'])
+
+    def test_another_session_knows_band_0_is_off(self):
+        self.loaded(1)
+        other = Controller(self.config, unit=self.unit)
+        other.attach()
+        self.assertEqual(other.state()['radio']['bands_up'], [1, 2])
+        with self.assertRaisesRegex(Refused, self.OFF):
+            other.configure(0)
+        self.assertEqual(self.dev.radio_commands, [])
+        other.close()
+
+    def test_a_w1700k_has_every_band_up(self):
+        self.dev.bands_off = set()
+        self.ctl.load()
+        self.assertEqual(self.ctl.state()['radio']['bands_up'], [0, 1, 2])
+        self.assertEqual(self.dev.radio_commands, STOCK_LOAD)
+
 
 if __name__ == '__main__':
     unittest.main()

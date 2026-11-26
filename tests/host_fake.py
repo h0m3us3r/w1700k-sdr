@@ -48,7 +48,16 @@ def CAPTURE(b):
     return 1 << (24 + b)
 
 
+def OFF(b):
+    return 1 << (17 + b)
+
+
 BROUGHT_UP = IDENTIFIED | PATCH_INIT | COMMON | POOL | POST | UP | sum(BAND_UP(b) | RF_UP(b) for b in range(3))
+
+
+def brought_up(off=()):
+    """BRINGUP's state word on a board whose bands `off` are off (the W1701K's: band 0)."""
+    return BROUGHT_UP & ~sum(BAND_UP(b) | RF_UP(b) for b in off) | sum(OFF(b) for b in off)
 RADIO_OP_NAMES = {code: name for name, code in wm.RADIO_OPS.items()}
 ARITY = {'selftest': 0, 'identify': 0, 'bringup': 0, 'setup': 4, 'step': 2, 'capture': 2, 'select': 1,
          'stream': 1, 'rate': 2, 'dcoc': 1}
@@ -90,6 +99,7 @@ class FakeDevice:
         self.rom_read_failure = None      # an address at which its read fails
         self.radio_commands = []          # (name, args) per radio command our WM took
         self.radio_failures = {}          # name -> (res, fail code, fail arg): its next command fails so
+        self.bands_off = set()            # the board's bands its bring-up leaves off: {0} is the W1701K's 577
         self.channels = {}                # band -> (LO Hz, bw class) of its SETUP, the class after a RATE
         # where each band's VCO locks (unit A's dies, 2026-10-11): the controller's probe finds it
         self.lock_span = {0: (2_080_781_250, 2_748_046_875), 1: (4_646_562_500, 7_509_048_461),
@@ -172,7 +182,9 @@ class FakeDevice:
     def ready(self, band=1):
         """The radio as a load leaves it: up, every band set up with its capture path, ICAP
         listening to `band`. What a STREAM wants to find."""
-        self.set_st('radio_state', BROUGHT_UP | sum(CHAN(b) | CAPTURE(b) for b in range(3)) | wm.STATE_SELECTED[band])
+        up = [b for b in range(3) if b not in self.bands_off]
+        self.set_st('radio_state', brought_up(self.bands_off) | sum(CHAN(b) | CAPTURE(b) for b in up) |
+                    wm.STATE_SELECTED[band])
         self.icap_band = band
 
     def boot_wm(self):
@@ -275,14 +287,19 @@ class FakeDevice:
         state, a = self.st('radio_state'), args
         if name == 'selftest':
             return wm.RADIO_SELFTEST_MAGIC
+        off = sum(OFF(b) for b in self.bands_off)
+        if name in ('setup', 'rate', 'dcoc', 'capture', 'select') and a[0] in self.bands_off:
+            return RADIO_ERR_ARG                      # a band that is off on this board
         if name == 'identify':
             state |= IDENTIFIED
         elif name == 'bringup':
-            state = BROUGHT_UP
+            state = brought_up(self.bands_off)
         elif name == 'step':
             steps = {v: k for k, v in wm.RADIO_STEPS.items()}
             step, arg = steps.get(a[0]), a[1]
-            need, bits = {'patch_init': (0, IDENTIFIED | PATCH_INIT), 'pool': (0, POOL),
+            if step in ('band', 'rf_init', 'dcoc') and arg in self.bands_off:
+                return RADIO_ERR_ARG
+            need, bits = {'patch_init': (0, IDENTIFIED | PATCH_INIT | off), 'xo_id': (0, IDENTIFIED | off), 'pool': (0, POOL),
                           'common': (PATCH_INIT, COMMON), 'band': (COMMON, BAND_UP(arg)),
                           'rf_init': (PATCH_INIT, RF_UP(arg)), 'post': (COMMON, POST),
                           'dcoc': (CHAN(arg), 0)}.get(step, (None, 0))
@@ -429,7 +446,8 @@ class FakeDevice:
         # (tests/test_firmware_guard.py).
         if not self.unlocked() and ((code in (rf.W32, rf.RMW32, rf.R32, rf.POLL) and a in GUARDED_MMIO) or
                                     (code in (rf.W32, rf.RMW32) and a in GUARDED_MMIO_WRITES) or
-                                    (code == rf.AR and a in GUARDED_ADIE_READS)):
+                                    (code == rf.AR and a in GUARDED_ADIE_READS) or
+                                    (code in (rf.AW, rf.AR, rf.ARMW, rf.APOLL) and self._die_off_denied(code, a))):
             return CTL_DENIED, 0
         if code in (rf.W32, rf.RMW32):
             value = b if code == rf.W32 else (mem.get(a, 0) & ~b) | c
@@ -467,6 +485,14 @@ class FakeDevice:
             return self._rf(a & 0xFF, a >> 8 & 0xFF, b, c)
         return CTL_BAD_OP, 0
 
+    def _die_off_denied(self, code, reg):
+        """An A-die op on a die that is off on this board (the WM's state word says so): only its
+        TOP sentinel and chip ID are read (stream/guard.h ctl_die_off_denied)."""
+        die, k, index = reg >> 16 & 0xFF, reg >> 12 & 15, reg & 0xFFF
+        if die > 2 or not self.st('radio_state') & OFF(die):
+            return False
+        return code in (rf.AW, rf.ARMW) or k != 15 or index not in (0x00C, 0x02C)
+
     def _cr9(self):
         if self.streaming:
             self.cr9 = (self.cr9 + 0x2000) % RING
@@ -487,7 +513,7 @@ class FakeDevice:
         written (probe_page.h "RF commands")."""
         self.rf_ops.append((command, band, b, c))
         n = rf.CHAINS.get(band)
-        if n is None and command != rf.RF_LOCKS:
+        if (n is None or band in self.bands_off) and command != rf.RF_LOCKS:
             return CTL_BAD_ARG, CTL_BAD_ARG
         lo, res = 0, CTL_OK
         if command == rf.RF_TUNE:
@@ -543,7 +569,9 @@ class FakeDevice:
             for b_, left in list(self.settling.items()):
                 if left > 0:
                     flags[b_], self.settling[b_] = 2, left - 1
-            ops, outs = 6, flags + [v << 12 for v in self.vtune]
+            up = [b_ for b_ in range(3) if b_ not in self.bands_off]       # the bands that are up, in order
+            outs = [flags[b_] for b_ in up] + [self.vtune[b_] << 12 for b_ in up]
+            ops = len(outs)
         elif command == rf.RF_BAND:
             before = self._cr9()
             self.icap_band = band

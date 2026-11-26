@@ -130,6 +130,23 @@ class SweepModes(unittest.TestCase):
         ten = {rate // 10**6: packing for _, _, _, rate, _, packing in self.modes(10000) if packing}
         self.assertIn(320, ten, 'on 10 GbE there is a second packing to try at 320 Msps')
 
+    def test_a_board_with_band_0_off_is_swept_on_bands_1_and_2(self):
+        """The W1701K (bands_up 1 and 2): no mode of band 0; the packings set by hand on band 1; the
+        640 capture of band 2. Every band up: the modes as they always were."""
+        import unit_sweep
+        for link in (2500, 5000, 10000):
+            self.assertEqual(unit_sweep.modes(link, None, bands=(0, 1, 2)), self.modes(link))
+            modes = unit_sweep.modes(link, None, bands=(1, 2))
+            self.assertEqual({m[2] for m in modes}, {1, 2})
+            self.assertEqual([m for m in modes if m[2] != 0], [m for m in modes])
+            by_hand = [m for m in modes if m[1] == 'set by hand']
+            self.assertTrue(by_hand and all(m[2] == 1 and m[0].startswith('5 GHz at ') for m in by_hand), link)
+            self.assertEqual(len(by_hand), len([m for m in self.modes(link) if m[1] == 'set by hand']))
+            self.assertEqual(len([m for m in modes if m[4] == 640_000_000]), 1)
+            two = unit_sweep.two_channel_modes(link, None, bands=(1, 2))
+            self.assertEqual({m[2] for m in two}, {1, 2})
+            self.assertEqual(two, [m for m in unit_sweep.two_channel_modes(link, None) if m[2] != 0])
+
     def test_a_rate_the_link_cannot_carry_is_a_mode_that_must_be_refused(self):
         """320 Msps needs 4.59 Gbit/s at the least: below that the sweep still runs, and holds the
         controller to refusing it."""

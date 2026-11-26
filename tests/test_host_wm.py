@@ -54,6 +54,16 @@ class Mirrors(unittest.TestCase):
         self.assertEqual(wm.UNLOCK_MAGIC, h['MT7996_PROBE_OWN_WM_UNLOCK_MAGIC'])
         self.assertEqual(host_fake.OWN_IMAGE, (h['WM_ENTRY'], h['WM_LIMIT']))
 
+    def test_the_bands_a_bring_up_brought_up(self):
+        """From the state word BRINGUP leaves (radio_cmd.h RADIO_STATE_RF, RADIO_STATE_OFF): every
+        band on a 677 board, bands 1 and 2 on the W1701K's 577."""
+        h = self.h
+        self.assertEqual(wm.STATE_RF, {b: h['RADIO_STATE_RF'](b) for b in range(3)})
+        self.assertEqual(wm.STATE_OFF, {b: h['RADIO_STATE_OFF'](b) for b in range(3)})
+        self.assertEqual(wm.bands_up(host_fake.BROUGHT_UP), (0, 1, 2))
+        self.assertEqual(wm.bands_up(host_fake.brought_up({0})), (1, 2))
+        self.assertEqual(wm.bands_up(0), ())
+
     def test_wa_status_block(self):
         h = self.h
         self.assertEqual(wm.WA_STATUS, h['WA_STATUS'])

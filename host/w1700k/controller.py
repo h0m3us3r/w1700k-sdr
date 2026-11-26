@@ -73,6 +73,8 @@ READ_STATE = f'cat /proc/sys/kernel/random/boot_id; cut -d" " -f1 /proc/uptime; 
 BUSY_WAIT = 120.0
 BANDS = (0, 1, 2)
 DEFAULT_BAND = 1
+# Why a band is off on a board (wm.bands_up): only the W1701K has one, band 0.
+BAND_OFF = {0: "its die is an MT7975 (the W1701K's 2.4 GHz die), which our firmware does not support yet"}
 PACKINGS = config.PACKINGS
 assert PACKINGS == tuple(PACKED_SHARE) + tuple(REDUCED)
 # The order tried: lossless first, then the deepest. split is 14 bits where the unit alone cannot
@@ -222,6 +224,7 @@ class Controller:
         self.loaded = False
         self.bands = dict(DEFAULT_BANDS)
         self.bands_ready = []
+        self.bands_up = BANDS             # the bands the board's bring-up brings up (all, until a load says)
         self.band = DEFAULT_BAND
         self.packing = None               # the running stream's packing; None: no stream
         self.channels = 1                 # a stream's channels: 1, or 2 (two chains of the band, sampled together)
@@ -249,6 +252,7 @@ class Controller:
             'radio': {'loaded': self.loaded, 'band': self.band, 'rf_band': cfg.rf_band, 'lo_hz': cfg.lo_hz,
                       'sample_rate': cfg.sample_rate, 'capture_rate': cfg.capture_rate,
                       'bands_ready': sorted(self.bands_ready),
+                      'bands_up': list(self.bands_up),
                       'synth_locked': list(self.synth_locked)},
             'stream': {'running': self.packing is not None, 'packing': self.packing,
                        'packing_manual': self.packing_manual is not None, 'link_mbps': self.link_mbps,
@@ -276,6 +280,7 @@ class Controller:
                   'bands': {str(b): c.as_dict() for b, c in self.bands.items()},
                   'bands_ready': self.bands_ready, 'packing': self.packing, 'link_mbps': self.link_mbps,
                   'second_mbps': self.second_mbps, 'interfaces': self.interfaces, 'needs': self.needs,
+                  'bands_up': list(self.bands_up),
                   'channels': self.channels, 'gain_was_agc': self.gain_was_agc,
                   'packing_manual': self.packing_manual, 'filter_follows_rate': self.filter_follows_rate,
                   'rf': {str(b): v for b, v in self.rf.items()}, 'synth_locked': self.synth_locked,
@@ -363,6 +368,9 @@ class Controller:
         counts = record.get('relocks')
         if isinstance(counts, list) and len(counts) == len(BANDS) and all(type(v) is int and v >= 0 for v in counts):
             self.relocks = dict(zip(BANDS, counts))
+        up = record.get('bands_up', BANDS)
+        if isinstance(up, list) and up and set(up) <= set(BANDS):
+            self.bands_up = tuple(sorted(up))
         locks = record.get('synth_locked', [None] * len(BANDS))
         if len(locks) == len(BANDS) and all(v in (None, True, False) for v in locks):
             self.synth_locked = list(locks)
@@ -429,6 +437,7 @@ class Controller:
         at 640 (radio.RATE_CODE)."""
         if band not in self.bands:
             raise ValueError('band 0, 1 or 2')
+        self._check_band_up(band)
         cur = self.bands[band]
         if sample_rate is None:
             if capture_rate is not None:
@@ -617,7 +626,7 @@ class Controller:
                 raise Refused(f'band {b} has no lock to keep')
             return False
         try:
-            actual = rf.hold(self._session(), b, hz)
+            actual = rf.hold(self._session(), b, hz, bands=self.bands_up)
         except rf.HoldRefused as exc:
             if must:
                 raise Refused(f'{exc}; a tune that locks again reaches it, and may turn the phase between '
@@ -693,9 +702,9 @@ class Controller:
     def _check_locks(self):
         """Every band's synthesizer lock; an unlocked band is an error that only a power cycle
         clears, not a reason to reload."""
-        self.synth_locked = rf.synth_locks(self._session())
+        self.synth_locked = rf.synth_locks(self._session(), self.bands_up)
         self._save()
-        unlocked = [b for b, ok in enumerate(self.synth_locked) if not ok]
+        unlocked = [b for b, ok in enumerate(self.synth_locked) if ok is False]
         if unlocked:
             self.error = str(rf.SynthUnlocked(unlocked[0]))
             self._log('error', '; '.join(str(rf.SynthUnlocked(b)) for b in unlocked))
@@ -722,7 +731,7 @@ class Controller:
     def _filter_follow(self, on):
         self.filter_follows_rate = on
         if on and self.loaded:
-            for b in BANDS:
+            for b in self.bands_up:
                 self._follow_filter(b)
         self._save()
 
@@ -791,10 +800,18 @@ class Controller:
         self._command('rate', cfg.band, cfg.rate_code)
         self._command('capture', cfg.band, cfg.rate_code)
 
+    def _check_band_up(self, band):
+        """Refused: a band that is off on this board (as its last load found it)."""
+        if band not in self.bands_up:
+            raise Refused(f'band {band} is not available on this board: {BAND_OFF.get(band, "its bring-up leaves it off")}; '
+                          f'band{"s" if len(self.bands_up) > 1 else ""} {" and ".join(map(str, self.bands_up))} '
+                          f'{"are" if len(self.bands_up) > 1 else "is"}')
+
     def _load(self, band=None):
         if band is not None:
             if band not in BANDS:
                 raise ValueError('band 0, 1 or 2')
+            self._check_band_up(band)
             self.band = band
         if self.packing:
             self._stop()
@@ -813,20 +830,25 @@ class Controller:
                               'reach anything, what could transmit and the eFuse included')
         self._progress('bringing the radio up', 0.3)
         w.put_eeprom(eeprom)
-        self._command('bringup')
-        for i, b in enumerate([b for b in BANDS if b != self.band] + [self.band]):
+        self.bands_up = wm.bands_up(self._command('bringup')['state']) or BANDS
+        asked = self.band if self.band not in self.bands_up else None    # off on this board
+        if asked is not None:
+            self.band = DEFAULT_BAND if DEFAULT_BAND in self.bands_up else self.bands_up[0]
+        for i, b in enumerate([b for b in self.bands_up if b != self.band] + [self.band]):
             self._progress(f'band {b}', 0.5 + 0.15 * i)
             rf.set_filter(self._session(), b, self._filter_of(b))   # before SETUP's DCOC
             self._set_band(self.bands[b])
             self.bands_ready.append(b)
         self._progress('lock ranges', 0.95)
-        self.lo_lock = {b: self._probe_lock(b) for b in BANDS}
+        self.lo_lock = {b: self._probe_lock(b) for b in self.bands_up}
         self._command('select', self.band)
         self.loaded = True
         self.rf = {b: default_rf(cfg, self._filter_of(b)) for b, cfg in self.bands.items()}
-        self.synth_locked = rf.synth_locks(self._session())
+        self.synth_locked = rf.synth_locks(self._session(), self.bands_up)
         self._save()
         self._progress('ready', 1.0)
+        if asked is not None:                     # loaded, capturing another band: the request is refused
+            self._check_band_up(asked)
 
     def _wm(self):
         return wm.Wm(self.unit, session=self._session())

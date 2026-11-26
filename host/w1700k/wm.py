@@ -47,7 +47,7 @@ RADIO_OP = STATUS + 4 * STATUS_WORDS.index('radio_op')
 RADIO_OPS = {'selftest': 1, 'identify': 2, 'bringup': 3, 'setup': 4, 'step': 5, 'capture': 6, 'select': 7,
              'stream': 8, 'rate': 9, 'dcoc': 10}
 RADIO_PACKING = {'raw': 0, 'half': 1, 'full': 2, 'split': 3}
-RADIO_STEPS = {'patch_init': 1, 'common': 2, 'band': 3, 'rf_init': 4, 'dcoc': 5, 'post': 6, 'pool': 7}
+RADIO_STEPS = {'patch_init': 1, 'common': 2, 'band': 3, 'rf_init': 4, 'dcoc': 5, 'post': 6, 'pool': 7, 'xo_id': 8}
 RADIO_RESULTS = {0: 'ok', 1: 'unknown op', 2: 'bad argument', 3: 'a prerequisite has not run',
                  4: 'hardware access failed'}
 RADIO_SELFTEST_MAGIC = 0x52414449
@@ -59,11 +59,21 @@ STREAM_REFUSALS = {0x200: 'not a packing schedule',
                    0x300: 'the radio is not up, or no band is selected whose capture path is set up',
                    0x400: 'not one or two paths, or two at the 320 MHz class'}
 STATE_SELECTED = {band: 1 << (28 + band) for band in range(3)}
+# radio_cmd.h RADIO_STATE_RF: band b's die brought up; RADIO_STATE_OFF: band b off on this board
+# (the W1701K's band 0, an MT7975, which our firmware does not support yet).
+STATE_RF = {band: 1 << (8 + band) for band in range(3)}
+STATE_OFF = {band: 1 << (17 + band) for band in range(3)}
 EEPROM_BYTES = 7680
 
 
 class WmError(RuntimeError):
     pass
+
+
+def bands_up(state):
+    """The bands a bring-up brought up, from the radio state word it left (their dies' RF bits):
+    (0, 1, 2) on a W1700K's or XR1710G's 677 board, (1, 2) on the W1701K's 577."""
+    return tuple(b for b in range(3) if state & STATE_RF[b] and not state & STATE_OFF[b])
 
 
 def load(radio, firmware, module, unknown_rom=False):
