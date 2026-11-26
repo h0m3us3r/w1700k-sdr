@@ -4,9 +4,11 @@
  *   SELFTEST                       -> RADIO_SELFTEST_MAGIC: the radio code runs (from CRAM)
  *   IDENTIFY                       the A-die chip IDs read and kept for the commands that follow
  *                                  (nothing comes back but the result and the state bit)
- *   BRINGUP                        the cold bring-up: the ROM patch's radio init, the common and
+ *   BRINGUP [mt7975]               the cold bring-up: the ROM patch's radio init, the common and
  *                                  per-band PHY init, every die's RF init and calibrations;
- *                                  the EEPROM must be in WM_RADIO_EE first
+ *                                  the EEPROM must be in WM_RADIO_EE first. mt7975 (0 if not
+ *                                  given): on a 577 board, how far its die 0 is brought up
+ *                                  (RADIO_MT7975_*); refused on any other board
  *   SETUP band lo lo_hi bwf        the band at an LO and a bandwidth (chanset.h chanset): everything
  *                                  the receive-only channel set writes, from the LO (Hz, [31:0] and
  *                                  [63:32]) and bwf = bandwidth [7:0] (0 20, 1 40, 2 80, 3 160,
@@ -43,6 +45,19 @@
  * A band that is off on this board (RADIO_STATE_OFF: the W1701K's band 0, whose MT7975 our
  * firmware does not support) takes no command: SETUP, RATE, DCOC, CAPTURE, SELECT and the BAND,
  * RF_INIT and DCOC steps of it are RADIO_ERR_ARG, and BRINGUP passes over it.
+ *
+ * The W1701K's MT7975 (die 0, band 0) is left alone unless a bring-up is asked for it: BRINGUP's
+ * argument, or the PATCH_INIT and XO_ID steps' (the identification keeps it until the next
+ * load), a stage of RADIO_MT7975_*. Each stage adds MediaTek's receive-only steps of that die, in
+ * MediaTek's order among the other dies' (hw/adie/mt7975.h), to what the stage before does:
+ *   TOP    the patch init's: the AFE pulse, the TOP init, the trims; band 0 stays off
+ *   INIT   band 0's per-band PHY init, die 0's RF init with its RC calibration, the PHY-init
+ *          tail's FEM and E90 words; band 0 stays off
+ *   ON     band 0 on: SETUP (the receive-only channel set and the MT7975's synthesizer; no DCOC,
+ *          which has no MT7975 port), RATE, CAPTURE, SELECT, STREAM, and of the RF commands TUNE,
+ *          GAIN and BAND
+ * The state word then has RADIO_STATE_MT7975, and RADIO_STATE_OFF(0) below ON. With 0, every board
+ * is brought up as before. EXPERIMENTAL, not run on a unit.
  */
 #ifndef RADIO_RADIO_CMD_H
 #define RADIO_RADIO_CMD_H
@@ -92,8 +107,14 @@
 #define RADIO_ERR_ORDER		3u	/* a prerequisite has not run (RADIO_STATE_*) */
 #define RADIO_ERR_HW		4u	/* a hardware access failed: see the failure record */
 
+/* BRINGUP's argument, and PATCH_INIT's and XO_ID's: the MT7975 stage (above) */
+#define RADIO_MT7975_NONE	0u
+#define RADIO_MT7975_TOP	1u
+#define RADIO_MT7975_INIT	2u
+#define RADIO_MT7975_ON		3u
+
 /* Development steps (RADIO_OP_STEP arg 0) */
-#define RADIO_STEP_PATCH_INIT	1u	/* the ROM patch's radio init */
+#define RADIO_STEP_PATCH_INIT	1u	/* the ROM patch's radio init; arg 1 = the MT7975 stage */
 #define RADIO_STEP_COMMON	2u	/* the common PHY init (before the bands) */
 #define RADIO_STEP_BAND		3u	/* arg 1 = band: the per-band PHY init */
 #define RADIO_STEP_RF_INIT	4u	/* arg 1 = die: RF init, R-cal, RC calibration */
@@ -102,7 +123,8 @@
 #define RADIO_STEP_POOL		7u	/* the UMAC pool layout (the capture partition) */
 #define RADIO_STEP_XO_ID	8u	/* the patch init's head alone: CBTOP and the XO, the chip IDs
 					 * and the board identified (radio.h radio_bands), no A-die
-					 * written; IDENTIFIED and the OFF bits, not PATCH_INIT */
+					 * written; IDENTIFIED and the OFF bits, not PATCH_INIT; arg 1 =
+					 * the MT7975 stage */
 
 /* WM_RADIO_STATE bits */
 #define RADIO_STATE_IDENTIFIED	(1u << 0)
@@ -121,6 +143,9 @@
 #define RADIO_STATE_OFF(b)	(1u << (17 + (b)))
 #define RADIO_STATE_OFF_ANY	(7u << 17)
 #define RADIO_STATE_CHAN(b)	(1u << (20 + (b)))	/* band b is set up (SETUP) */
+/* Die 0 is a 577 board's MT7975 and a bring-up was asked for it (RADIO_MT7975_*): set with
+ * IDENTIFIED. The guard then judges die 0 by the MT7975's map (stream/guard.h). */
+#define RADIO_STATE_MT7975	(1u << 23)
 #define RADIO_STATE_CAPTURE(b)	(1u << (24 + (b)))	/* band b's capture path is set up */
 #define RADIO_STATE_SELECTED(b)	(1u << (28 + (b)))	/* ICAP listens to band b (the last SELECT) */
 #define RADIO_STATE_SELECTED_ANY	(7u << 28)

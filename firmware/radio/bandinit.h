@@ -20,6 +20,11 @@
  * by every entry, as an absent band is, and its die is not written: the pin mux, the per-band
  * init, chain 0xe90 and the FEM words of die 0 are left out, and so are the EEPROM and strap
  * tests that concern it alone (0x199 + 0 [3], SKU [0]).
+ * From RADIO_MT7975_INIT (radio.h radio_band_init) the W1701K's band 0 is not passed over: its
+ * MT7975 (AdieSel 5) takes MediaTek's MT7975 branches (hw/adie/mt7975.h): the TOP init's, the
+ * FEM words of SKU [0] and the E90 path on chain 0xed0 with both of EEPROM 0x199 [3]'s modes.
+ * An MT7975 band with an external PA or LNA is refused (BANDINIT_FAIL_MT7975_FEM): MediaTek's
+ * pin mux for it is the MT7976's TOP words, not decoded for this die. [not run on a unit]
  */
 #ifndef RADIO_BANDINIT_H
 #define RADIO_BANDINIT_H
@@ -30,6 +35,7 @@
 #define BANDINIT_FAIL_ID		0x01u	/* radio_identify() has not run */
 #define BANDINIT_FAIL_SKU_FEM		0x02u	/* strap SKU [0]: the FEM words' other path (V:e00cd44e) */
 #define BANDINIT_FAIL_SKU_XTAL		0x03u	/* strap SKU [3]: the crystal trim on die 0 (V:e012f064) */
+#define BANDINIT_FAIL_MT7975_FEM	0x04u	/* an MT7975 band with an external PA or LNA */
 #define BANDINIT_FAIL_ADIE(band)	(0x10u + (band))	/* AdieSel not the die's chip, or no die */
 #define BANDINIT_FAIL_E90(band)		(0x20u + (band))	/* EEPROM 0x199 + band [3]: V:e00e2314's other path */
 

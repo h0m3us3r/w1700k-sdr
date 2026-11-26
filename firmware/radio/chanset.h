@@ -90,7 +90,9 @@ uint32_t chanset_rate(uint32_t band, uint32_t bw);
  * channel flow), the fields the receive path uses. */
 struct chanset_ctx {
 	uint32_t band;		/* P[0x20]; also the A-die (die = band) */
-	uint32_t mt7977;	/* the band's A-die is an MT7977 (else an MT7976) */
+	uint32_t mt7977;	/* the band's A-die is an MT7977 (else an MT7976, or an MT7975) */
+	uint32_t mt7975;	/* the band's A-die is the W1701K's MT7975 (AdieSel 5, radio.h
+				 * radio_mt7975 at RADIO_MT7975_ON) */
 	uint64_t hz;		/* the LO */
 	uint32_t ch;		/* the LO's number on the band type's 5 MHz raster, 0 off it (lo_plan) */
 	uint32_t base_khz;	/* record u32[0]: the band type's channel-0 frequency */

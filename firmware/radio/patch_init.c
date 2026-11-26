@@ -8,10 +8,14 @@
  * The boards it takes (radio.h radio_bands), from the strap and the chip IDs: the W1700K's 677
  * as before, every step on every die; and the W1701K's 577 for bands 1 and 2, every step on dies
  * 1 and 2 as on 677 and none on die 0, its MT7975 (no AFE pulse, no eFuse 0x471, no TOP init, no
- * trim: MediaTek's patch runs its MT7975 routine there, adie.h ADIE_CHIP_ID_MT7975). The steps
- * that are not a die's (CBTOP, the XO, the pin mux, CBTOP_25000, the CONN pads and switch) run on
- * both, as MediaTek's patch runs them on both [static]. Not run on a 577 unit yet.
+ * trim), unless an MT7975 stage is asked (radio.h radio_mt7975): then die 0 gets MediaTek's MT7975
+ * steps in MediaTek's places (hw/adie/mt7975.h: the MT7976's AFE pulse and band-1 rule, the MT7975
+ * routine's TOP init, the trims with TOP 0x038's two fields). The steps that are not a die's
+ * (CBTOP, the XO, the pin mux, CBTOP_25000, the CONN pads and switch) run on both, as MediaTek's
+ * patch runs them on both [static]. Dies 1 and 2 of a 577 unit [measured]; die 0's steps
+ * [not run on a unit].
  */
+#include "hw/adie/mt7975.h"
 #include "hw/adie/mt7977.h"
 #include "hw/mt7996/conn.h"
 #include "hw/mt7996/mcu_periph.h"
@@ -66,12 +70,24 @@ static void top_common(uint32_t die)
 	hal_awf(die, TOP, ADIE_TOP_A20, ADIE_TOP_A20_B76, 1);
 }
 
+#define TOP_ROW(idx, val)	{ (idx), (val) },
+static const struct {
+	uint16_t idx;
+	uint32_t val;
+} mt7975_top[] = { MT7975_TOP_INIT(TOP_ROW) };
+
 /* Step 12: one die's TOP init by chip ID; 0, or -1 for a chip this board does not carry. */
 static int top_init(uint32_t die, int sel_band1)
 {
 	uint32_t id = radio_id.chip_id[die];
 
 	switch (id) {
+	case ADIE_CHIP_ID_MT7975:	/* only where a stage was asked (radio_die_patched) */
+		hal_awr(die, TOP, ADIE_TOP_A00, ADIE_TOP_A00_INIT);
+		hal_udelay(ADIE_TOP_A00_SETTLE_US);
+		for (uint32_t i = 0; i < sizeof(mt7975_top) / sizeof(mt7975_top[0]); i++)
+			hal_awr(die, TOP, mt7975_top[i].idx, mt7975_top[i].val);
+		return 0;
 	case ADIE_TOP_CHIP_ID_MT7976:
 	case ADIE_CHIP_ID_MT7976_B:
 		if (sel_band1)
@@ -130,6 +146,20 @@ static void trim(uint32_t die)
 		hal_awf(die, TOP, ADIE_TOP_220, ADIE_TOP_220_TRIM, HW_GET(ADIE_TRIM_EFUSE_CODE, b));
 	else
 		hal_awf(die, TOP, ADIE_TOP_034, ADIE_TOP_034_TRIM, HW_GET(ADIE_TRIM_EFUSE_CODE, b));
+}
+
+/* Step 22 on an MT7975 (patch 0x901838, mt7975.h): TOP 0x034 [15:12] and 0x038 [25:23] from eFuse
+ * 0xba6, then 0x038 [27:26] from eFuse 0xba7, each byte only when marked valid. */
+static void trim_mt7975(uint32_t die)
+{
+	uint8_t b;
+
+	if (!hal_efuse8(MT7996_EFUSE_ADIE_TRIM(die), &b) && (b & ADIE_TRIM_EFUSE_VALID)) {
+		hal_awf(die, TOP, ADIE_TOP_034, ADIE_TOP_034_TRIM, HW_GET(ADIE_TRIM_EFUSE_CODE, b));
+		hal_awf(die, TOP, ADIE_TOP_038, MT7975_TOP_038_TRIM_A, HW_GET(MT7975_EFUSE_TRIM_A, b));
+	}
+	if (!hal_efuse8(MT7975_EFUSE_TRIM2, &b) && (b & ADIE_TRIM_EFUSE_VALID))
+		hal_awf(die, TOP, ADIE_TOP_038, MT7975_TOP_038_TRIM_B, HW_GET(MT7975_EFUSE_TRIM_B, b));
 }
 
 /* Step 7, E1 parts only. */
@@ -209,15 +239,22 @@ static uint32_t board_bands(uint32_t strap)
 }
 
 /* Steps 1, 5 and 6 (CBTOP, the XO), then the chip IDs and the board: which of its bands the
- * bring-up brings up (radio_bands). D-die words alone are written; of the A-dies only the chip IDs
- * are read. RADIO_OK, or RADIO_ERR_HW with the failure recorded for a board this bring-up does
- * not take (radio_bands then stays as it was). */
-static uint32_t identify(void)
+ * bring-up brings up (radio_bands) and how far its MT7975 (radio_mt7975). D-die words alone are
+ * written; of the A-dies only the chip IDs are read. RADIO_OK, or RADIO_ERR_HW with the failure
+ * recorded for a board this bring-up does not take, or for an MT7975 stage asked of a 677 board or
+ * beyond RADIO_MT7975_ON (nothing written then); radio_bands and radio_mt7975 then stay as they
+ * were. */
+static uint32_t identify(uint32_t mt7975)
 {
 	uint32_t strap = hal_rd(MT7996_CBTOP_PAD_GPIO), bands;
 
 	if (!strap_taken(strap)) {
 		hal_fail(HAL_FAIL_STATE, strap);
+		return RADIO_ERR_HW;
+	}
+	if (mt7975 > RADIO_MT7975_ON ||
+	    (mt7975 && HW_GET(CBTOP_PAD_GPIO_ADIE_COMB, strap) == CBTOP_PAD_GPIO_ADIE_COMB_677)) {
+		hal_fail(HAL_FAIL_ARG, mt7975);
 		return RADIO_ERR_HW;
 	}
 	hal_wr(MT7996_CBTOP_27040, CBTOP_27040_INIT);
@@ -233,24 +270,25 @@ static uint32_t identify(void)
 	radio_identify();
 	if (!(bands = board_bands(strap)))
 		return RADIO_ERR_HW;
-	radio_bands = bands;
+	radio_bands = mt7975 >= RADIO_MT7975_ON ? RADIO_BANDS_ALL : bands;
+	radio_mt7975 = mt7975;
 	return RADIO_OK;
 }
 
-uint32_t patch_identify(void)
+uint32_t patch_identify(uint32_t mt7975)
 {
-	if (identify() != RADIO_OK)
+	if (identify(mt7975) != RADIO_OK)
 		return RADIO_ERR_HW;
 	return radio_failed() ? RADIO_ERR_HW : RADIO_OK;
 }
 
-uint32_t patch_init(void)
+uint32_t patch_init(uint32_t mt7975)
 {
 	uint32_t die, k;
 	uint8_t sel = 0;
 	int band1;
 
-	if (identify() != RADIO_OK)
+	if (identify(mt7975) != RADIO_OK)
 		return RADIO_ERR_HW;
 	if (radio_id.hw_rev == CBTOP_HW_REV_E1)
 		e1_path();
@@ -259,15 +297,15 @@ uint32_t patch_init(void)
 	/* The ROM's own eFuse section table (ours is installed, not MediaTek's) does not reach this
 	 * D-die byte: a failed read counts as not selected, which is what MediaTek's load leaves on
 	 * this unit too (TOP 0x4ac [4:0] = 0). It is die 0's role on band 1: not read where die 0
-	 * is off (MediaTek's patch reads it for an MT7975 too, patch 0x901bb4 [static]). */
-	band1 = !radio_die_off(0) && !hal_efuse8_soft(MT7996_EFUSE_7976_SEL, &sel) && sel == EFUSE_7976_SEL_BAND1;
+	 * is left alone (MediaTek's patch reads it for an MT7975 too, patch 0x901bb4 [static]). */
+	band1 = radio_die_patched(0) && !hal_efuse8_soft(MT7996_EFUSE_7976_SEL, &sel) && sel == EFUSE_7976_SEL_BAND1;
 	for (die = 0; die < RADIO_DIES; die++)
-		if (!radio_die_off(die))
+		if (radio_die_patched(die))
 			afe_pulse(die, die);
 	if (band1)
 		afe_pulse(0, 1);
 	for (die = 0; die < RADIO_DIES; die++)
-		if (!radio_die_off(die) && top_init(die, band1))
+		if (radio_die_patched(die) && top_init(die, band1))
 			return RADIO_ERR_HW;
 	hal_set(MT7996_CBTOP_25000, CBTOP_25000_B24);
 	hal_udelay(CBTOP_25000_SETTLE_US);
@@ -299,8 +337,13 @@ uint32_t patch_init(void)
 		hal_rmw(MT7996_CONN_SWITCH_SEL, CONN_SWITCH_SEL_K(k), CONN_SWITCH_SEL_VAL << (8 * k));
 		hal_set(MT7996_CONN_SWITCH_EN, CONN_SWITCH_EN_K(k));
 	}
-	for (die = 0; die < RADIO_DIES; die++)
-		if (!radio_die_off(die))
+	for (die = 0; die < RADIO_DIES; die++) {
+		if (!radio_die_patched(die))
+			continue;
+		if (radio_is_mt7975(die))
+			trim_mt7975(die);
+		else
 			trim(die);
+	}
 	return radio_failed() ? RADIO_ERR_HW : RADIO_OK;
 }

@@ -5,6 +5,7 @@
  * hw/mt7996/probe_page.h. Integer arithmetic only, and no 64-bit division (a shift-and-subtract
  * helper below): the build is freestanding.
  */
+#include "hw/adie/mt7975.h"
 #include "hw/adie/mt7976.h"
 #include "hw/adie/mt7977.h"
 #include "hw/adie/rfmodes.h"
@@ -76,6 +77,20 @@ static uint32_t sx_k(uint32_t band)
 static int band_ok(uint32_t band)
 {
 	return band < RFCTL_BANDS && !radio_band_off(band);
+}
+
+/* Band 0 on with the W1701K's MT7975 (radio.h radio_mt7975 at RADIO_MT7975_ON): of the programs
+ * here only TUNE has an MT7975 form; GAIN and BAND are D-die words and serve it as any band.
+ * HOLD, REPHASE, FILTER, TRIM and STATUS name MT7976 registers and refuse it; LOCKS leaves it out
+ * (its lock indication is unknown, mt7975.h "Synthesizer"). */
+static int band_mt7975(uint32_t band)
+{
+	return band_ok(band) && band == MT7975_DIE && radio_is_mt7975(MT7975_DIE);
+}
+
+static int band_7677(uint32_t band)
+{
+	return band_ok(band) && !band_mt7975(band);
 }
 
 /* The column of a key value: its position in the key list (MediaTek's linear search); nkeys if
@@ -364,6 +379,91 @@ static int mt7976_retune(struct prog *p, uint32_t int_w, uint32_t frac_w)
 	return 1;
 }
 
+/* The MT7975's done poll (MediaTek's helper WM 0xe00361a6): the settling time, then three rounds of
+ * the flag read until set, each followed by 1 us. MediaTek gives the three rounds one deadline of
+ * 1 ms; each poll here has it to itself. A timeout is only counted (SOFT): MediaTek's tune goes on. */
+static void mt7975_done_wait(struct prog *p, uint32_t k)
+{
+	put(p, MT7996_PROBE_CTL_OP_DELAY | HW_PREP(MT7996_PROBE_CTL_OP_ARG, MT7975_SX_DONE_SETTLE_US), 0, 0, 0);
+	for (uint32_t i = 0; i < MT7975_SX_DONE_ROUNDS; i++) {
+		put(p, MT7996_PROBE_CTL_OP_APOLL | MT7996_PROBE_CTL_OP_SOFT |
+		       HW_PREP(MT7996_PROBE_CTL_OP_ARG, MT7975_SX_DONE_TIMEOUT_US),
+		    MT7996_PROBE_CTL_AREG(MT7975_DIE, k, MT7975_SX_DONE), MT7975_SX_DONE_FLAG, MT7975_SX_DONE_FLAG);
+		put(p, MT7996_PROBE_CTL_OP_DELAY | HW_PREP(MT7996_PROBE_CTL_OP_ARG, MT7975_SX_DONE_GAP_US), 0, 0, 0);
+	}
+}
+
+/* One chain's lock step: k 0 with its code words, k 1..3 with the LO-distribution word. */
+static void mt7975_lock(struct prog *p, uint32_t k)
+{
+	const uint32_t die = MT7975_DIE;
+
+	if (k)
+		armw(p, die, k, MT7975_CHAIN_160, MT7975_160_SX, 0);
+	armw(p, die, k, MT7975_SX_D20, MT7975_SX_D20_B2, 0);
+	armw(p, die, k, MT7975_SX_CC4, MT7975_SX_CC4_B30, MT7975_SX_CC4_B30);
+	aw(p, die, k, MT7975_SX_CE0, k ? MT7975_SX_CE0_LO : MT7975_SX_CE0_K0);
+	if (!k)
+		aw(p, die, k, MT7975_SX_CE4, MT7975_SX_CE4_VAL);
+	armw(p, die, k, MT7975_SX_CC4, MT7975_SX_CC4_START, MT7975_SX_CC4_START);
+	mt7975_done_wait(p, k);
+	armw(p, die, k, MT7975_SX_CC4, MT7975_SX_CC4_START, 0);
+	armw(p, die, k, MT7975_SX_CC4, MT7975_SX_CC4_B30, 0);
+	armw(p, die, k, MT7975_SX_D20, MT7975_SX_D20_B2, MT7975_SX_D20_B2);
+	if (!k)
+		aw(p, die, k, MT7975_SX_CE0, 0);
+}
+
+/* The W1701K's MT7975: item 10's MT7975 body as the channel flow calls it for a 2.4 GHz LO (WM
+ * 0xe004dd40 -> 0xe004d45a; mt7975.h "Synthesizer"), its frequency words from the LO in Hz (N.F =
+ * LO / 30 MHz in Q20, rounded half up as MediaTek's; MediaTek floors the LO to 500 kHz first,
+ * which changes nothing on a channel's LO). Then our health reads: the done word and three
+ * candidates for a lock or VCO state. 0 when N does not fit. [not run on a unit] */
+static int mt7975_tune(struct prog *p, uint64_t hz, uint32_t mhz, uint32_t khz, uint64_t *actual_hz,
+		       uint32_t *health)
+{
+	const uint32_t die = MT7975_DIE, step = MT7975_LO_STEP_KHZ * RFCTL_HZ_PER_KHZ;
+	uint32_t r, n, k;
+	uint64_t q = rfctl_div64((hz << MT7975_SX_FRAC_BITS) + step / 2u, step, &r);
+
+	n = (uint32_t)(q >> MT7975_SX_FRAC_BITS);
+	if (n > HW_GET(MT7975_SX_INT_N, MT7975_SX_INT_N))
+		return 0;
+	*actual_hz = div_round(q * step, 1u << MT7975_SX_FRAC_BITS);
+	w32(p, MT7996_PHY_SX0_FREQ_KHZ(MT7975_DIE), khz);
+	w32(p, MT7996_PHY_SX0_PARAM(MT7975_DIE), MT7975_SX_PARAM);
+	armw(p, die, ADIE_K_TOP, MT7975_TOP_A88, MT7975_TOP_A88_SX_LO, 0);
+	armw(p, die, ADIE_K_TOP, MT7975_TOP_A88, MT7975_TOP_A88_SX_HI, 0);
+	armw(p, die, ADIE_K_WF(3), MT7975_CHAIN_240, MT7975_240_HI, HW_PREP(MT7975_240_HI, MT7975_240_HI_SX));
+	for (k = 2; k < MT7975_NUM_CHAINS; k++) {
+		armw(p, die, k, MT7975_CHAIN_950, MT7975_950_F30_29, 0);
+		armw(p, die, k, MT7975_CHAIN_204, MT7975_204_F23_22, HW_PREP(MT7975_204_F23_22, MT7975_204_F23_22_SX));
+		armw(p, die, k, MT7975_CHAIN_204, MT7975_204_F13_11, HW_PREP(MT7975_204_F13_11, MT7975_204_F13_11_SX));
+	}
+	armw(p, die, MT7975_K_SX, MT7975_CHAIN_160, MT7975_160_SX, 0);
+	aw(p, die, MT7975_K_SX, MT7975_SX_C60, MT7975_SX_C60_2G4);
+	aw(p, die, MT7975_K_SX, MT7975_SX_C68, MT7975_SX_C68_2G4);
+	aw(p, die, MT7975_K_SX, MT7975_SX_C74, MT7975_SX_C74_2G4);
+	armw(p, die, MT7975_K_SX, MT7975_SX_C44, MT7975_SX_C44_B2, 0);
+	aw(p, die, MT7975_K_SX, MT7975_SX_D04, MT7975_SX_D04_2G4);
+	aw(p, die, MT7975_K_SX, MT7975_SX_D08, MT7975_SX_D08_2G4);
+	aw(p, die, MT7975_K_SX, MT7975_SX_D0C, MT7975_SX_D0C_2G4);
+	aw(p, die, MT7975_K_SX, MT7975_SX_INT, MT7975_SX_INT_EN | HW_PREP(MT7975_SX_INT_N, n) |
+						      ((uint32_t)q & MT7975_SX_INT_F));
+	aw(p, die, MT7975_K_SX, MT7975_SX_VT, HW_PREP(MT7975_SX_VT_VAL, SXCH_VT(mhz, MT7975_RATIO_NUM, MT7975_RATIO_DEN)));
+	aw(p, die, MT7975_K_SX, MT7975_SX_C7C, MT7975_SX_C7C_2G4);
+	for (k = 0; k < MT7975_NUM_CHAINS; k++)
+		mt7975_lock(p, k);
+	if (radio_band[MT7975_DIE].set)
+		freq_words(p, MT7975_DIE, mhz, radio_band[MT7975_DIE].bw);
+	*health = p->n;
+	ar(p, die, MT7975_K_SX, MT7975_SX_DONE);
+	ar(p, die, MT7975_K_SX, MT7975_SX_D70);
+	ar(p, die, MT7975_K_SX, MT7975_SX_D74);
+	ar(p, die, MT7975_K_SX, MT7975_SX_D78);
+	return 1;
+}
+
 uint32_t rfctl_tune(uint32_t band, uint64_t hz, struct rfctl_op *ops, uint32_t max, uint64_t *actual_hz,
 		    uint32_t *health)
 {
@@ -373,6 +473,16 @@ uint32_t rfctl_tune(uint32_t band, uint64_t hz, struct rfctl_op *ops, uint32_t m
 
 	if (!band_ok(band))
 		return 0;
+	if (band_mt7975(band)) {
+		if (hz < (uint64_t)MT7975_LO_TUNE_MIN_MHZ * RFCTL_HZ_PER_MHZ ||
+		    hz > (uint64_t)MT7975_LO_TUNE_MAX_MHZ * RFCTL_HZ_PER_MHZ)
+			return 0;
+		mhz = (uint32_t)rfctl_div64(hz, RFCTL_HZ_PER_MHZ, &rem);
+		khz = (uint32_t)div_round(hz, RFCTL_HZ_PER_KHZ);
+		if (!mt7975_tune(&p, hz, mhz, khz, actual_hz, health))
+			return 0;
+		return done(&p);
+	}
 	lo_min = (uint64_t)(band == MT7976_DIE ? MT7976_LO_TUNE_MIN_MHZ : MT7977_LO_TUNE_MIN_MHZ) * RFCTL_HZ_PER_MHZ;
 	lo_max = (uint64_t)(band == MT7976_DIE ? MT7976_LO_TUNE_MAX_MHZ : MT7977_LO_TUNE_MAX_MHZ) * RFCTL_HZ_PER_MHZ;
 	if (hz < lo_min || hz > lo_max)
@@ -430,7 +540,7 @@ uint32_t rfctl_hold(uint32_t band, uint64_t hz, struct rfctl_op *ops, uint32_t m
 	uint32_t rem, mhz, khz, int_w, frac_w, ratio58, sx = sx_k(band);
 	uint64_t at, lo_min, lo_max;
 
-	if (!band_ok(band) || !(at = radio_band[band].lock_hz))
+	if (!band_7677(band) || !(at = radio_band[band].lock_hz))
 		return 0;
 	lo_min = (uint64_t)(band == MT7976_DIE ? MT7976_LO_TUNE_MIN_MHZ : MT7977_LO_TUNE_MIN_MHZ) * RFCTL_HZ_PER_MHZ;
 	lo_max = (uint64_t)(band == MT7976_DIE ? MT7976_LO_TUNE_MAX_MHZ : MT7977_LO_TUNE_MAX_MHZ) * RFCTL_HZ_PER_MHZ;
@@ -485,7 +595,7 @@ uint32_t rfctl_rephase(uint32_t band, uint32_t chain, struct rfctl_op *ops, uint
 {
 	struct prog p = { ops, 0, max };
 
-	if (!band_ok(band) || chain >= chains[band])
+	if (!band_7677(band) || chain >= chains[band])
 		return 0;
 	aw(&p, band, ADIE_K_WF(chain), ADIE_CHAIN_OVR, ADIE_CHAIN_OVR_MANUAL);
 	aw(&p, band, ADIE_K_WF(chain), ADIE_CHAIN_EN, ADIE_CHAIN_EN_RX);
@@ -548,7 +658,7 @@ uint32_t rfctl_filter_regs(uint32_t band, uint32_t code, struct rfctl_filter *f)
 {
 	uint32_t cal;
 
-	if (!band_ok(band) || code > ADIE_RX_BW_CODE_320MHZ)
+	if (!band_7677(band) || code > ADIE_RX_BW_CODE_320MHZ)
 		return 0;
 	if (band != MT7976_DIE) {
 		f->code = code;
@@ -609,7 +719,7 @@ uint32_t rfctl_trim(uint32_t band, uint32_t code, struct rfctl_op *ops, uint32_t
 {
 	struct prog p = { ops, 0, max };
 
-	if (!band_ok(band) || code > ADIE_RCTRIM_CODE_MAX)
+	if (!band_7677(band) || code > ADIE_RCTRIM_CODE_MAX)
 		return 0;
 	for (uint32_t k = 0; k < chains[band]; k++)
 		armw(&p, band, ADIE_K_WF(k), ADIE_RCTRIM, ADIE_RCTRIM_CODE | ADIE_RCTRIM_SW,
@@ -622,7 +732,7 @@ uint32_t rfctl_status(uint32_t band, struct rfctl_op *ops, uint32_t max)
 	struct prog p = { ops, 0, max };
 	uint32_t sx = sx_k(band), k;
 
-	if (!band_ok(band))
+	if (!band_7677(band))
 		return 0;
 	ar(&p, band, sx, ADIE_SX_INT);
 	ar(&p, band, sx, ADIE_SX_FRAC);
@@ -641,10 +751,10 @@ uint32_t rfctl_locks(struct rfctl_op *ops, uint32_t max)
 	struct prog p = { ops, 0, max };
 
 	for (uint32_t band = 0; band < RFCTL_BANDS; band++)
-		if (band_ok(band))
+		if (band_7677(band))
 			ar(&p, band, sx_k(band), ADIE_SX_STATUS);
 	for (uint32_t band = 0; band < RFCTL_BANDS; band++)
-		if (band_ok(band))
+		if (band_7677(band))
 			ar(&p, band, sx_k(band), ADIE_SX_VTMON);
 	return done(&p);
 }
@@ -677,7 +787,8 @@ uint32_t rfctl_build(uint32_t a, uint32_t b, uint32_t c, struct rfctl_prog *p)
 	switch (HW_GET(MT7996_PROBE_CTL_RF_A_CMD, a)) {
 	case MT7996_PROBE_CTL_RF_TUNE:
 		n = rfctl_tune(band, (uint64_t)c << 32 | b, rfctl_buf, RFCTL_MAX_OPS, &lo, &out);
-		check = out;
+		/* the MT7975's health words carry no lock flag in [1:0]: nothing judged */
+		check = band_mt7975(band) ? RFCTL_NO_CHECK : out;
 		if (n) {
 			radio_band[band].lo_hz = lo;	/* the band's LO, for RATE and SETUP's state */
 			/* where its synthesizer locks when the program has run (one that does not lock is

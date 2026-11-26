@@ -19,6 +19,7 @@
 #include "hw/adie/adie.h"
 #include "hw/mt7996/conn.h"
 #include "hal.h"
+#include "radio_cmd.h"
 
 #define RADIO_EE_BYTES		7680u	/* host/w1700k EEPROM_BYTES */
 #define RADIO_DIES		ADIE_NUM_DIES
@@ -94,9 +95,9 @@ static inline int radio_is_mt7976(uint32_t die)
  * patch_init.c sets it once the board is identified (the strap, the XO up, the chip IDs read) and
  * keeps it until our WM is loaded again; 0 until then.
  *   677 (the W1700K, the XR1710G): RADIO_BANDS_ALL.
- *   577 (the W1701K): RADIO_BANDS_577. Its die 0 is an MT7975, which our firmware has no port
- *   of: the identification reads its sentinel and chip ID and nothing ever writes it, and band 0
- *   takes no command.
+ *   577 (the W1701K): RADIO_BANDS_577. Its die 0 is an MT7975: unless a bring-up is asked for it
+ *   (radio_mt7975 below) the identification reads its chip ID and nothing ever writes it, and
+ *   band 0 takes no command; from RADIO_MT7975_ON, RADIO_BANDS_ALL.
  * Any other board is refused at the identification, before any A-die write. */
 #define RADIO_BANDS_ALL		0x7u
 #define RADIO_BANDS_577		0x6u
@@ -115,6 +116,33 @@ static inline int radio_band_off(uint32_t band)
 static inline int radio_die_off(uint32_t die)
 {
 	return radio_band_off(die);	/* die b serves band b */
+}
+
+/* An MT7975 by its part number: die 0 of the W1701K's 577 board. */
+static inline int radio_is_mt7975(uint32_t die)
+{
+	return HW_GET(ADIE_TOP_CHIP_ID_PART, radio_id.chip_id[die]) == ADIE_TOP_CHIP_ID_PART_MT7975;
+}
+
+/* How far the bring-up of a 577 board's MT7975 (die 0, band 0) was asked to go: RADIO_MT7975_*
+ * (radio_cmd.h), set by the identification from its argument and kept until our WM is loaded
+ * again; RADIO_MT7975_NONE (0) on every other board, and on a 577 board that was not asked. Below
+ * RADIO_MT7975_ON band 0 stays off (radio_band_off) for every command, and the stages' steps run
+ * on die 0 through the two tests below. */
+extern uint32_t radio_mt7975;
+
+/* The patch init's steps of a die run on it: every die that is not off, and die 0 of a 577 board
+ * from RADIO_MT7975_TOP. */
+static inline int radio_die_patched(uint32_t die)
+{
+	return !radio_die_off(die) || (die == 0 && radio_mt7975 >= RADIO_MT7975_TOP);
+}
+
+/* The PHY init (common, per band, tail) and the RF init of band b and its die b run: every band
+ * that is not off, and band 0 of a 577 board from RADIO_MT7975_INIT. */
+static inline int radio_band_init(uint32_t band)
+{
+	return !radio_band_off(band) || (band == 0 && radio_mt7975 >= RADIO_MT7975_INIT);
 }
 
 /* MediaTek's ECO byte: die 2's chip ID [7:0]; it selects the RF_INIT variant of both MT7977 dies. */

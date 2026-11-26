@@ -29,6 +29,7 @@
 
 struct radio_id radio_id;
 uint32_t radio_bands;
+uint32_t radio_mt7975;
 struct radio_cal radio_cal;
 struct radio_band radio_band[RADIO_BANDS];
 uint8_t radio_ee[RADIO_EE_BYTES] __attribute__((aligned(4)));
@@ -41,15 +42,22 @@ static uint32_t done(uint32_t *state, uint32_t bits)
 	return RADIO_OK;
 }
 
-/* RADIO_STATE_OFF of the bands the identification found off. */
+/* RADIO_STATE_OFF of the bands the identification found off, and RADIO_STATE_MT7975 where a
+ * bring-up of a 577 board's MT7975 was asked. */
 static uint32_t off_bits(void)
 {
-	uint32_t bits = 0;
+	uint32_t bits = radio_mt7975 ? RADIO_STATE_MT7975 : 0;
 
 	for (uint32_t b = 0; b < RADIO_BANDS; b++)
 		if (radio_band_off(b))
 			bits |= RADIO_STATE_OFF(b);
 	return bits;
+}
+
+/* Band b is the MT7975's (the stages' receive-only port): no DCOC (it has no MT7975 port). */
+static int band_mt7975(uint32_t band)
+{
+	return band == 0 && radio_mt7975 && radio_is_mt7975(0);
 }
 
 /* halUmacLibPlePseSysramInit(PLE banks, 0, PSE banks, 1) with the stock boot profile's counts:
@@ -64,11 +72,11 @@ static uint32_t radio_step(uint32_t step, uint32_t arg, uint32_t *state)
 {
 	switch (step) {
 	case RADIO_STEP_PATCH_INIT:
-		if (patch_init() != RADIO_OK)
+		if (patch_init(arg) != RADIO_OK)
 			return RADIO_ERR_HW;
 		return done(state, RADIO_STATE_IDENTIFIED | RADIO_STATE_PATCH_INIT | off_bits());
 	case RADIO_STEP_XO_ID:
-		if (patch_identify() != RADIO_OK)
+		if (patch_identify(arg) != RADIO_OK)
 			return RADIO_ERR_HW;
 		return done(state, RADIO_STATE_IDENTIFIED | off_bits());
 	case RADIO_STEP_POOL:
@@ -79,14 +87,14 @@ static uint32_t radio_step(uint32_t step, uint32_t arg, uint32_t *state)
 		phy_common_init();
 		return done(state, RADIO_STATE_COMMON);
 	case RADIO_STEP_BAND:
-		if (arg >= RADIO_BANDS || radio_band_off(arg))
+		if (arg >= RADIO_BANDS || !radio_band_init(arg))
 			return RADIO_ERR_ARG;
 		if (!(*state & RADIO_STATE_COMMON))
 			return RADIO_ERR_ORDER;
 		phy_band_init(arg);
 		return done(state, RADIO_STATE_BAND(arg));
 	case RADIO_STEP_RF_INIT:
-		if (arg >= RADIO_DIES || radio_die_off(arg))
+		if (arg >= RADIO_DIES || !radio_band_init(arg))
 			return RADIO_ERR_ARG;
 		if (!(*state & RADIO_STATE_PATCH_INIT))
 			return RADIO_ERR_ORDER;
@@ -98,7 +106,7 @@ static uint32_t radio_step(uint32_t step, uint32_t arg, uint32_t *state)
 		phy_post_init();
 		return done(state, RADIO_STATE_POST);
 	case RADIO_STEP_DCOC:
-		if (arg >= RADIO_BANDS || radio_band_off(arg))
+		if (arg >= RADIO_BANDS || radio_band_off(arg) || band_mt7975(arg))
 			return RADIO_ERR_ARG;
 		if (!(*state & RADIO_STATE_CHAN(arg)))
 			return RADIO_ERR_ORDER;
@@ -107,7 +115,8 @@ static uint32_t radio_step(uint32_t step, uint32_t arg, uint32_t *state)
 	return RADIO_ERR_ARG;
 }
 
-static uint32_t bringup(uint32_t *state)
+/* mt7975: the MT7975 stage asked (radio_cmd.h RADIO_MT7975_*), 0 for none. */
+static uint32_t bringup(uint32_t mt7975, uint32_t *state)
 {
 	static const uint32_t steps[] = { RADIO_STEP_PATCH_INIT, RADIO_STEP_POOL, RADIO_STEP_COMMON };
 	uint32_t i, res;
@@ -119,13 +128,13 @@ static uint32_t bringup(uint32_t *state)
 		return RADIO_ERR_ARG;
 	}
 	for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++)
-		if ((res = radio_step(steps[i], 0, state)) != RADIO_OK)
+		if ((res = radio_step(steps[i], steps[i] == RADIO_STEP_PATCH_INIT ? mt7975 : 0, state)) != RADIO_OK)
 			return res;
 	for (i = 0; i < RADIO_BANDS; i++)
-		if (!radio_band_off(i) && (res = radio_step(RADIO_STEP_BAND, i, state)) != RADIO_OK)
+		if (radio_band_init(i) && (res = radio_step(RADIO_STEP_BAND, i, state)) != RADIO_OK)
 			return res;
 	for (i = 0; i < RADIO_DIES; i++)
-		if (!radio_die_off(i) && (res = radio_step(RADIO_STEP_RF_INIT, i, state)) != RADIO_OK)
+		if (radio_band_init(i) && (res = radio_step(RADIO_STEP_RF_INIT, i, state)) != RADIO_OK)
 			return res;
 	if ((res = radio_step(RADIO_STEP_POST, 0, state)) != RADIO_OK)
 		return res;
@@ -146,7 +155,7 @@ static uint32_t setup(const uint32_t *arg, uint32_t *state)
 	if (res != RADIO_OK)
 		return res;
 	*state |= RADIO_STATE_CHAN(band);
-	if (arg[3] & RADIO_CHAN_NO_DCOC)
+	if ((arg[3] & RADIO_CHAN_NO_DCOC) || band_mt7975(band))
 		return RADIO_OK;
 	return dcoc_cal(band);
 }
@@ -231,7 +240,7 @@ uint32_t radio_command(uint32_t op, const uint32_t *arg, uint32_t *state)
 		radio_identify();
 		return done(state, RADIO_STATE_IDENTIFIED);
 	case RADIO_OP_BRINGUP:
-		return bringup(state);
+		return bringup(arg[0], state);
 	case RADIO_OP_SETUP:
 		return setup(arg, state);
 	case RADIO_OP_STEP:
@@ -241,7 +250,7 @@ uint32_t radio_command(uint32_t op, const uint32_t *arg, uint32_t *state)
 	case RADIO_OP_RATE:
 		return rate(arg, state);
 	case RADIO_OP_DCOC:
-		if (arg[0] >= RADIO_BANDS || radio_band_off(arg[0]))
+		if (arg[0] >= RADIO_BANDS || radio_band_off(arg[0]) || band_mt7975(arg[0]))
 			return RADIO_ERR_ARG;
 		if (!(*state & RADIO_STATE_CHAN(arg[0])))
 			return RADIO_ERR_ORDER;

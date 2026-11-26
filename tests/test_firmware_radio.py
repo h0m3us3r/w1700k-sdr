@@ -93,10 +93,14 @@ def synthetic_eeprom():
 
 def synthetic_eeprom_w1701k():
     """synthetic_eeprom() with band 0's front-end bytes as the W1701K's: 0x196 = 0x08 (no external
-    PA or LNA: the MT7975's internal ones) and 0x199 = 0x0c (the FEM type [2], and [3], the path the
-    post init refuses on a band it brings up). Bands 1 and 2 as synthetic_eeprom()'s."""
+    PA or LNA: the MT7975's internal ones) and 0x199 = 0x0c (the FEM type [2], and [3], the E90 path
+    the post init takes on an MT7975 and refuses on any other band it brings up), and the MT7975's
+    two E90 bytes per chain (mt7975.h MT7975_EE_E90_A / _B: 0x803 + 0x1c k and the next), made up as
+    research/mt7975-plan/gen/gen_mt7975.py's E90_BYTES. Bands 1 and 2 as synthetic_eeprom()'s."""
     ee = bytearray(synthetic_eeprom())
     ee[0x196], ee[0x199] = 0x08, 0x0C
+    for k in range(4):
+        ee[0x803 + 0x1C * k], ee[0x804 + 0x1C * k] = 0x02 + k, 0x20 - 4 * k
     return bytes(ee)
 
 
@@ -747,6 +751,236 @@ class RadioCode(unittest.TestCase):
                 self.assertEqual(b['res'], CTL_BAD_ARG, op)
             else:
                 self.assertEqual(b, a, op)
+
+
+# --- the W1701K's MT7975, brought up by stages when asked (radio_cmd.h RADIO_MT7975_*) ---
+
+DATA = ROOT / 'tests' / 'data' / 'mt7975'
+MT7975_TOP, MT7975_INIT, MT7975_ON = 1, 2, 3
+STATE_MT7975 = 1 << 23                  # radio_cmd.h RADIO_STATE_MT7975
+EFUSE_RUN = '0x471=0x0a,0xba6=0xc0,0xba7=0x80'   # the RF-init trace's run: every die-0 branch taken
+HAL_FAIL_ARG = 4
+
+
+def expected(name):
+    """A tests/data/mt7975/*.expect list: die-0 lines ('AR 0 ...', 'AW 0 ...') and D-die writes
+    ('W addr value mask'), MediaTek's for the step, from the static decodes (the file says how)."""
+    return [line for line in (DATA / f'{name}.expect').read_text().splitlines() if line and not line.startswith('#')]
+
+
+def die0(lines):
+    return [line for line in lines if line.startswith(('AR 0 ', 'AW 0 '))]
+
+
+@unittest.skipUnless(CC, 'a native C compiler (cc) is needed')
+class MT7975Stages(unittest.TestCase):
+    """The W1701K's 2.4 GHz die, an MT7975, by its stages: each stage's die-0 accesses are
+    MediaTek's, access for access and value for value from the die's measured power-on image, as
+    the static decodes of the unit's stock firmware give them (tests/data/mt7975, generated outside
+    the repository from MediaTek's code and tables, not from ours); transmit stays off; and nothing
+    changes on any board unless a stage is asked. None of it has run on a unit."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        tmp = Path(cls.tmp.name)
+        cls.binary = tmp / 'radio_smoke'
+        subprocess.run([CC, '-std=c11', '-O2', '-Wall', '-Werror', '-fcommon', f'-I{ROOT / "include"}', f'-I{RADIO}',
+                        '-o', str(cls.binary), str(ROOT / 'tests' / 'radio_smoke.c'), *map(str, SOURCES),
+                        str(RADIO / 'tests' / 'mock.c')], check=True)
+        cls.eeprom = tmp / 'eeprom-w1701k.bin'
+        cls.eeprom.write_bytes(synthetic_eeprom_w1701k())
+        cls.runs = {}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_(self, mode, stage, efuse=EFUSE_RUN, **environment):
+        key = (mode, stage, efuse, tuple(sorted(environment.items())))
+        if key not in self.runs:
+            env = dict(RADIO_SMOKE_BOARD='577', RADIO_SMOKE_MT7975=str(stage),
+                       RADIO_SMOKE_DIE0_POR=str(DATA / 'die0-por.txt'), **environment)
+            if efuse:
+                env['RADIO_SMOKE_EFUSE'] = efuse
+            self.runs[key] = RadioCode.load.__func__(self, mode, self.eeprom, **env)
+        return self.runs[key]
+
+    def segment(self, run, name, arg):
+        return next(lines for n, a, lines in run['segments'] if (n, a) == (name, arg))
+
+    def results(self, run):
+        return {(r['name'], r['arg']): r for r in run['results']}
+
+    def assert_mediateks(self, lines, name):
+        """The segment's die-0 accesses are the expect file's exactly, in order, and its D-die
+        writes appear among the segment's D-die writes in that order, at their places between the
+        die-0 accesses (other D-die traffic is the per-band init's own)."""
+        want, at = expected(name), 0
+        for line in lines:
+            f = line.split()
+            if line.startswith(('AR 0 ', 'AW 0 ')):
+                self.assertLess(at, len(want), f'{name}: more die-0 accesses than MediaTek\'s: {line}')
+                self.assertEqual(line, want[at], f'{name}: access {at}')
+                at += 1
+            elif f[0] == 'W' and at < len(want) and want[at].startswith('W '):
+                addr, value, mask = (int(x, 16) for x in want[at].split()[1:])
+                if int(f[1], 16) == addr and int(f[2], 16) & mask == value:
+                    at += 1
+        self.assertEqual(at, len(want), f'{name}: stopped at {want[at] if at < len(want) else None}')
+
+    def test_without_a_stage_a_577_board_is_brought_up_as_before(self):
+        """Stage 0 asked explicitly is the default: the access log and results of a 577 board
+        brought up without the argument, and die 0's chip ID the only die-0 access."""
+        for mode in ('steps', 'commands'):
+            plain = RadioCode.load.__func__(self, mode, self.eeprom, RADIO_SMOKE_BOARD='577')
+            zero = self.run_(mode, 0)
+            self.assertEqual((zero['log'], zero['stderr']), (plain['log'], plain['stderr']), mode)
+            self.assertEqual(die0(self.accesses(zero)), [f'AR 0 f 02c {MT7975:08x}'])
+
+    def accesses(self, run):
+        return [line for _, _, lines in run['segments'] for line in lines]
+
+    def test_a_stage_is_refused_on_a_677_board_and_beyond_on(self):
+        """On a 677 board, or as a stage above ON: BRINGUP fails with the argument recorded and
+        nothing written but the strap read."""
+        for env, stage in ((dict(RADIO_SMOKE_BOARD='677'), MT7975_TOP), (dict(), 4)):
+            run = RadioCode.load.__func__(self, 'commands', self.eeprom, RADIO_SMOKE_MT7975=str(stage),
+                                          **dict(dict(RADIO_SMOKE_BOARD='577'), **env))
+            first = run['results'][0]
+            self.assertEqual((first['name'], first['res'], first['fail'][:2], first['state']),
+                             ('bringup', RADIO_ERR_HW, (HAL_FAIL_ARG, stage), 0))
+            self.assertEqual(self.segment(run, 'bringup', stage), [f'R {STRAP:08x} {self.strap(env):08x}'])
+
+    def strap(self, env):
+        return 0 if env.get('RADIO_SMOKE_BOARD') == '677' else STRAP_577
+
+    def test_top_writes_mediateks_patch_init_of_die_0_and_nothing_else(self):
+        """Stage TOP: the AFE pulse (and on band 1 with eFuse 0x471 = 0xa), the MT7975 TOP init and
+        the trims, as MediaTek's patch; without eFuse bytes the trims and the band-1 pulse are left
+        out as MediaTek's are. Die 0 stays off: band 0's steps and commands are refused, the state
+        has RADIO_STATE_MT7975 and RADIO_STATE_OFF(0), and nothing else reaches die 0."""
+        for efuse, name in ((EFUSE_RUN, 'patch'), ('', 'patch-noefuse')):
+            run = self.run_('steps', MT7975_TOP, efuse)
+            lines = self.segment(run, 'patch_init', MT7975_TOP)
+            self.assertEqual(die0(lines).count(f'AR 0 f 02c {MT7975:08x}'), 1, 'the chip ID read once')
+            self.assert_mediateks([line for line in lines if line != f'AR 0 f 02c {MT7975:08x}'], name)
+            others = [line for n, a, seg in run['segments'] if n != 'patch_init' for line in die0(seg)]
+            self.assertEqual(others, [], 'die 0 is written by the patch init alone')
+            r = self.results(run)
+            self.assertEqual(r[('patch_init', MT7975_TOP)]['state'], IDENTIFIED | PATCH_INIT | OFF(0) | STATE_MT7975)
+            for step in (('band', 0), ('rf_init', 0), ('setup', 0), ('capture', 0), ('rate', 0), ('select', 0)):
+                self.assertEqual(r[step]['res'], RADIO_ERR_ARG, step)
+            self.assertEqual(r[('post', 0)]['res'], 0)
+
+    def test_init_runs_mediateks_band_0_init_rf_init_and_tail_on_die_0(self):
+        """Stage INIT: band 0's per-band PHY init with the MT7975 TOP-init branch, die 0's RF init
+        (MediaTek's tables and the RC calibration on k 1, its code to k 0, 2, 3) and the tail's FEM
+        and E90 words, each as MediaTek's; band 0 still takes no command."""
+        run = self.run_('steps', MT7975_INIT)
+        self.assert_mediateks(self.segment(run, 'band', 0), 'band')
+        self.assert_mediateks(self.segment(run, 'rf_init', 0), 'rfinit')
+        self.assert_mediateks(self.segment(run, 'post', 0), 'post')
+        r = self.results(run)
+        for step in (('band', 0), ('rf_init', 0), ('post', 0)):
+            self.assertEqual((r[step]['res'], r[step]['fail']), (0, (0, 0, 0)), step)
+        self.assertEqual(r[('post', 0)]['state'], IDENTIFIED | PATCH_INIT | COMMON | POOL | POST | OFF(0) | STATE_MT7975 |
+                         sum(BAND(b) | RF(b) for b in range(3)))
+        for step in (('setup', 0), ('capture', 0), ('rate', 0), ('select', 0), ('dcoc', 0)):
+            self.assertEqual(r[step]['res'], RADIO_ERR_ARG, step)
+
+    def test_band_0s_d_die_words_are_a_677_boards_but_for_the_top_init(self):
+        """The per-band PHY init of band 0 writes the D-die words a 677 board's band 0 does (MediaTek
+        takes AdieSel 5 like 6 there, the decode's emulation found), but the TOP init's."""
+        run = self.run_('steps', MT7975_INIT)
+        top_init = {0x830AD480, 0x830AD49C, 0x830AD4A0}
+        dd = lambda lines: [line for line in lines if line[0] in 'WR' and int(line.split()[1], 16) not in top_init  # noqa: E731
+                            and not line.startswith(f'R {STRAP:08x} ')]
+        w677 = RadioCode.load.__func__(self, 'steps', self.eeprom)
+        self.assertEqual(dd(self.segment(run, 'band', 0)), dd(self.segment(w677, 'band', 0)))
+
+    def test_on_sets_band_0_up_with_mediateks_channel_set_and_synthesizer(self):
+        """Stage ON: band 0 on (no RADIO_STATE_OFF), SETUP band 0 at 2442 MHz / 160 MHz writes the
+        MT7975's channel-set A-die part and its synthesizer as MediaTek's (with our four health
+        reads after it) and the AdieSel-5 FCB words, RATE rewrites the A-die part alone; DCOC of
+        band 0 is refused (no MT7975 port) and SETUP leaves it out; bands 1 and 2 as before."""
+        for mode in ('steps', 'commands'):
+            run = self.run_(mode, MT7975_ON)
+            r = self.results(run)
+            setup = self.segment(run, 'setup', 0)
+            self.assert_mediateks(setup, 'setup')
+            fcb = [tuple(int(x, 16) for x in line.split()[1:3]) for line in expected('fcb')]
+            writes = [tuple(int(x, 16) for x in line.split()[1:3]) for line in setup if line.startswith('W ')]
+            self.assertEqual([w for w in writes if w[0] in {a for a, _ in fcb}], fcb)
+            rates = [lines for n, a, lines in run['segments'] if (n, a) == ('rate', 0)]
+            self.assertEqual([die0(lines) for lines in rates], [expected('rate-bw40'), expected('rate-bw160')])
+            self.assertEqual(r[('setup', 0)]['res'], 0, mode)
+            self.assertEqual(r[('capture', 0)]['res'], 0, mode)
+            self.assertEqual(r[('dcoc', 0)]['res'], RADIO_ERR_ARG, mode)
+            self.assertFalse(r[('setup', 0)]['state'] & OFF(0))
+            self.assertTrue(r[('setup', 0)]['state'] & STATE_MT7975)
+            for band in (1, 2):
+                self.assertEqual(r[('setup', band)]['res'], 0)
+
+    def test_nothing_of_the_stages_can_transmit_or_reach_a_hazard(self):
+        """In every stage: the MAC's transmit stays disabled in every ARB_SCR word written; die 0's
+        chain-state words get only RF init's templates (MediaTek's table values) and never the
+        software pair 0x1e4 / 0x1e8; no die-0 index is unaligned or in a bank above k 3; of TOP
+        0x200..0x2ff only MediaTek's two writes, and no read; no ROM routine but the pool layout."""
+        arb = {'820e3000', '820f3000', '830e3000'}
+        for stage in (MT7975_TOP, MT7975_INIT, MT7975_ON):
+            for mode in ('steps', 'commands'):
+                run = self.run_(mode, stage)
+                for line in self.accesses(run):
+                    f = line.split()
+                    if f[0] == 'W' and f[1] in arb:
+                        self.assertTrue(int(f[2], 16) & 0x100, line)
+                    if line.startswith('# rom call'):
+                        self.assertEqual(line, '# rom call 00822b92(100, 0, 1c0, 1)')
+                    if f[0] not in ('AR', 'AW') or f[1] != '0':
+                        continue
+                    k, idx, value = int(f[2], 16), int(f[3], 16), int(f[4], 16)
+                    self.assertTrue(k <= 3 or k == 15, line)
+                    self.assertEqual(idx % 4, 0, line)
+                    if k == 15 and 0x200 <= idx <= 0x2FF:
+                        self.assertIn(line, ('AW 0 f 2c4 00000000', 'AW 0 f 2c8 00000072'))
+                    if f[0] == 'AW' and k <= 3 and (0x1D4 <= idx <= 0x1E8 or idx == 0x250):
+                        self.assertIn((idx, value), ((0x1D8, 0x01F823C5), (0x1D4, 0x001023C5), (0x1DC, 0x0013FBCB)), line)
+
+    def rfctl(self, *ops):
+        args = [str(x) for op in ops for x in op]
+        out = subprocess.run([str(self.binary), 'rfctl', *args], capture_output=True, text=True, check=True,
+                             env=dict(os.environ, RADIO_SMOKE_BANDS='7', RADIO_SMOKE_RFCTL_MT7975='1')).stdout
+        return [json.loads(line) for line in out.splitlines()]
+
+    def test_of_the_rf_commands_band_0_takes_tune_gain_and_band(self):
+        """On the MT7975: TUNE within 2400..2500 MHz (nothing judged of its health words), GAIN and
+        BAND as on any band; HOLD, REPHASE, FILTER, TRIM and STATUS, which name MT7976 registers,
+        refused; LOCKS leaves band 0 out. Bands 1 and 2 as on a 677 board."""
+        m = 1_000_000
+        tune, low, high, gain, band, hold, rephase, filt, trim, status, locks = self.rfctl(
+            (rf.RF_TUNE, 2437 * m, 0), (rf.RF_TUNE, 2399 * m, 0), (rf.RF_TUNE, 2501 * m, 0), (rf.RF_GAIN, 2, 9),
+            (rf.RF_BAND, 0, 0), (rf.RF_HOLD, 2438 * m, 0), (rf.RF_REPHASE, 1, 0), (rf.RF_FILTER, 20, 0),
+            (rf.RF_TRIM, 7, 0), (rf.RF_STATUS, 0, 0), (rf.RF_LOCKS, 0, 0))
+        self.assertEqual(tune['res'], 0)
+        self.assertEqual(tune['check'], 0xFFFFFFFF)
+        self.assertEqual([low['res'], high['res']], [CTL_BAD_ARG] * 2)
+        q = round(2437 * m * (1 << 20) / 30_000_000)              # N.F = LO / 30 MHz in Q20
+        self.assertEqual(tune['lo'] | tune['lo_hi'] << 32, round(q * 30_000_000 / (1 << 20)))
+        ops = [tuple(o) for o in tune['ops']]
+        self.assertEqual(ops[0], rf.w32(0x8300FC00, 2437000))
+        self.assertEqual([o for o in ops if o[0] == rf.AW and o[1] == rf.reg(0, 0, 0xC6C)], [rf.aw(rf.reg(0, 0, 0xC6C), 0x8513BBBC)])
+        self.assertEqual([o for o in ops if o[0] == rf.AW and o[1] == rf.reg(0, 0, 0xC70)], [rf.aw(rf.reg(0, 0, 0xC70), 0x4C29)])
+        self.assertEqual(ops[tune['out']:], [rf.ar(rf.reg(0, 0, i)) for i in (0xD7C, 0xD70, 0xD74, 0xD78)])
+        self.assertFalse([o for o in ops if o[0] & 0xFF in (rf.AW, rf.ARMW, rf.AR, rf.APOLL) and
+                          (o[1] & 3 or o[1] >> 12 & 15 not in (0, 1, 2, 3, 15) or o[1] >> 16)],
+                         'die 0 alone, aligned, k 0..3 and TOP only')
+        self.assertEqual(len([o for o in ops if o[0] & 0xFF == rf.APOLL]), 12, 'three rounds of the done poll on each chain')
+        for p in (gain, band):
+            self.assertEqual(p['res'], 0)
+        for p in (hold, rephase, filt, trim, status):
+            self.assertEqual(p['res'], CTL_BAD_ARG)
+        self.assertEqual([tuple(o) for o in locks['ops']], [rf.ar(rf.reg(b, 4, r)) for r in (0xCA4, 0xCD1) for b in (1, 2)])
 
 
 if __name__ == '__main__':
