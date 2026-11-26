@@ -186,16 +186,27 @@ struct Ingest::Worker {
         duplicates{0}, drops{0}, before{0}, spare{0}, stale{0}, stale_lines{0}, reduced{0}, suspect{0};
 };
 
-Ingest::Ingest(SampleRing &ring, const std::string &bind_ip, unsigned port, unsigned threads, const std::string &unit_ip)
+Ingest::Ingest(SampleRing &ring, const std::string &bind_ip, unsigned port, unsigned threads,
+               const std::vector<std::string> &units)
     : ring_(ring), bind_ip_(bind_ip), port_(port), threads_(threads)
 {
     in_addr check;
     if (inet_pton(AF_INET, bind_ip.c_str(), &check) != 1) throw std::runtime_error("not an IPv4 address: " + bind_ip);
-    if (!unit_ip.empty()) {
-        if (inet_pton(AF_INET, unit_ip.c_str(), &check) != 1 || !check.s_addr)
-            throw std::runtime_error("not an IPv4 address: " + unit_ip);
-        unit_ = check.s_addr;
+    if (units.size() > kUnits)
+        throw std::runtime_error("a unit sends from " + std::to_string(kUnits) + " addresses at most, not " +
+                                 std::to_string(units.size()));
+    for (const std::string &unit : units) {
+        if (inet_pton(AF_INET, unit.c_str(), &check) != 1 || !check.s_addr)
+            throw std::runtime_error("not an IPv4 address: " + unit);
+        units_[unit_count_++] = check.s_addr;
     }
+}
+
+bool Ingest::unit_at(uint32_t address) const
+{
+    for (unsigned k = 0; k < unit_count_; ++k)
+        if (units_[k] == address) return true;
+    return false;
 }
 
 // Binds the sockets and starts receiving: not before, or the kernel would queue (and then
@@ -260,10 +271,11 @@ void Ingest::work(Worker &w)
         uint64_t t = now_ns(), previous = last_ns_.exchange(t, std::memory_order_acq_rel);
         bool fresh = previous && int64_t(t - previous) > int64_t(kRunGapNs);
         for (int k = 0; k < n; ++k) {
-            // Told which unit it serves (--unit), it takes no other sender's word for anything:
-            // not a slice, and not that the stream is alive. The socket's losses are still read.
-            if (unit_ && (msgs[k].msg_hdr.msg_namelen < sizeof(sockaddr_in) || from[k].sin_family != AF_INET ||
-                          from[k].sin_addr.s_addr != unit_))
+            // Told which unit it serves (--unit, once per address it sends from), it takes no other
+            // sender's word for anything: not a slice, and not that the stream is alive. The
+            // socket's losses are still read.
+            if (unit_count_ && (msgs[k].msg_hdr.msg_namelen < sizeof(sockaddr_in) || from[k].sin_family != AF_INET ||
+                                !unit_at(from[k].sin_addr.s_addr)))
                 w.bad.fetch_add(1, std::memory_order_relaxed);
             else
                 take(w, &w.buffers[k * kDatagram], msgs[k].msg_len, fresh && k == 0, t);

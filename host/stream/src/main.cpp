@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <sys/resource.h>
 
@@ -47,10 +48,12 @@ void usage()
 {
     std::fprintf(stderr,
                  "usage: w1700k-stream [options]\n"
-                 "  --bind IP         the stream's destination address on this host (default 10.77.0.10)\n"
+                 "  --bind IP         the stream's destination address on this host (default 10.77.0.10;\n"
+                 "                    0.0.0.0 for a stream by two of the unit's ports to two adapters)\n"
                  "  --port N          its UDP port (default 7700)\n"
                  "  --unit IP         take the stream from this sender alone (default: from any; the stream's\n"
-                 "                    link is meant to hold the unit and this host and nothing else)\n"
+                 "                    link is meant to hold the unit and this host and nothing else); twice\n"
+                 "                    for a unit that sends by two ports, from two addresses\n"
                  "  --rx-threads N    UDP sockets and receive threads (default 8)\n"
                  "  --workers N       unpacking and correction threads (default 6)\n"
                  "  --ring-mib N      the shared sample ring, a power of two (default 512: 0.42 s at 320 Msps)\n"
@@ -87,7 +90,8 @@ unsigned positive(const std::string &option, const std::string &text, unsigned l
 
 int main(int argc, char **argv)
 {
-    std::string bind = "10.77.0.10", name = W1700K_STREAM_NAME, unit;
+    std::string bind = "10.77.0.10", name = W1700K_STREAM_NAME;
+    std::vector<std::string> units;
     unsigned port = 7700, rx_threads = 8, workers = 6, ring_mib = 512, receive_mib = kReceiveMib, report = 0;
     bool share_irq_cpu = false, deep_idle = false, own_priority = false, measure_plans = false;
     try {
@@ -99,7 +103,11 @@ int main(int argc, char **argv)
             };
             if (arg == "--bind") bind = value();
             else if (arg == "--port") port = positive(arg, value(), 65535);
-            else if (arg == "--unit") unit = value();
+            else if (arg == "--unit") {
+                units.push_back(value());
+                if (units.size() > Ingest::kUnits)
+                    throw std::runtime_error("--unit at most " + std::to_string(Ingest::kUnits) + " times");
+            }
             else if (arg == "--rx-threads") rx_threads = positive(arg, value(), 64);
             else if (arg == "--workers") workers = positive(arg, value(), 64);
             else if (arg == "--ring-mib") ring_mib = positive(arg, value(), 1u << 16);
@@ -175,7 +183,7 @@ int main(int argc, char **argv)
         }
         SharedRing shared(name, ring_mib * 128);
         SampleRing received(receive_mib * 128);
-        Ingest ingest(received, bind, port, rx_threads, unit);
+        Ingest ingest(received, bind, port, rx_threads, units);
         Publisher publisher(received, ingest, shared.header(), workers);
         if (deep_idle) awake::state.store(awake::kRefused, std::memory_order_relaxed);  // as if it could not ask
         publisher.start();

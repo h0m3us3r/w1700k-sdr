@@ -590,6 +590,65 @@ class OnlyTheUnit(Service):
 
 
 @unittest.skipIf(build_problem(), build_problem())
+class TwoPaths(Service):
+    """A stream by two of the unit's ports: two senders, from 127.0.0.2 and 127.0.0.3, to two of
+    this host's addresses, the service bound to 0.0.0.0, and each completion by one of them. It is
+    put in order by its sequence number whichever way it came; a path that stops costs its slices,
+    which are counted lost after the wait, and never stalls the other's."""
+    OPTIONS = ["--bind", "0.0.0.0", "--unit", "127.0.0.2", "--unit", "127.0.0.3"]
+
+    def setUp(self):
+        super().setUp()
+        self.paths = []
+        for source, destination in (("127.0.0.2", "127.0.0.1"), ("127.0.0.3", "127.0.0.4")):
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.bind((source, 0))
+            self.addCleanup(s.close)
+            self.paths.append((s, destination))
+
+    def send_by(self, path, seq, words):
+        s, destination = self.paths[path]
+        s.sendto(struct.pack("<IHHQ", MAGIC, 0, len(words) * 4, seq) + struct.pack("<%dI" % len(words), *words),
+                 (destination, self.port))
+        if seq % 32 == 31:
+            time.sleep(0.002)  # loopback: let the receivers keep up
+
+    def test_alternate_slices_by_two_paths_come_out_as_one_stream(self):
+        words = {s: noise_words(s) for s in range(1200)}
+        for s in range(1200):
+            self.send_by(s % 2, s, words[s])
+        run = self.wait_newest(1200)
+        for s in (0, 1, 2, 599, 600, 1199):
+            self.assertEqual(self.shm.tag(s), tag(run, s), "slot %d" % s)
+            self.assertEqual(self.shm.samples(s), unpacked(words[s]), "slot %d" % s)
+        self.assertEqual((self.shm.get("slices"), self.shm.get("lost"), self.shm.get("duplicates"),
+                          self.shm.get("bad"), self.shm.get("late")), (1200, 0, 0, 0, 0))
+
+    def test_a_path_that_stops_costs_its_slices_and_not_the_others(self):
+        for s in range(400):
+            self.send_by(s % 2, s, noise_words(s))
+        for s in range(400, 2600, 2):           # the second path's cable is pulled
+            self.send_by(0, s, noise_words(s))
+        run = self.wait_newest(1400)
+        self.assertEqual([self.shm.tag(s) for s in (399, 400, 401, 1001)],
+                         [tag(run, 399), tag(run, 400), tag(run, 401) | TAG_LOST, tag(run, 1001) | TAG_LOST])
+        self.assertEqual(self.shm.samples(1000), unpacked(noise_words(1000)))
+        self.assertGreaterEqual(self.shm.get("lost"), 500)
+        self.assertEqual((self.shm.get("duplicates"), self.shm.get("bad")), (0, 0))
+
+    def test_a_third_sender_is_not_heard(self):
+        stranger = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(stranger.close)
+        stranger.bind(("127.0.0.5", 0))
+        for s in range(40):
+            stranger.sendto(struct.pack("<IHHQ", MAGIC, 0, SLICE * 4, s) + bytes(SLICE * 4), ("127.0.0.1", self.port))
+        for s in range(40):
+            self.send_by(s % 2, s, noise_words(s))
+        self.wait_newest(40)
+        self.assertEqual((self.shm.get("bad"), self.shm.get("slices")), (40, 40))
+
+
+@unittest.skipIf(build_problem(), build_problem())
 class TransformPlans(unittest.TestCase):
     """The service is ready at once, on FFTW's estimated plans of the correction's transforms,
     and moves to its measured ones, which a process of their own finds and keeps between runs.
@@ -744,6 +803,13 @@ class Options(unittest.TestCase):
                                  "--receive-mib", "64"], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 1)
         self.assertIn("not an IPv4 address: the-unit", result.stderr)
+
+    def test_a_unit_has_two_addresses_at_most(self):
+        result = subprocess.run([BINARY, "--unit", "10.41.0.1", "--unit", "10.77.0.1", "--unit", "10.77.1.1",
+                                 "--name", "/w1700k-test-%d-units" % os.getpid(), "--bind", "127.0.0.1",
+                                 "--port", str(free_udp_port())], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--unit at most 2 times", result.stderr)
 
 
 @unittest.skipIf(build_problem() or not shutil.which("cc"), build_problem() or "no C compiler")
