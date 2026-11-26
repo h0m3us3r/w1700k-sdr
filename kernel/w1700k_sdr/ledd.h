@@ -185,6 +185,8 @@ static inline struct led_look led_look_for(const struct led_status *s)
 {
 	static const struct led_look fault = { LED_BLINK, { 0, 1, 1 }, 1.0f, 0.5f, 0, 0 };
 	static const struct led_look no_link = { LED_BREATHE, { 50, 1, 0.9f }, 3.0f, 0.85f, 0, 0 };
+	/* A stream without the links it needs is losing what it captures: no link's breath, in red. */
+	static const struct led_look link_lost = { LED_BREATHE, { 0, 1, 1 }, 3.0f, 0.85f, 0, 0 };
 	static const struct led_look warning = { LED_BLINK, { 50, 1, 0.9f }, 1.2f, 0.35f, 0, 0 };
 	static const struct led_look idle = { LED_RISE, { 0, 0, 1.0f }, LED_RISE_SECONDS, 0.65f, 0, 0 };
 	static const struct led_look ready = { LED_STEADY, { 120, 1, 0.7f }, 0, 0, 0, 0 };
@@ -193,7 +195,7 @@ static inline struct led_look led_look_for(const struct led_status *s)
 	if (s->streaming && s->ended)
 		return fault;
 	if (!s->link)
-		return no_link;
+		return s->streaming ? link_lost : no_link;
 	if (s->loaded && s->unlocked)
 		return warning;
 	if (!s->loaded)

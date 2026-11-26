@@ -18,6 +18,7 @@ separately, driven by `w1700k-led` on the unit from the moment it has booted.
 | <img src="images/led/steady.svg" width="48" height="20" alt="steady"> | … at a **steady** brightness | Every sample is carried bit for bit (raw or packed, lossless). |
 | <img src="images/led/breathing.svg" width="48" height="20" alt="breathing"> | … **breathing** | The samples are reduced to fewer bits to fit the link. |
 | <img src="images/led/stalled.svg" width="48" height="20" alt="blinking slowly"> | … **blinking slowly**, lit as long as dark | A stream was started but nothing is leaving the port. |
+| <img src="images/led/link-lost.svg" width="48" height="20" alt="red, breathing"> | **Red, breathing slowly** | Stop: a stream is running without the links it needs (its cable is out, or one of the two it takes both of): what it captures meanwhile is lost. It goes on by itself when the link is back. |
 | <img src="images/led/warning.svg" width="48" height="20" alt="yellow, blinking"> | **Yellow, blinking** | Look: the radio is loaded, but the synthesizer of the band being captured is out of lock. |
 | <img src="images/led/fault.svg" width="48" height="20" alt="red, blinking"> | **Red, blinking** | Stop: the stream ended by itself. The host's next request clears it. |
 | <img src="images/led/heard.svg" width="48" height="20" alt="a short lift towards white"> | A short lift towards white | The host has just changed something: the unit heard it. One lift for one operation, however many steps it takes. |

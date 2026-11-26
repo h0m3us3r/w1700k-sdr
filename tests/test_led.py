@@ -177,7 +177,8 @@ class Led(unittest.TestCase):
     def test_a_stream_that_has_lost_its_spare_port_says_so(self):
         """A stream by two ports that needs one of them, with the other's link gone: it is whole.
         Its own look goes on, and the warning's yellow blinks over it: caution, and still running.
-        One that needs both and has lost one has no link."""
+        One that needs both and has lost one, or one whose only cable is out, is losing what it
+        captures: it breathes red, where the same with no stream breathes yellow."""
         record = {'loaded': True, 'band': 1, 'packing': 'raw', 'bands': {'1': {'sample_rate': 80e6}},
                   'synth_locked': [True, True, True]}
         path = os.path.join(self.tmp.name, 'spare.json')
@@ -189,7 +190,10 @@ class Led(unittest.TestCase):
         whole, spare, short = looks(1, 0), looks(1, 1), looks(0, 0)
         self.assertEqual(whole, 'steady 240 1.00 0.90 0.00 0.00 turn 0')
         self.assertEqual(spare, whole + ' caution 1.0 on 50 off 240', 'the same look, yellow over it a fifth of every second')
-        self.assertTrue(short.startswith('breathe 50 '), short)
+        self.assertEqual(short, 'breathe 0 1.00 1.00 3.00 0.85 turn 0', 'without the links it needs: no link\'s breath, in red')
+        self.assertEqual(self.look(None, link=0), 'breathe 50 1.00 0.90 3.00 0.85 turn 0', 'and with no stream, yellow as ever')
+        self.assertEqual(self.look({'loaded': True, 'band': 1, 'synth_locked': [True, True, True]}, link=0),
+                         'breathe 50 1.00 0.90 3.00 0.85 turn 0', 'loaded and idle: yellow too')
         # Over whatever the stream shows: the breath of a reduced one, the rainbow of 320 Msps.
         reduced = looks(1, 1, packing='split', bands={'1': {'sample_rate': 320e6}})
         self.assertTrue(reduced.startswith('breathe 0 ') and ' turn ' in reduced and ' caution 1.0 on 50 ' in reduced, reduced)
