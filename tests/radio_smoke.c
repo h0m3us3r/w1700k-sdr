@@ -39,12 +39,21 @@
  * 0x79758a02, dies 1 and 2 0x79778a10 (the radio modes then also try SELECT band 0 before band
  * 1). RADIO_SMOKE_STRAP, RADIO_SMOKE_CHIP_ID0..2 and RADIO_SMOKE_HW_REV give one of those words
  * another value.
+ *
+ * The W1701K's MT7975: RADIO_SMOKE_MT7975=N asks the bring-up for stage N of it (radio_cmd.h
+ * RADIO_MT7975_*: BRINGUP's argument, PATCH_INIT's and XO_ID's), RADIO_SMOKE_DIE0_POR=FILE seeds die
+ * 0 with a power-on image ("k index value" lines, tests/data/mt7975/die0-por.txt) and sets the
+ * synthesizer's done flag (mt7975.h MT7975_SX_DONE_FLAG) on its chains, which stands for the
+ * hardware's, and RADIO_SMOKE_EFUSE=ADDR=VALUE,... serves those eFuse bytes (the others read 0).
+ * In the rfctl modes RADIO_SMOKE_RFCTL_MT7975=1 makes die 0 an MT7975 at RADIO_MT7975_ON (with
+ * RADIO_SMOKE_BANDS=7).
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "hw/adie/adie.h"
+#include "hw/adie/mt7975.h"
 #include "hw/adie/sx.h"
 #include "hw/mt7996/conn.h"
 
@@ -107,6 +116,48 @@ static void presets(void)
 
 	for (uint32_t band = 0; band < RADIO_BANDS; band++)
 		mock_preset(MT7996_LMAC_ARB_SCR(band), start ? (uint32_t)strtoul(start, NULL, 0) : MT7996_LMAC_ARB_SCR_CAL);
+
+	/* die 0's power-on image (after the presets above, which name MT7976 registers) */
+	const char *por = getenv("RADIO_SMOKE_DIE0_POR");
+
+	if (por) {
+		FILE *f = fopen(por, "r");
+		char line[128];
+		uint32_t done[MT7975_NUM_CHAINS] = { 0 };
+
+		if (!f) {
+			perror(por);
+			exit(2);
+		}
+		while (fgets(line, sizeof(line), f)) {
+			unsigned k, idx, val;
+
+			if (line[0] == '#')
+				continue;
+			if (sscanf(line, "%x %x %x", &k, &idx, &val) != 3) {
+				fprintf(stderr, "%s: bad line: %s", por, line);
+				exit(2);
+			}
+			mock_apreset(0, k, idx, val);
+			if (k < MT7975_NUM_CHAINS && idx == MT7975_SX_DONE)
+				done[k] = val;
+		}
+		fclose(f);
+		for (uint32_t k = 0; k < MT7975_NUM_CHAINS; k++)
+			mock_apreset(0, k, MT7975_SX_DONE, done[k] | MT7975_SX_DONE_FLAG);
+	}
+	/* eFuse bytes: ADDR=VALUE,... */
+	const char *efuse = getenv("RADIO_SMOKE_EFUSE");
+
+	for (const char *s = efuse; s && *s;) {
+		char *end;
+		uint32_t addr = (uint32_t)strtoul(s, &end, 0);
+
+		if (*end != '=')
+			break;
+		mock_preset(addr, (uint32_t)strtoul(end + 1, &end, 0));
+		s = *end == ',' ? end + 1 : end;
+	}
 	/* RADIO_SMOKE_RXGAIN: every band's chain-0 gain word as a host's GAIN left it (0, the AGC,
 	 * otherwise), for the test that a capture set-up follows it. */
 	const char *gain = getenv("RADIO_SMOKE_RXGAIN");
@@ -134,17 +185,17 @@ static void step(const char *name, uint32_t step, uint32_t arg)
 
 static int radio(const char *eeprom, int steps)
 {
-	uint32_t b;
+	uint32_t b, mt7975 = env_word("RADIO_SMOKE_MT7975", RADIO_MT7975_NONE);
 
 	mock_open("-");
 	mock_eeprom(eeprom);
 	presets();
 	if (steps < 0) {
-		step("xo_id", RADIO_STEP_XO_ID, 0);
+		step("xo_id", RADIO_STEP_XO_ID, mt7975);
 		return mock_finish();
 	}
 	if (steps) {
-		step("patch_init", RADIO_STEP_PATCH_INIT, 0);
+		step("patch_init", RADIO_STEP_PATCH_INIT, mt7975);
 		step("pool", RADIO_STEP_POOL, 0);
 		step("common", RADIO_STEP_COMMON, 0);
 		for (b = 0; b < RADIO_BANDS; b++)
@@ -154,7 +205,7 @@ static int radio(const char *eeprom, int steps)
 		step("post", RADIO_STEP_POST, 0);
 		state |= RADIO_STATE_UP;	/* what BRINGUP adds after its steps */
 	} else {
-		command("bringup", RADIO_OP_BRINGUP, 0, 0, 0, 0);
+		command("bringup", RADIO_OP_BRINGUP, mt7975, 0, 0, 0);
 	}
 	for (b = 0; b < RADIO_BANDS; b++) {
 		command("setup", RADIO_OP_SETUP, b, (uint32_t)stock[b].lo_hz, (uint32_t)(stock[b].lo_hz >> 32),
@@ -177,6 +228,10 @@ static int radio(const char *eeprom, int steps)
 static int rfctl(int argc, char **argv, int rc_code)
 {
 	radio_bands = env_word("RADIO_SMOKE_BANDS", 0);
+	if (env_word("RADIO_SMOKE_RFCTL_MT7975", 0)) {
+		radio_id.chip_id[0] = ADIE_CHIP_ID_MT7975;
+		radio_mt7975 = RADIO_MT7975_ON;
+	}
 	if (rc_code >= 0) {
 		radio_cal.rc_code[0] = (uint32_t)rc_code;
 		radio_cal.rc_valid = 1u << 0;

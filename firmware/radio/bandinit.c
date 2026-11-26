@@ -16,6 +16,7 @@
  */
 #include "hw/adie/adie.h"
 #include "hw/adie/adie_init.h"
+#include "hw/adie/mt7975.h"
 #include "hw/adie/mt7976.h"
 #include "hw/adie/mt7977.h"
 #include "hw/adie/rfmodes.h"
@@ -81,10 +82,11 @@ static int phy_config(struct phy_cfg *c)
 			die = band == MT7996_PHY_BAND_6G ? ADIE_DIE_MT7977_6G : ADIE_DIE_MT7976;
 		c->sel[band] = sel;
 		c->die[band] = die;
-		if (!ee_conf(MT7996_PHY_EE_CONF_BAND_SEL(band)) || radio_band_off(band))
+		if (!ee_conf(MT7996_PHY_EE_CONF_BAND_SEL(band)) || !radio_band_init(band))
 			continue;	/* band absent: MediaTek skips it */
 		ok = (sel == MT7996_PHY_ADIESEL_MT7976 && is_part(die, ADIE_TOP_CHIP_ID_PART_MT7976)) ||
-		     (sel == MT7996_PHY_ADIESEL_MT7977 && is_part(die, ADIE_TOP_CHIP_ID_PART_MT7977));
+		     (sel == MT7996_PHY_ADIESEL_MT7977 && is_part(die, ADIE_TOP_CHIP_ID_PART_MT7977)) ||
+		     (sel == MT7996_PHY_ADIESEL_MT7975 && is_part(die, ADIE_TOP_CHIP_ID_PART_MT7975));
 		if (!ok) {
 			hal_fail(HAL_FAIL_STATE, BANDINIT_FAIL_ADIE(band));
 			return -1;
@@ -151,6 +153,10 @@ static void fem_pin_mux(uint32_t band, uint32_t sku)
 	/* 0. the band's FEM, its type and pin set (V:e00ce6a0, V:e00cea48) */
 	if (!(tx_path | rx_path) || !(ee8(MT7996_PHY_EE_196(band)) & (MT7996_PHY_EE_196_EPA | MT7996_PHY_EE_196_ELNA)))
 		return;
+	if (radio_is_mt7975(die)) {	/* the MT7976's TOP words: not this die's map */
+		hal_fail(HAL_FAIL_STATE, BANDINIT_FAIL_MT7975_FEM);
+		return;
+	}
 	if (tbtc && band == MT7996_PHY_BAND_2G4) {
 		tmpl = fem_tmpl_type4;
 		top0 = ADIE_FEM_4A0_TYPE4;
@@ -247,7 +253,7 @@ void phy_common_init(void)
 	if (phy_config(&c))
 		return;
 	for (band = 0; band < RADIO_BANDS; band++)
-		if (!radio_band_off(band))
+		if (radio_band_init(band))
 			fem_pin_mux(band, c.sku);
 }
 
@@ -404,6 +410,46 @@ static void band_words(uint32_t band, uint32_t sel)
 	hal_clr(MT7996_PHY_WFCOMM_3044(band), MT7996_PHY_WFCOMM_3044_F2_0);
 }
 
+struct rmw_row {
+	uint16_t idx;
+	uint32_t mask, val;
+};
+
+#define RMW_ROW(idx, mask, val)	{ (idx), (mask), (val) },
+static const struct rmw_row mt7975_chain1[] = { MT7975_BAND_TOP_CHAIN1(RMW_ROW) };
+static const struct rmw_row mt7975_chain2[] = { MT7975_BAND_TOP_CHAIN2(RMW_ROW) };
+static const uint8_t mt7975_1f8_lo[MT7975_NUM_CHAINS] = MT7975_BAND_TOP_1F8_LO;
+
+static void rmw_rows(uint32_t die, uint32_t k, const struct rmw_row *t, uint32_t n)
+{
+	for (uint32_t i = 0; i < n; i++)
+		hal_armw(die, k, t[i].idx, t[i].mask, t[i].val);
+}
+
+/* The W1701K's WM 0xe00b82d4..0xe00b8ad2: the MT7975 branch (AdieSel 5; mt7975.h "per-band TOP
+ * init"), after the +0xd480 pulse. Every IFMODE access keeps [26:24] (adie.h HAZARD).
+ * [not run on a unit] */
+static void top_init_mt7975(uint32_t band, uint32_t die)
+{
+	uint32_t k;
+
+	for (k = 0; k < MT7975_NUM_CHAINS; k++)
+		rmw_rows(die, ADIE_K_WF(k), mt7975_chain1, ARRAY_SIZE(mt7975_chain1));
+	for (k = 0; k < MT7975_NUM_CHAINS; k++)
+		hal_armw(die, ADIE_K_WF(k), MT7975_CHAIN_1F8, MT7975_BYTE0, mt7975_1f8_lo[k]);
+	for (k = 0; k < MT7975_NUM_CHAINS; k++)
+		rmw_rows(die, ADIE_K_WF(k), mt7975_chain2, ARRAY_SIZE(mt7975_chain2));
+	hal_awf(die, ADIE_K_TOP, ADIE_TOP_IFMODE, ADIE_TOP_IFMODE_LO, ADIE_TOP_IFMODE_LO_INIT);
+	hal_awf(die, ADIE_K_TOP, ADIE_TOP_068, ADIE_TOP_068_F23_20, ADIE_TOP_068_F23_20_INIT);
+	hal_armw(die, ADIE_K_TOP, ADIE_TOP_IFMODE, MT7975_TOP_IFMODE_B20, 0);
+	hal_armw(die, ADIE_K_TOP, ADIE_TOP_068, ADIE_TOP_068_B30, ADIE_TOP_068_B30);
+	hal_armw(die, ADIE_K_TOP, ADIE_TOP_4AC, ADIE_TOP_4AC_B18, 0);
+	hal_clr(MT7996_PHY_WFCOMM_D49C(band), MT7996_PHY_WFCOMM_D49C_B20);
+	hal_set(MT7996_PHY_WFCOMM_D49C(band), MT7996_PHY_WFCOMM_D49C_B30);
+	hal_clr(MT7996_PHY_WFCOMM_D49C(band), MT7996_PHY_WFCOMM_D49C_B31);
+	hal_clr(MT7996_PHY_WFCOMM_D4A0(band), MT7996_PHY_WFCOMM_D4A0_B21);
+}
+
 /* V:e00dbfe6: the TOP init (adie.h "TOP init"). Every IFMODE access keeps [26:24] (HAZARD). */
 static void top_init(uint32_t band, uint32_t die, uint32_t sel)
 {
@@ -411,6 +457,10 @@ static void top_init(uint32_t band, uint32_t die, uint32_t sel)
 
 	hal_set(MT7996_PHY_WFCOMM_D480(band), MT7996_PHY_WFCOMM_D480_B19);
 	hal_clr(MT7996_PHY_WFCOMM_D480(band), MT7996_PHY_WFCOMM_D480_B19);
+	if (sel == MT7996_PHY_ADIESEL_MT7975) {
+		top_init_mt7975(band, die);
+		return;
+	}
 	if (sel == MT7996_PHY_ADIESEL_MT7976 || sel == MT7996_PHY_ADIESEL_MT7977) {
 		hal_armw(die, ADIE_K_TOP, ADIE_TOP_DC4, ADIE_TOP_DC4_F7_3, 0);
 		hal_armw(die, ADIE_K_TOP, ADIE_TOP_DC4, 0, ADIE_TOP_DC4_F7_3);
@@ -504,7 +554,7 @@ void phy_band_init(uint32_t band)
 {
 	struct phy_cfg c;
 
-	if (band >= RADIO_BANDS || radio_band_off(band)) {
+	if (band >= RADIO_BANDS || !radio_band_init(band)) {
 		hal_fail(HAL_FAIL_ARG, band);
 		return;
 	}
@@ -530,6 +580,34 @@ static void chain_e90(uint32_t band)
 		hal_armw(band, ADIE_K_WF(k), ADIE_CHAIN_E90, 0, ADIE_CHAIN_E90_B30);
 }
 
+/* The W1701K's WM 0xe00bdf78 -> 0xe0127ee2 for its MT7975 (AdieSel row [0], band 0; mt7975.h "E90"):
+ * per chain, mode 2 (0xed0 [30] = !flag), and with the flag EEPROM 0x199 [3] set mode 0 (0xed0
+ * [14:8] = byte A) and mode 1 (the ramp of byte B from 0xed0 [7:0] into 0xe50..0xe8c).
+ * [not run on a unit] */
+static void e90_mt7975(void)
+{
+	const uint32_t die = MT7975_DIE;
+	uint32_t flag = !!(ee8(MT7996_PHY_EE_199(die)) & MT7996_PHY_EE_199_E90), k, i, j;
+
+	for (k = 0; k < MT7975_NUM_CHAINS; k++) {
+		hal_armw(die, ADIE_K_WF(k), MT7975_CHAIN_ED0, MT7975_ED0_B30, flag ? 0 : MT7975_ED0_B30);
+		if (!flag)
+			continue;
+		uint32_t a = ee8(MT7975_EE_E90_A(k)), b = ee8(MT7975_EE_E90_B(k));
+
+		hal_awf(die, ADIE_K_WF(k), MT7975_CHAIN_ED0, MT7975_ED0_A, a);
+		uint32_t s = MT7975_E90_RAMP_ORIGIN - HW_GET(MT7975_ED0_L, hal_ard(die, ADIE_K_WF(k), MT7975_CHAIN_ED0)) * b;
+
+		for (i = 0; i < MT7975_E90_RAMP_WORDS; i++) {
+			uint32_t w = 0;
+
+			for (j = 0; j < 4; j++)
+				w |= ((s + (4 * i + j) * b) >> MT7975_E90_RAMP_SHIFT & 0xffu) << 8 * j;
+			hal_awr(die, ADIE_K_WF(k), MT7975_E90_RAMP(i), w);
+		}
+	}
+}
+
 /* V:e00cd44e: die 0's TOP 0xb08 / 0x664 and dies 1 and 2's TOP 0x668 by EEPROM 0x199 + die [2].
  * Die 0's words are the MT7976's (SKU [0] clear); where die 0 is off they are not written. That is
  * the only place SKU [0] makes a difference in MediaTek's routine: with it set (577) MediaTek
@@ -539,7 +617,12 @@ static void fem_words(void)
 {
 	uint32_t fem0 = ee8(MT7996_PHY_EE_199(ADIE_DIE_MT7976)) & MT7996_PHY_EE_199_FEM, die;
 
-	if (!radio_die_off(ADIE_DIE_MT7976)) {
+	if (radio_band_init(MT7975_DIE) && radio_is_mt7975(MT7975_DIE)) {
+		/* SKU [0] (577): WM 0xe00aad2e, mt7975.h "FEM words" [not run on a unit] */
+		hal_armw(MT7975_DIE, ADIE_K_TOP, MT7975_TOP_XO_CTRL6, MT7975_TOP_XO_CTRL6_FEM,
+			 fem0 ? 0 : MT7975_TOP_XO_CTRL6_FEM);
+		hal_armw(MT7975_DIE, ADIE_K_TOP, MT7975_TOP_COCLK, MT7975_TOP_COCLK_FEM, fem0 ? 0 : MT7975_TOP_COCLK_FEM);
+	} else if (radio_band_init(ADIE_DIE_MT7976)) {
 		hal_armw(ADIE_DIE_MT7976, ADIE_K_TOP, MT7976_TOP_B08, MT7976_TOP_B08_FEM_A | MT7976_TOP_B08_FEM_B,
 			 fem0 ? HW_PREP(MT7976_TOP_B08_FEM_A, MT7976_TOP_B08_FEM_ON) |
 				HW_PREP(MT7976_TOP_B08_FEM_B, MT7976_TOP_B08_FEM_ON) : 0);
@@ -571,8 +654,9 @@ void phy_post_init(void)
 
 	if (phy_config(&c))
 		return;
-	/* SKU [0]'s other path is die 0's alone (fem_words): taken where die 0 is off. */
-	if ((c.sku & CBTOP_PAD_GPIO_SKU_FEM_ALT) && !radio_die_off(ADIE_DIE_MT7976)) {
+	/* SKU [0]'s other path is die 0's alone (fem_words): taken where die 0 is left alone, and
+	 * for its MT7975. */
+	if ((c.sku & CBTOP_PAD_GPIO_SKU_FEM_ALT) && radio_band_init(ADIE_DIE_MT7976) && !radio_is_mt7975(MT7975_DIE)) {
 		hal_fail(HAL_FAIL_STATE, BANDINIT_FAIL_SKU_FEM);
 		return;
 	}
@@ -581,16 +665,20 @@ void phy_post_init(void)
 		return;
 	}
 	for (band = 0; band < RADIO_BANDS; band++) {
-		if (!radio_band_off(band) && (ee8(MT7996_PHY_EE_199(band)) & MT7996_PHY_EE_199_E90)) {
+		if (radio_band_init(band) && (ee8(MT7996_PHY_EE_199(band)) & MT7996_PHY_EE_199_E90) &&
+		    !(band == MT7975_DIE && radio_is_mt7975(MT7975_DIE))) {
 			hal_fail(HAL_FAIL_STATE, BANDINIT_FAIL_E90(band));
 			return;
 		}
 	}
 	/* per band, as MediaTek's handler table runs them: the FEM words and the trim each time */
 	for (band = 0; band < RADIO_BANDS; band++) {
-		if (radio_band_off(band))
+		if (!radio_band_init(band))
 			continue;
-		chain_e90(band);
+		if (band == MT7975_DIE && radio_is_mt7975(MT7975_DIE))
+			e90_mt7975();
+		else
+			chain_e90(band);
 		fem_words();
 		xtal_trim();
 	}

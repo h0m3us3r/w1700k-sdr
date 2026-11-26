@@ -13,6 +13,8 @@
  * nothing is restored after R-cal and RC; the MT7977 RC body ends with its own restore of TOP
  * 0x3a4 and the measurement bank's 0xe50 mode, as MediaTek's does.
  */
+#include "hw/adie/mt7975.h"
+#include "hw/adie/mt7975_rfinit.h"
 #include "hw/adie/rfinit.h"
 #include "hw/mt7996/phy.h"
 #include "hw/mt7996/phy_cal.h"
@@ -64,6 +66,12 @@ PRE_TABLE(mt7976c_xpa_pre, MT7976C_XPA_PRE);
 
 static const uint8_t mt7976_common_key[MT7976_NUM_CHAINS] = MT7976_RF_COMMON_KEYS;
 
+PRE_TABLE(mt7975_rfinit_pre, MT7975_RFINIT_PRE);
+WALK_TABLE(mt7975_rfinit_walk, MT7975_RFINIT_WALK, MT7975_NUM_CHAINS);
+PRE_TABLE(mt7975_common_pre, MT7975_RF_COMMON_PRE);
+WALK_TABLE(mt7975_common_walk, MT7975_RF_COMMON_WALK, MT7975_NUM_CHAINS);
+_Static_assert(MT7975_RFTBL_SKIP == ADIE_RFTBL_SKIP, "one skip value for both walkers");
+
 /* Pre-rows to bank k (k = WF): V:e0051536 / V:e0050d3e / V:e0050a30. */
 static void put_pre(uint32_t die, uint32_t k, const struct rf_pre *t, uint32_t n)
 {
@@ -83,7 +91,7 @@ static void put_walk(uint32_t die, uint32_t k, const struct rf_walk *t, uint32_t
 }
 
 /* Item 0's D-die words, before any table (MT7976 V:e005105a..V:e00510a2, MT7977
- * V:e0051c3a..V:e0051c84). */
+ * V:e0051c3a..V:e0051c84, the W1701K's MT7975 WM 0xe0041008..0xe0041072). */
 static void d_words(uint32_t die, uint32_t d414)
 {
 	hal_wr(MT7996_PHY_RFIF_D414(die), d414);
@@ -120,6 +128,51 @@ static void rf_tables_mt7976(uint32_t die)
 		put_pre(die, wf, mt7976c_xpa_pre, ARRAY_SIZE(mt7976c_xpa_pre));	/* "7976dap XPA" */
 		hal_awr(die, TOP, ADIE_TOP_71C, ADIE_TOP_71C_XPA);
 	}
+}
+
+/* The W1701K's MT7975 (WM 0xe00411d8; mt7975.h "RF init", mt7975_rfinit.h): RF_INIT on k 0..3,
+ * then per chain RF_COMMON with its key record (the chain number). The two reads of +0xd414 before
+ * each RF_COMMON (a log gate, WM 0xe00410c2) are left out, as on the MT7976. [not run on a unit] */
+static void rf_tables_mt7975(uint32_t die)
+{
+	uint32_t wf;
+
+	d_words(die, MT7996_PHY_RFIF_D414_MT7975);
+	for (wf = 0; wf < MT7975_NUM_CHAINS; wf++) {
+		put_pre(die, wf, mt7975_rfinit_pre, ARRAY_SIZE(mt7975_rfinit_pre));
+		put_walk(die, wf, &mt7975_rfinit_walk, wf);
+	}
+	for (wf = 0; wf < MT7975_NUM_CHAINS; wf++) {
+		hal_rmw(MT7996_PHY_RF_TBL_KEY(die, wf), MT7996_PHY_RF_TBL_KEY_SX0,
+			HW_PREP(MT7996_PHY_RF_TBL_KEY_SX0, MT7996_PHY_RF_TBL_KEY_REC(wf)));
+		put_pre(die, wf, mt7975_common_pre, ARRAY_SIZE(mt7975_common_pre));
+		put_walk(die, wf, &mt7975_common_walk, wf);
+	}
+}
+
+/* T0[1] on the MT7975 (WM 0xe004ef62; mt7975.h "RC calibration"): the MT7976's measurement on
+ * bank k 1 and the word 0xe20, the code then to the other three chains. MediaTek's R-cal (T0[0])
+ * for this die is a bare ret. [not run on a unit] */
+static void rccal_mt7975(uint32_t die)
+{
+	const uint32_t m = MT7975_RCCAL_BANK;
+	uint32_t code, k;
+
+	hal_armw(die, m, MT7975_STROBE, MT7975_STROBE_RCCAL_PREP, 0);
+	hal_armw(die, m, MT7975_STROBE, MT7975_STROBE_RCCAL_PREP, MT7975_STROBE_RCCAL_PREP);
+	hal_awf(die, m, MT7975_RCCAL, MT7975_RCCAL_TARGET, MT7975_RCCAL_TARGET_OF(ADIE_RCCAL_REF_HZ));
+	hal_armw(die, m, MT7975_RCCAL, MT7975_RCCAL_START, MT7975_RCCAL_START);
+	hal_udelay(MT7975_RCCAL_START_US);
+	hal_armw(die, m, MT7975_RCCAL, MT7975_RCCAL_START, 0);
+	code = HW_GET(MT7975_RCCAL_RESULT_CODE, hal_ard(die, m, MT7975_RCCAL_RESULT));
+	for (k = 0; k < MT7975_NUM_CHAINS; k++) {
+		if (k == m)
+			continue;
+		hal_awf(die, k, MT7975_RCCAL, MT7975_RCCAL_CODE, code);
+		hal_armw(die, k, MT7975_RCCAL, MT7975_RCCAL_SW, MT7975_RCCAL_SW);
+	}
+	radio_cal.rc_code[die] = code;
+	radio_cal.rc_valid |= 1u << die;
 }
 
 /* MT7977, V:e0051c04: the ECO byte of die 2 picks the variant for both MT7977 dies. */
@@ -236,6 +289,11 @@ void rf_init(uint32_t die)
 
 	if (die >= RADIO_DIES) {
 		hal_fail(HAL_FAIL_ARG, die);
+		return;
+	}
+	if (die == MT7975_DIE && radio_mt7975 >= RADIO_MT7975_INIT && radio_is_mt7975(die)) {
+		rf_tables_mt7975(die);
+		rccal_mt7975(die);
 		return;
 	}
 	if (HW_GET(ADIE_TOP_CHIP_ID_PART, radio_id.chip_id[die]) != want) {

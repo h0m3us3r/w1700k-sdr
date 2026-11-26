@@ -6,6 +6,7 @@
  * steps).
  */
 #include "hw/adie/rfchan.h"
+#include "hw/adie/mt7975.h"
 #include "hw/adie/mt7976.h"
 #include "hw/adie/sx.h"
 #include "hw/mt7996/conn.h"
@@ -320,6 +321,7 @@ static uint32_t chanset_prepare(struct chanset_ctx *c, uint32_t band, uint64_t h
 		return RADIO_ERR_ARG;
 	c->band = band;
 	c->mt7977 = radio_is_mt7977(band);
+	c->mt7975 = radio_is_mt7975(band);
 	c->bw = bw;
 	c->flags = flags;
 	c->sec = 0;
@@ -328,6 +330,10 @@ static uint32_t chanset_prepare(struct chanset_ctx *c, uint32_t band, uint64_t h
 	c->epa = HW_GET(MT7996_PHY_EE_196_EPA, ee);
 	c->elna = HW_GET(MT7996_PHY_EE_196_ELNA, ee);
 	c->fem = c->epa ? HW_GET(MT7996_PHY_EE_196_P1C, ee) : 0;
+	/* An MT7975 with an external PA or LNA: the gain-step programmer would write the MT7976's
+	 * word indices there (MediaTek's has no die-type test, WM 0xe00af12e); not decoded. */
+	if (c->mt7975 && (c->epa || c->elna))
+		return RADIO_ERR_ARG;
 	/* P[8]: MediaTek's temperature class from the thermal sensor (V:e00af328: 0 for 1..110 C);
 	 * the thermal path is left out and the class taken as 0, the normal range */
 	c->temp = 0;
@@ -890,6 +896,7 @@ static const uint32_t rx_gate_on_b0[] = CONN_PWR_800_GATE_SET_B0;
 static const uint32_t rx_gate_on_b1[] = CONN_PWR_800_GATE_SET_B1;
 static const uint32_t rx_gate_on_b2[] = CONN_PWR_800_GATE_SET_B2;
 
+static const uint32_t rx_txcal_mt7975[] = MT7996_PHY_TXCAL_TBL_MT7975;
 static const uint32_t rx_txcal_mt7976[] = MT7996_PHY_TXCAL_TBL_MT7976;
 static const uint32_t rx_txcal_mt7977_epa[] = MT7996_PHY_TXCAL_TBL_MT7977_EPA;
 static const uint32_t rx_txcal_mt7977_noepa[] = MT7996_PHY_TXCAL_TBL_MT7977_NOEPA;
@@ -969,7 +976,14 @@ static void rx_txcal_tbl(const struct chanset_ctx *c)
 	uint32_t b = c->band, pat, n, i;
 	const uint32_t *t;
 
-	if (!c->mt7977) {
+	if (c->mt7975) {
+		/* AdieSel 5 (the W1701K's WM 0xe00b9634..0xe00b984e): without EPA on base 2,407,000 kHz */
+		if (c->epa || c->base_khz != MT7996_CHSET_BASE_KHZ_2G4)
+			return;
+		pat = MT7996_PHY_DFE_FCB_PAT_CFG5;
+		t = rx_txcal_mt7975;
+		n = ARRAY_SIZE(rx_txcal_mt7975);
+	} else if (!c->mt7977) {
 		if (!c->epa || c->base_khz != MT7996_CHSET_BASE_KHZ_2G4)
 			return;
 		pat = MT7996_PHY_DFE_FCB_PAT_CFG6;
@@ -1031,10 +1045,42 @@ static void rx_gsel(const struct chanset_ctx *c)
  * filter (ADIE_RX_BW, ADIE_CHSET_933, and on the MT7976 MT7976_RXF_125 and the RC trim) is not
  * part of the channel set: the FILTER command sets it (rfctl.h rfctl_filter), independent of
  * the bandwidth, and nothing here changes it. */
+#define RXF_ROW(cls, f160, fb04, fb00, e2c)	{ (f160), (fb04), (fb00), (e2c) },
+static const struct {
+	uint8_t f160, fb04, fb00;
+	uint32_t e2c;
+} rxf_mt7975[MT7975_RXF_CLASSES] = { MT7975_RXF_ROWS(RXF_ROW) };
+
+/* The W1701K's MT7975 (AdieSel 5, WM 0xe00b8f8e as rx_setup calls it; mt7975.h "channel set's
+ * A-die RX part"): MediaTek's branch whole, its BW-class words included. Ours keeps the filter out
+ * of the channel set on the MT7976 and MT7977 (FILTER); the MT7975 has no FILTER program yet, so
+ * its class words are MediaTek's, by the bandwidth. [not run on a unit] */
+static void rx_adie_mt7975(const struct chanset_ctx *c)
+{
+	uint32_t die = ADIE_DIE_OF_BAND(c->band), cls = c->bw < MT7975_RXF_CLASSES ? c->bw : MT7975_RXF_CLASSES - 1u;
+
+	hal_awf(die, ADIE_K_TOP, MT7975_TOP_064, MT7975_TOP_064_LO, MT7975_TOP_064_CHSET);
+	for (uint32_t k = 0; k < MT7975_NUM_CHAINS; k++) {
+		hal_awf(die, ADIE_K_WF(k), MT7975_CHAIN_C38, MT7975_C38_HI, MT7975_C38_HI_PULSE);
+		hal_armw(die, ADIE_K_WF(k), MT7975_CHAIN_578, MT7975_578_B31, MT7975_578_B31);
+		hal_armw(die, ADIE_K_WF(k), MT7975_CHAIN_578, MT7975_578_B31, 0);
+		hal_armw(die, ADIE_K_WF(k), MT7975_CHAIN_C38, MT7975_C38_HI, 0);
+		hal_awf(die, ADIE_K_WF(k), MT7975_CHAIN_160, MT7975_160_BW, rxf_mt7975[cls].f160);
+		hal_awf(die, ADIE_K_WF(k), MT7975_CHAIN_B04, MT7975_B04_BW, rxf_mt7975[cls].fb04);
+		hal_awf(die, ADIE_K_WF(k), MT7975_CHAIN_B00, MT7975_B00_BW, rxf_mt7975[cls].fb00);
+		hal_awr(die, ADIE_K_WF(k), MT7975_CHAIN_E2C, rxf_mt7975[cls].e2c);
+		hal_awr(die, ADIE_K_WF(k), MT7975_CHAIN_E30, rxf_mt7975[cls].e2c);
+	}
+}
+
 static void rx_adie(const struct chanset_ctx *c)
 {
 	uint32_t die = ADIE_DIE_OF_BAND(c->band), k;
 
+	if (c->mt7975) {
+		rx_adie_mt7975(c);
+		return;
+	}
 	if (!c->mt7977) {
 		hal_awr(die, ADIE_K_TOP, ADIE_TOP_CHSET0, RFCHAN_RXSET_TOP_CHSET_MT7976);
 		hal_awr(die, ADIE_K_TOP, ADIE_TOP_CHSET1, RFCHAN_RXSET_TOP_CHSET_MT7976);
@@ -1499,6 +1545,13 @@ static uint32_t chanset_tune(const struct chanset_ctx *c)
 	if (r != RADIO_OK)
 		return r;
 	radio_band[c->band].lo_hz = actual;
+	if (c->mt7975) {
+		/* The MT7975's lock indication is unknown (mt7975.h "Synthesizer"); MediaTek goes on
+		 * whatever its done poll found. The done flag after the tune stands for the lock here
+		 * and fails nothing. [not run on a unit] */
+		radio_band[c->band].lock_hz = tune_res[health] & MT7975_SX_DONE_FLAG ? actual : 0;
+		return RADIO_OK;
+	}
 	if (HW_GET(ADIE_SX_STATUS_VCO, tune_res[health]) != ADIE_SX_STATUS_VCO_LOCKED) {
 		hal_fail(HAL_FAIL_STATE, tune_res[health]);
 		radio_band[c->band].lock_hz = 0;
