@@ -34,6 +34,7 @@ Build the firmware first (`make -C firmware`); the host reads `firmware/build/fi
 | `export.piece` | whole slices | bytes of a slice per datagram, 256..8192, for a path without jumbo frames (`1456` fits a 1500-byte MTU) |
 | `export.second` | none | a second path, another port of the unit and another address of the host: `{"interface", "src_ip", "dst_ip"}`, and `dst_mac` and `link_mbps` as above; the port numbers are the first path's. A stream that the first link does not carry leaves by both ([Two ports](#two-ports)). Not with `export.piece` |
 | `export.service` | `/w1700k-stream` | the shared memory of `w1700k-stream` on this host, which is told how many channels a stream has before it starts; `null` where the stream goes to another host |
+| `mt7975` | `none` | how far a load brings up a W1701K's 2.4 GHz die, an MT7975: `on` brings band 0 up on it; `top` and `init` go part of the way and leave band 0 off (bench work). EXPERIMENTAL, and refused by a W1700K's bring-up ([Band 0 on a W1701K](#band-0-on-a-w1701k-its-mt7975)) |
 
 All ssh traffic shares one ControlMaster connection (socket in `$XDG_RUNTIME_DIR`).
 
@@ -80,7 +81,7 @@ analog filter. Defaults, all set by every load:
 
 | band | radio | LO | sample rate | filter |
 |---|---|---|---|---|
-| 0 | 2.4 GHz, MT7976 | 2442 MHz | 320 Msps | 320 MHz |
+| 0 | 2.4 GHz, MT7976 (a W1701K's: an MT7975, [below](#band-0-on-a-w1701k-its-mt7975)) | 2442 MHz | 320 Msps | 320 MHz |
 | 1 | 5 GHz, MT7977 | 5250 MHz | 320 Msps | 320 MHz |
 | 2 | 6 GHz, MT7977 | 6105 MHz | 320 Msps | 320 MHz |
 
@@ -183,6 +184,50 @@ analog filter. Defaults, all set by every load:
   1500). `sudo init/host/link keep IFACE 10.77.0.10/24 9216` sets it for good.
 - Nothing transmits: our firmware runs no transmit calibration and keeps the MAC's transmit
   path disabled.
+
+## Band 0 on a W1701K: its MT7975
+
+A W1701K's 2.4 GHz die is an MT7975, not the W1700K's MT7976. Without `mt7975` in the
+configuration a load leaves it off, as it always has: band 0 is refused, and bands 1 and 2 work.
+With `"mt7975": "on"` a load asks BRINGUP for the MT7975's bring-up up to stage on (its
+argument, `wm.RADIO_MT7975`; [`firmware/README.md`](../../firmware/README.md), "Boards"), and band
+0 comes up beside bands 1 and 2; `top` and `init` go part of the way and leave band 0 off, and
+its refusal names the stage. A board without an MT7975 refuses any stage before anything is
+written: on a W1700K or an XR1710G the load fails with "bringup: our firmware refused the MT7975
+stage ...", and loads again once the key is out. EXPERIMENTAL.
+
+With it on, band 0 is that die for every session (the state's `radio.mt7975` is `"on"`; it is
+kept on the unit with the rest of the state):
+
+- **LO** 2400..2500 MHz, what our firmware's TUNE takes on it (MediaTek tunes it to 2412..2484).
+  Its lock edges are not known and not probed: that range is its `rf.lo_range_hz`. The LO
+  lands on a grid of 30 MHz / 2^20 = 28.6 Hz (N.F = LO / 30 MHz in Q20, rounded half up); the
+  state reports the LO realised, as on the other bands.
+- **Sample rates** 40, 80, 160 and 320 Msps; no 640/2. Streams, band switches and gain (the AGC
+  or forced) as on any band.
+- **Lock.** LOCKS reads its done word (k 0 `0xd7c`; bit 21 is the flag MediaTek polls after
+  every tune, and the only synthesizer indication its code reads) where it reads the other
+  bands' synthesizer status, and its `0xd70`, whose upper half fell steadily with the LO on the
+  unit and is taken for a VCO band code, where it reads their tuning voltage. The done flag is
+  taken for the lock (`radio.synth_locked[0]`), and a tune that leaves it clear is reported as
+  band 0 unlocked. `status --rf` gives those two words (`vco` done or not done, `done_word`,
+  `vco_band_code`) instead of STATUS, which our firmware refuses for it.
+- **Not yet:** no DC-offset calibration (SETUP leaves it out); no analog filter of ours: its
+  filter is the one its channel set gives the sample rate's bandwidth class (MediaTek's words),
+  `rf.filter_mhz` is `null` for it (so the spectrum server offers no roll-off correction there,
+  which is for a filter as wide as the sample rate), `filter` and `trim` are refused and `filter
+  auto` passes it over; no HOLD: `tune --keep-phase` is refused, and under two channels a tune locks it again
+  and says so; no `rephase`. Each refusal is a sentence, before anything is sent.
+- **`make sweep`** runs band 0's modes on a W1701K only with the key on and band 0 up; otherwise
+  they are left out, and it says why.
+
+The firmware's part has run on a unit [measured, 2026-11-26, one W1701K, by a development script
+that set the controller's state by hand and left its lock check out]: stage on brought band 0
+up; SETUP at 2437 MHz in the 20 MHz class; TUNE at 2400..2500 MHz, the done flag set every time
+and the LO within 11 Hz; CAPTURE; and a 40 Msps raw stream at 2437 MHz arrived whole, with a
+Wi-Fi channel 6 in it. The host's part described here [not run on a unit]: the load with the
+key, its LOCKS of three bands, the LO range and grid, the refusals and the sweep's choice are
+tested against the simulated unit (`tests/host_fake.py`) alone.
 
 ## Two ports
 
@@ -512,7 +557,7 @@ stream that ends on its own (overrun, lost source) is reported as an error in ST
 {"busy": null,
  "radio": {"loaded": true, "band": 1, "rf_band": "5g", "lo_hz": 5250000000, "sample_rate": 320000000,
            "capture_rate": 320000000,
-           "bands_ready": [0, 1, 2], "synth_locked": [true, true, true]},
+           "bands_ready": [0, 1, 2], "bands_up": [0, 1, 2], "mt7975": null, "synth_locked": [true, true, true]},
  "stream": {"running": true, "packing": "half", "packing_manual": false, "link_mbps": 10000,
             "second_mbps": null, "interfaces": ["eth1"], "sample_rate": 320000000,
             "center_hz": 5250000000, "channels": 1},
