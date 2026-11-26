@@ -634,7 +634,6 @@ class Controller:
         self._require_loaded()
         if type(chain) is not int or not 0 <= chain < rf.CHAINS[self.band]:
             raise ValueError(f'chain: 0..{rf.CHAINS[self.band] - 1}')
-        self._refuse_on_mt7975(self.band, 'rephase', 'our firmware has no REPHASE for it yet')
         self.relocks[self.band] += 1
         self._save()
         rf.rephase(self._session(), self.band, chain)

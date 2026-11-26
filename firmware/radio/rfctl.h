@@ -48,6 +48,8 @@
  * rfctl_rephase(band, chain)  The chain's block enables under software control (ADIE_CHAIN_OVR),
  *     receiving, off, and back to the D-die's control: its LO path starts again, in either of
  *     its two phases against the other chains (probe_page.h REPHASE).
+ *     MT7975: its pair 0x1e4 / 0x1e8, taken as MediaTek's RX DC calibration takes it, given back
+ *     as the MT7976's (mt7975.h "A chain under software control").
  * rfctl_gain(band, lna, lpf)  Every chain's RXGAIN forced to (lna 0..4, lpf 0..9) in sets A
  *     and B (phy.h MT7996_PHY_RXGAIN_FORCE_AB), or handed to the AGC with lna = RFCTL_GAIN_AGC;
  *     the band's gain hold cleared while forced and given back under the AGC (phy.h

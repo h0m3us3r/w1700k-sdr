@@ -1807,6 +1807,15 @@ class W1701KWithItsMT7975(ControllerTest):
         self.assertEqual(self.ctl.trim(7), [0x0CE10700, 0x0CE01000, 0x0CE10700, 0x0CE10700])
         self.assertEqual(self.dev.rf_ops, [(rf.RF_TRIM, 0, 7, 0)])
 
+    def test_rephase_takes_it(self):
+        """REPHASE of any of its four chains, counted with the locks."""
+        self.loaded(0)
+        relocks = self.ctl.state()['rf']['relocks']
+        self.ctl.rephase(3)
+        self.assertEqual((self.dev.rephases, self.ctl.state()['rf']['relocks']), ([(0, 3)], relocks + 1))
+        with self.assertRaisesRegex(ValueError, r'chain: 0\.\.3'):
+            self.ctl.rephase(4)
+
     def test_gain_takes_it_and_band_1_is_as_before(self):
         self.loaded(0)
         self.ctl.gain(lna=2, lpf=9)
@@ -1824,10 +1833,8 @@ class W1701KWithItsMT7975(ControllerTest):
         """Refused with a sentence, nothing sent, nothing changed; a tune that locks again runs."""
         self.loaded(0)
         relocks = self.ctl.state()['rf']['relocks']
-        for call, said in ((lambda: self.ctl.rephase(), f'^rephase {self.MT7975}, and our firmware has no REPHASE for it '
-                                                        'yet$'),
-                           (lambda: self.ctl.tune(2_440_000_000, 'keep'), f'^a tune with the lock kept {self.MT7975}, '
-                                                                          'and our firmware has no HOLD for it yet$')):
+        for call, said in ((lambda: self.ctl.tune(2_440_000_000, 'keep'), f'^a tune with the lock kept {self.MT7975}, '
+                                                                          'and our firmware has no HOLD for it yet$'),):
             with self.assertRaisesRegex(Refused, said):
                 call()
         self.assertEqual((self.dev.rf_ops, self.dev.radio_commands), ([], []))

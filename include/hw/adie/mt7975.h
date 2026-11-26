@@ -44,8 +44,10 @@
  * MediaTek does at every boot: a transmit template exists from power-on, and writing it creates
  * no transmit state that was not there [measured POR, static tables]. What selects a template is
  * the D-die's TX / RX control [inferred]; our firmware keeps the MAC's transmit disabled and runs
- * no transmit calibration. Nothing of ours writes 0x1e4 / 0x1e8. The guard keeps a host's raw
- * program from 0x1d8 and from a transmit bit in the others (stream/guard.h ctl_mt7975_denied).
+ * no transmit calibration. Of ours only REPHASE writes 0x1e4 / 0x1e8, with MediaTek's receive
+ * values and 0 ("A chain under software control" below). The guard keeps a host's raw program,
+ * and every RF program, from 0x1d8 and from a transmit bit in the others (stream/guard.h
+ * ctl_mt7975_denied).
  *
  * Confidence tags: [measured], [static], [inferred], [not run on a unit].
  */
@@ -486,5 +488,24 @@
 /* A chain-state word: one of the templates or the software pair. */
 #define MT7975_IS_CHAIN_STATE(i) \
 	(((i) >= MT7975_CHAIN_STATE_STBY && (i) <= MT7975_CHAIN_STATE_OVR) || (i) == MT7975_CHAIN_STATE_STBY2)
+
+/* A chain under software control, as MediaTek takes one (the RX DC calibrations' bodies, WM
+ * 0xe004e48e coarse and 0xe004e00c fine, on the chain they calibrate) [static, Ghidra]:
+ *   MT7975_CHAIN_STATE_SW = MT7975_CHAIN_SW_RX (coarse; the fine body writes 0x8003fbcb, the same
+ *   with the DC-calibration bit 31, rfmodes.h ADIE_CHAIN_EN_RX_DCOC), a whole word; then
+ *   MT7975_CHAIN_STATE_OVR [31] = 1, a read-modify-write;
+ * and hands it back with calibration item 9's restore (WM 0xe0038f00, called at each body's end):
+ * per chain the saved MT7975_CHAIN_STATE_OVR, then the saved MT7975_CHAIN_STATE_SW, whole words
+ * (its lists WM 0xe006cb00 and 0xe006ca68 hold 0x1e8 before 0x1e4), 0 and 0 at rest [measured
+ * POR]. The MT7976's DC calibration takes its chain the same way (0x010 = 0x8003fbcb, then 0x011 =
+ * 0x80000000, WM 0xe004fb82). No transmit bit (MT7975_CHAIN_STATE_TX_BITS) in any of them.
+ * REPHASE (rfctl.c rfctl_rephase) takes the chain as MediaTek does, holds it receiving, and gives
+ * it back as the MT7976's REPHASE does: the blocks off (SW = 0) while still under software
+ * control, then OVR = 0. That off moment is what starts the chain's LO path again on the MT7976
+ * [measured there]; MediaTek's own release (OVR first) has none, the chain going from software
+ * receive straight to the D-die's [static]. Every value is one MediaTek writes there; the order of
+ * the release is the MT7976's. [not run on a unit] */
+#define MT7975_CHAIN_OVR_MANUAL         HW_BIT(31)
+#define MT7975_CHAIN_SW_RX              ADIE_CHAIN_EN_RX	/* 0x0003fbcb */
 
 #endif

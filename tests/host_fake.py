@@ -712,7 +712,14 @@ class FakeDevice:
         outs = [nf & 0x3FFFFFFF, 8 * (lo // 1_000_000) + 1] + self._mt7975_words() + words[:4] + words[8:12]
         return self._rf_block(0, 16, outs + [self.gain.get(0, 0)] * 4)
 
-    MT7975_FORMS = {rf.RF_FILTER: _mt7975_filter, rf.RF_STATUS: _mt7975_status, rf.RF_TRIM: _mt7975_trim}
+    def _mt7975_rephase(self, b, c):
+        if b >= 4:
+            return CTL_BAD_ARG, CTL_BAD_ARG
+        self.rephases.append((0, b))
+        return self._rf_block(0, 5, [])
+
+    MT7975_FORMS = {rf.RF_FILTER: _mt7975_filter, rf.RF_STATUS: _mt7975_status, rf.RF_TRIM: _mt7975_trim,
+                    rf.RF_REPHASE: _mt7975_rephase}
 
     def _mt7975_words(self):
         """Band 0's MT7975 synthesizer as read now: its done word and its VCO band code word."""
