@@ -903,7 +903,7 @@ class TwoPorts(ControllerTest):
         self.links(2500, 2500)
         self.dev.far_macs = {'eth1': second, 'eth2': first}
         self.ctl.start()
-        self.assertIn(self.CROSSED, self.argv())
+        self.assertIn(self.CROSSED.replace(' 7700 ', ' 7700 --link 1627 ') + ' --link 1627 --ports 8', self.argv())
         self.assertEqual(self.dev.routes, {'10.77.0.10': 'eth2', '10.77.1.10': 'eth1'})
         self.assertEqual(self.ctl.state()['stream']['interfaces'], ['eth2', 'eth1'])
 
@@ -938,9 +938,41 @@ class TwoPorts(ControllerTest):
         self.dev.far_macs = {'eth1': '02:00:00:00:00:01', 'eth2': '02:00:00:00:00:02'}
         self.ctl.start()
         self.assertEqual(self.ctl.state()['stream']['packing'], 'split')
-        self.assertIn(self.BOTH + ' --ports 8 --drain-ms 3000 --send 10.77.0.1 10.77.0.10 7700 '
+        self.assertIn(self.paced(1627, 1627) + ' --ports 8 --drain-ms 3000 --send 10.77.0.1 10.77.0.10 7700 '
                       '--send 10.77.1.1 10.77.1.10 7700 --ports 8 --senders 2 --format 14 --split', self.argv())
         self.assertEqual(self.dev.sender_addresses, [('eth2', '10.77.1.1/24')])
+
+    def paced(self, first, second):
+        return (f'--export eth1 10.77.0.1 10.77.0.10 02:00:00:00:00:01 7700 --link {first} '
+                f'--export eth2 10.77.1.1 10.77.1.10 02:00:00:00:00:02 7700 --link {second}')
+
+    def test_a_split_streams_export_is_told_what_the_senders_leave_of_each_link(self):
+        """The driver's export of a split stream is told, of each link, what the senders leave of
+        the 97.5 % a stream may take: they send 0.86 Gbit/s by each path. The export, held to 97 %
+        of what it is told, and the senders together then stay within that share of the port, and
+        the export still has room for all of its own. The state keeps the links as they are."""
+        self.at(320_000_000)
+        self.dev.far_macs = {'eth1': '02:00:00:00:00:01', 'eth2': '02:00:00:00:00:02'}
+        senders = stream.split_rates(320_000_000)[1] / 2e6
+        self.assertAlmostEqual(senders, 859.2, places=1)
+        for first, second, told in ((2500, 2500, (1627, 1627)), (5000, 2500, (4139, 1627)),
+                                    (5000, 5000, (4139, 4139))):
+            with self.subTest(links=(first, second)):
+                self.links(first, second)
+                self.two()
+                self.ctl.start('split')
+                self.assertIn(self.paced(*told) + ' --ports 8', self.argv())
+                for link, mbps in zip((first, second), told):
+                    self.assertLessEqual(mbps * 0.97 + senders, link * 0.975)
+                self.assertGreaterEqual(sum(told) * 0.97 * 1e6, stream.split_rates(320_000_000)[0])
+                state = self.ctl.state()['stream']
+                self.assertEqual((state['link_mbps'], state['second_mbps']), (first, second))
+                self.ctl.stop()
+        # What a path's far end takes (link_mbps) is the link the senders' share comes off.
+        self.links(5000, 5000)
+        self.two(first=4500, link_mbps=4000)
+        self.ctl.start('split')
+        self.assertIn(self.paced(3637, 3134) + ' --ports 8', self.argv())
 
     def test_a_running_stream_keeps_its_paths_through_a_band_switch(self):
         """A switch mid-stream keeps a packing that the stream's paths carry; one that needs a second

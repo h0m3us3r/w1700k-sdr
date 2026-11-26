@@ -202,7 +202,10 @@ of the host (two adapters, each in a network of its own):
   speed and its `link_mbps`), so the two links' sum; the unit's senders (`16`, `14`, `8`, `7`, the
   rest of `split`) take the two paths in turn, half each, so twice the lesser link, and only
   where the second's `dst_ip` is in the /24 of its `src_ip` (they go by the unit's routing
-  table; the controller gives the port that address for the stream where it lacks it). By that
+  table; the controller gives the port that address for the stream where it lacks it). A
+  `split` stream has both on each link, and nothing holds the senders back, so its export is
+  told of each link only what the senders leave of the 97.5 % a stream may take (`--link` in
+  the pump's command line: 1627 on a 2.5 GbE link at 320 Msps). By that
   count two 10 GbE links carry 320 Msps raw; two 5 Gbit/s ones 160 Msps raw; two 2.5 GbE ones
   (a W1701K) 160 Msps `full`, 80 Msps raw and 320 Msps `split`; two 1 Gbit/s ones 80 Msps at
   16 bits [computed; of these only the 5 Gbit/s row has run, below].
