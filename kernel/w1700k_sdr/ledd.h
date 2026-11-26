@@ -251,6 +251,37 @@ static inline void led_parse_state(const char *json, struct led_status *s)
 	s->unlocked = s->loaded && v && !strncmp(v, "false", 5);
 }
 
+/* The ports the running stream leaves by, from the record's "interfaces" list (one, or two
+ * for a stream by two ports): their names into `names`, and how many. 0 with no record, no
+ * list or an empty one, as of a record written before streams left by two ports.
+ */
+#define LED_STREAM_PORTS 2
+#define LED_PORT_NAME 24
+static inline int led_parse_interfaces(const char *json, char names[LED_STREAM_PORTS][LED_PORT_NAME])
+{
+	const char *v = led_json_value(json, "\"interfaces\": [");
+	int n = 0;
+
+	while (v && *v && *v != ']' && n < LED_STREAM_PORTS) {
+		const char *end;
+
+		if (*v != '"') {	/* spaces, line ends, commas */
+			v++;
+			continue;
+		}
+		end = strchr(++v, '"');
+		if (!end)
+			break;
+		if (end > v && (size_t)(end - v) < LED_PORT_NAME) {
+			memcpy(names[n], v, (size_t)(end - v));
+			names[n][end - v] = 0;
+			n++;
+		}
+		v = end + 1;
+	}
+	return n;
+}
+
 /* ---- the engine: the look now, the one it is fading to, and the host's last instruction ---- */
 struct led_engine {
 	struct led_look from, to;

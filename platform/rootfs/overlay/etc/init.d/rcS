@@ -41,9 +41,14 @@ insmod /lib/modules/w1700k_sdr.ko || {
 }
 # The front LED says what the unit is doing from here on (it needs the driver): through the
 # radio's device, or the LED's own where no radio answered.
+# It goes by the unit's stream ports: the one every stream leaves by and, where the unit has a
+# second (network.conf), that one too.
+led_ports=$(. /etc/w1700k/network.conf 2>/dev/null
+	echo "--iface ${EXPORT_IF:-eth1}${EXPORT2_IF:+ --iface $EXPORT2_IF}")
 for led in /dev/w1700k-sdr /dev/w1700k-led; do
 	[ -c "$led" ] || continue
-	/usr/sbin/w1700k-led "$led" < /dev/null > /dev/null 2>&1 &
+	# shellcheck disable=SC2086	# two words a port
+	/usr/sbin/w1700k-led "$led" $led_ports < /dev/null > /dev/null 2>&1 &
 	break
 done
 # Root's login keys: the one built into this root, if any, and the paperclip key's slot as the
