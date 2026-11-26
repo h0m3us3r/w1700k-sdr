@@ -520,8 +520,9 @@ class Controller:
         return self.run(None, self._filter_follow, bool(on))
 
     def trim(self, code):
+        """The active band's filter RC trim: every chain's trim word. Band 0's MT7975: chains 0, 2
+        and 3 (rf.set_trim)."""
         self._require_loaded()
-        self._refuse_on_mt7975(self.band, 'trim', 'our firmware has no TRIM for it yet')
         return rf.set_trim(self._session(), self.band, code)
 
     def occupancy(self, seconds=occupancy.SECONDS, per_second=occupancy.PER_SECOND,

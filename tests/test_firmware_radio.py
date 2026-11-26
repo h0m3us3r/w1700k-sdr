@@ -982,9 +982,9 @@ class MT7975Stages(unittest.TestCase):
                           (o[1] & 3 or o[1] >> 12 & 15 not in (0, 1, 2, 3, 15) or o[1] >> 16)],
                          'die 0 alone, aligned, k 0..3 and TOP only')
         self.assertEqual(len([o for o in ops if o[0] & 0xFF == rf.APOLL]), 12, 'three rounds of the done poll on each chain')
-        for p in (gain, band, filt, status):
+        for p in (gain, band, filt, status, trim):
             self.assertEqual(p['res'], 0)
-        for p in (hold, rephase, trim):              # no MT7975 form yet: refused
+        for p in (hold, rephase):              # no MT7975 form yet: refused
             self.assertEqual(p['res'], CTL_BAD_ARG)
         self.assertEqual([tuple(o) for o in locks['ops']],
                          [rf.ar(rf.reg(0, 0, 0xD7C)), rf.ar(rf.reg(1, 4, 0xCA4)), rf.ar(rf.reg(2, 4, 0xCA4)),
@@ -1040,6 +1040,22 @@ class MT7975Stages(unittest.TestCase):
                 mine[key] = (read[key] & ~o[2]) | o[3] if o[0] == rf.ARMW else o[2]
             self.assertEqual(mine, wrote, (name, mhz))
             self.assertEqual(len(mine), 20)
+
+    def test_trim_sets_the_rc_code_on_the_banks_the_rc_calibration_does(self):
+        """TRIM on the MT7975: in chain order, 0xe20 [12:8] = the code with [16] on k 0, k 2 and k 3,
+        and k 1's word read: MediaTek's RC calibration writes the code there and never on k 1, its
+        measuring bank (tests/data/mt7975/rfinit.expect: of k 1's 0xe20 only the start bit moves).
+        Codes above 31 refused."""
+        p = self.rfctl((rf.RF_TRIM, 7, 0))[0]
+        self.assertEqual([tuple(o) for o in p['ops']],
+                         [rf.armw(rf.reg(0, 0, 0xE20), 0x11F00, 7 << 8 | 0x10000), rf.ar(rf.reg(0, 1, 0xE20)),
+                          rf.armw(rf.reg(0, 2, 0xE20), 0x11F00, 7 << 8 | 0x10000),
+                          rf.armw(rf.reg(0, 3, 0xE20), 0x11F00, 7 << 8 | 0x10000)])
+        self.assertEqual((p['out'], p['check'], p['count']), (0, 0xFFFFFFFF, 4))
+        moved = {int(f[2]) for f in (line.split() for line in expected('rfinit')) if f[0] == 'AW' and f[3] == 'e20'
+                 and int(f[4], 16) & 0x11F00 != 0x0CE01000 & 0x11F00}
+        self.assertEqual(moved, {0, 2, 3}, 'the banks whose code field or [16] MediaTek writes')
+        self.assertEqual([q['res'] for q in self.rfctl((rf.RF_TRIM, 31, 0), (rf.RF_TRIM, 32, 0))], [0, CTL_BAD_ARG])
 
     def test_status_reads_its_synthesizer_filter_and_gain_words(self):
         """STATUS on the MT7975: k 0's INT and VT words, its done word and VCO band code word, every

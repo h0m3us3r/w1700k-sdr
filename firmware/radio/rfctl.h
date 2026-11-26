@@ -64,6 +64,8 @@
  *     0xb00 and 0xe2c read. Its SETUP and RATE write the class's row again: whoever wants another
  *     filter sends FILTER after each.
  * rfctl_trim(band, code)   Every chain's ADIE_RCTRIM code (0..31) with ADIE_RCTRIM_SW set.
+ *     MT7975: MT7975_RCCAL's code with its [16] on k 0, k 2, k 3, k 1's word read, in chain order
+ *     (mt7975.h MT7975_RCTRIM_SKIP_BANK).
  * rfctl_status(band)       SX INT, FRAC, CFG and status, the frequency note, every chain's
  *     ADIE_RX_BW, then every chain's RXGAIN.
  *     MT7975: k 0's INT and VT words, done word and VCO band code word, every chain's 0x160 and

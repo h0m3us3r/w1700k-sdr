@@ -248,6 +248,17 @@
 #define MT7975_RCCAL_TARGET_OF(hz) \
 	((hz) == 24000000u ? 0x07cu : (hz) == 25000000u ? 0x081u : (hz) == 26000000u ? 0x086u : \
 	 (hz) == 40000000u ? 0x0ceu : 0u)
+/* TRIM (rfctl.c rfctl_trim) sets the code by hand where the calibration put it: MT7975_RCCAL [12:8]
+ * with MT7975_RCCAL_SW, on k 0, k 2 and k 3, and reads k 1's word. Why not on k 1: MediaTek's
+ * MT7976 body writes its code to all five banks, its measuring bank k 0 included (WM 0xe0050b3e),
+ * while the MT7975 body, written out bank by bank, writes k 0, then k 2, then k 3 and never k 1
+ * (WM 0xe004ef62) [static, Ghidra]: on this die the measuring bank's 0xe20 is the measurement's
+ * (its target and start bits), and nothing ever writes its code field or [16]. Whether chain 1's
+ * filter takes a code from there, and what [16] would do on the bank that measures, is [unknown];
+ * a write MediaTek never makes is not made: chain 1 keeps the code its own measurement gives it
+ * (TRIM then moves three of the four chains). [not run on a unit] */
+#define MT7975_RCTRIM_SKIP_BANK         MT7975_RCCAL_BANK
+#define MT7975_RCTRIM_CODE_MAX          31u	/* MT7975_RCCAL_CODE's 5 bits */
 
 /* ------------------------------------------------------------------------
  * The PHY-init tail [static, decoded in this work: research/mt7975-plan/decode/phy]

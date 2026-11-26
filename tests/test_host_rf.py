@@ -369,10 +369,9 @@ class MT7975Commands(unittest.TestCase):
         self.assertEqual(rf.set_gain(self.session, 0, 2, 9), [0x929203] * 4)
         self.assertEqual(rf.set_gain(self.session, 0), [0] * 4)
 
-    def test_trim_and_rephase_are_refused_by_the_firmware(self):
-        for refused in (lambda: rf.set_trim(self.session, 0, 7), lambda: rf.rephase(self.session, 0, 1)):
-            with self.assertRaises(rf.RFRefused):
-                refused()
+    def test_rephase_is_refused_by_the_firmware(self):
+        with self.assertRaises(rf.RFRefused):
+            rf.rephase(self.session, 0, 1)
 
     def test_filter_takes_it(self):
         """Every chain's class words read back; 320 MHz is the 160 MHz row."""
@@ -380,6 +379,10 @@ class MT7975Commands(unittest.TestCase):
         self.assertEqual(out, [2 << 30] * 4 + [0x1F0F8780] * 4 + [0x20402000] * 4 + [0x10001000] * 4)
         self.assertEqual(rf.set_filter(self.session, 0, 320), rf.set_filter(self.session, 0, 160))
         self.assertEqual(self.dev.filter[0], 3)
+
+    def test_trim_takes_it(self):
+        """Chains 0, 2 and 3 written, chain 1's word read."""
+        self.assertEqual(rf.set_trim(self.session, 0, 7), [0x0CE10700, 0x0CE01000, 0x0CE10700, 0x0CE10700])
 
 
 if __name__ == '__main__':
