@@ -119,6 +119,15 @@ def wire_rate(packing, sample_rate, piece=None):
     return sample_rate * 4 / CHUNK * per_chunk * 8
 
 
+def split_rates(sample_rate):
+    """A split stream's bits/s on the link in its two parts (wire_rate is their sum): what the
+    driver's export carries, the radio's own packed chunks, and what the unit's senders do, the
+    chunks the unit reduces."""
+    share, chunks = PACKED_SHARE[SPLIT], sample_rate * 4 / CHUNK
+    return (chunks * share * (RADIO14_CHUNK + WIRE_OVERHEAD) * 8,
+            chunks * (1 - share) * (REDUCED_CHUNK['14'] + WIRE_OVERHEAD) * 8)
+
+
 def datagram_rate(packing, sample_rate, piece):
     """Datagrams a second of a stream sent in pieces."""
     chunks = (REDUCED_CHUNK[packing],) if packing in REDUCED else \

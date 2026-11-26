@@ -61,7 +61,7 @@ from .radio import (DEFAULT_BANDS, DEFAULT_FILTER_MHZ, LO_RANGE, BandConfig, Rad
                     unit_eeprom)
 from .stream import (CAP_EXPORT_PLAN, EXPORT_LINK, GO_ADDR, PACKED_SHARE, REDUCED, REDUCED_MAX_RATE,
                      SENDER_MAX_DATAGRAMS, SPLIT, Result, Stream, StreamError, check_host_mtu, datagram_rate,
-                     uses_export, uses_sender, wire_rate)
+                     split_rates, uses_export, uses_sender, wire_rate)
 from .service import announce_channels
 from .unit import Unit
 
@@ -1017,7 +1017,8 @@ class Controller:
             self._equal_gain()
         self._announce(channels)
         self.stream.install_own(self._wm(), packing, channels)
-        self.stream.launch(export, route.dst_mac, packing, mtu, second)
+        paced, paced_second = self._export_paced(export, second, packing, rate)
+        self.stream.launch(paced, route.dst_mac, packing, mtu, paced_second)
         self.packing, self.packing_manual, self.channels = packing, manual, channels
         self.interfaces = [export.interface] + ([second.interface] if second else [])
         self.needs = needs if second else 1
@@ -1083,6 +1084,23 @@ class Controller:
             return ("the unit's driver does not export by two ports (W1700K_SDR_CAP_EXPORT_PLAN): install the "
                     'module of this build')
         return None
+
+    def _export_paced(self, export, second, packing, rate):
+        """The two paths as the driver's export is told them for a split stream at `rate`: of each
+        link, what the unit's senders leave of the share a stream may take (LINK_FILL). The
+        driver holds its export to the link it is told (--link); the senders go through the
+        network stack and are held by nothing. Told the links whole, the export sent up to 97 %
+        of each beside the senders' third of it: more in a moment than the port takes, and the
+        unit lost 0.9 % of the datagrams inside, after every send had succeeded [measured on a
+        W1701K, two 2.5 GbE links at 320 Msps]. Other streams have only the one or the other, and
+        are told the links as they are."""
+        if packing != SPLIT or not second:
+            return export, second
+        senders = split_rates(rate)[1] / 2 / 1e6      # Mbit/s by each path: they take the two in turn
+
+        def less(path, link):
+            return replace(path, link_mbps=max(1, int((link * LINK_FILL - senders) / EXPORT_LINK)))
+        return less(export, self._link()), less(second, self.second_mbps)
 
     # The unit's two fast ports: a stream by one of them may be cabled to the other.
     OTHER_PORT = {'eth1': 'eth2', 'eth2': 'eth1'}

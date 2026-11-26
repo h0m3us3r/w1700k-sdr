@@ -128,6 +128,14 @@ class Link(unittest.TestCase):
         self.assertAlmostEqual(stream.wire_rate('full', 160_000_000) / 1e9, 4.53125, places=4)
         self.assertEqual(stream.WIRE_OVERHEAD, 16 + 8 + 20 + 14 + 4 + 8 + 12)
 
+    def test_split_rates(self):
+        """A split stream in its two parts: five chunks of eight are the radio's, which the driver
+        exports, three the unit's senders'; together they are the stream on the wire."""
+        export, senders = stream.split_rates(320_000_000)
+        self.assertAlmostEqual(export / 1e9, 2.8672, places=4)
+        self.assertAlmostEqual(senders / 1e9, 1.7184, places=4)
+        self.assertAlmostEqual(export + senders, stream.wire_rate('split', 320_000_000))
+
     def test_wire_rate_reduced_and_in_pieces(self):
         """A reduced chunk is 2048 samples at its bits per pair; each piece pays the 82 bytes again."""
         for packing, bits in stream.REDUCED.items():

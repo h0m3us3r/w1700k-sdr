@@ -135,8 +135,9 @@ factory marker is read twice in the pool scan (the byte has no ECC). Before
 anything is written, the installer and the restorer check that the pool stock
 U-Boot printed at its boot in the same run (`bmt pool size: N`) is the one our
 U-Boot computed. Linux waits for the chip by polling its status with `udelay()`
-(patch 0012): the kernel has no high-resolution timers, so a sleeping poll
-would take a 4 ms tick per page.
+(patch 0012): the kernel had no high-resolution timers when that was written, so
+a sleeping poll took a 4 ms tick per page. It has them now (`receiver.config`,
+for the stream's export and senders); the busy-wait is as it was.
 
 ## The 10 GbE ports' PHYs
 
@@ -154,9 +155,9 @@ operations. Two of our kernel patches are about that.
   time ran without any. Now every entry is written, on every start of the port.
 - **0014, the bus is not slow.** The PHYs sit on the switch's MDIO bus, whose
   accessors slept between polls for the end of a transaction: a 4 ms tick each
-  without high-resolution timers, 38 s for the patch, during `w1700k-network`
-  at boot and so before the SSH server started. They poll with `udelay()` now,
-  and the port starts in under a second.
+  without high-resolution timers (which the kernel then lacked), 38 s for the
+  patch, during `w1700k-network` at boot and so before the SSH server started.
+  They poll with `udelay()` now, and the port starts in under a second.
 
 Measured on a W1700K2 whose IQ port is cabled to an RTL8159 USB adapter (which
 does not train at 10GBASE-T here: both ends try three times, then agree on

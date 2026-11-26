@@ -392,7 +392,13 @@ static int sdr_export_thread(void *arg)
 		if (smp_load_acquire(&x->stopping) &&	/* drain_until is set first */
 		    (x->next >= end || ktime_get_ns() >= READ_ONCE(x->drain_until)))
 			break;
-		/* Sharing its CPUs with the senders: wait for work rather than poll. */
+		/* Sharing its CPUs with the senders: wait for work rather than poll. The wait is
+		 * tens of microseconds, which needs the kernel's high-resolution timers
+		 * (platform/linux/receiver.config): without them it was a tick or two, 4 to 8 ms,
+		 * and on links nearly full (two of 2.5 GbE at 320 Msps) the export never made
+		 * that up. [measured on a W1701K without them: 793 Mbit/s by each port of the
+		 * 1440 it had to carry, two thirds of the stream lost.]
+		 */
 		if (polite && x->sent == sent)
 			usleep_range(20, 50);
 		else

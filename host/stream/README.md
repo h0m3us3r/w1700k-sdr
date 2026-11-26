@@ -90,8 +90,18 @@ was sent: each is waited for as any late slice is (250 ms, below) and then publi
 and the other path's slices are published meanwhile. Each adapter needs its own address and a
 jumbo MTU (`sudo init/host/link keep IFACE ADDRESS/24 9216`, once for each). Bound to
 `0.0.0.0` the service finds no one interface to take its CPU from, so it stays off no adapter's
-interrupt CPU (`--share-irq-cpu` in effect). Tested over loopback with two senders; not run with
-a unit.
+interrupt CPU (`--share-irq-cpu` in effect). Run with a W1700K and with a W1701K
+(`host/w1700k/README.md`, "Two ports"; `docs/boards/w1701k.md`). What a host loses of such a
+stream before it reaches the service is counted in two places, which `tools/host_bench.py`
+reads each second: datagrams an adapter had no room for (`ethtool -S`), and packets the kernel
+dropped from the backlog they wait in for the CPU they are steered to
+(`net.core.netdev_max_backlog`, 1000 by default: at 320 Msps by two 2.5 GbE adapters about
+55 ms of one CPU's share). Both were seen on a host whose two USB adapters share one
+controller: 206 datagrams missed in one run of ten minutes, 10,681 packets dropped from the
+backlog within three seconds of another, and nothing else lost in either. A deeper backlog is
+not yet measured. The adapters' receive work in threads of its own (`threaded` in sysfs,
+pinned to two other CPUs) made that host lose 0.6 %, 48 datagrams a second missed, and took
+nothing off the interrupt's CPU: leave it off.
 
 ## The stream
 
