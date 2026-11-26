@@ -73,6 +73,41 @@ def digest(ops):
     return hashlib.sha256(json.dumps([list(o) for o in ops]).encode()).hexdigest()[:16]
 
 
+def sha256(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def pinned_rf_ops():
+    """Every RF command on every band, refusals included, in an order that leaves each HOLD a lock
+    to move from: the programs the RF builder makes for a W1700K's 677 board."""
+    m, ops = 1_000_000, []
+    for band, lo in ((0, 2442 * m), (1, 5250 * m), (2, 6105 * m)):
+        ops += [(rf.RF_TUNE | band << 8, lo & 0xFFFFFFFF, lo >> 32),
+                (rf.RF_HOLD | band << 8, (lo + 4 * m) & 0xFFFFFFFF, (lo + 4 * m) >> 32),
+                (rf.RF_REPHASE | band << 8, 1, 0), (rf.RF_GAIN | band << 8, 2, 9),
+                (rf.RF_GAIN | band << 8, rf.RF_GAIN_AGC, 0), (rf.RF_TRIM | band << 8, 7, 0),
+                (rf.RF_STATUS | band << 8, 0, 0), (rf.RF_BAND | band << 8, 0, 0)]
+        ops += [(rf.RF_FILTER | band << 8, mhz, 0) for mhz in sorted(rf.FILTER_CODE)]
+    ops += [(rf.RF_LOCKS, 0, 0), (rf.RF_TUNE | 3 << 8, 5250 * m & 0xFFFFFFFF, 5250 * m >> 32),
+            (rf.RF_STATUS | 3 << 8, 0, 0), (rf.RF_BAND | 3 << 8, 0, 0), (99, 0, 0)]
+    return ops
+
+
+# The W1700K's board (strap 677) as tests/radio_smoke.c runs it: the SHA-256 of the mock's access
+# log (stdout) and of its result lines (stderr) in both modes, and of the RF builder's programs of
+# pinned_rf_ops() in its three modes, as the tree made them before the 577 board was admitted
+# (commit ff95889). The bring-up and the RF commands of a 677 board stay these, access for access.
+PINNED_677 = {
+    'steps log': 'ae7ad48e32321661dd1cf36ec0a20cf783c3dbd87f8f168608404334c83a8738',
+    'steps results': '188264437cbbe6ff40f039309b3ace87faaa9c47684cd89d1d90ebe1193aadde',
+    'commands log': 'aaf6fc39b87dba185bae949a1ea1b89609fc8cddb2b6fd93d223f975a875dbe4',
+    'commands results': 'b10832de23f2e1a19870a8d02e9adce316b5244a9462db3afa17d1e35fd526ec',
+    'rfctl': 'ed295db208e8ba499b344264acba644993f62c0cc53c45ed8974cc1fcf1cf9fc',
+    'rfctl-uncal': '17472a48e8df4fd90ef3265c0aa5e0ba85f17e0248ca3141f5ecf3b4296caca1',
+    'rfctl-rc=13': 'cb03763bdc47ceffbd8ada3fc69daf907c8ff0ff71bfcc76875868db83dbf70a',
+}
+
+
 @unittest.skipUnless(CC, 'a native C compiler (cc) is needed')
 class RadioCode(unittest.TestCase):
     @classmethod
@@ -136,7 +171,8 @@ class RadioCode(unittest.TestCase):
                 segments.append(current)
             else:
                 current[2].append(line)
-        return {'results': results, 'segments': segments, 'log': out.stdout, 'tail': out.stderr.splitlines()[-1]}
+        return {'results': results, 'segments': segments, 'log': out.stdout, 'stderr': out.stderr,
+                'tail': out.stderr.splitlines()[-1]}
 
     def accesses(self, run):
         return [line for _, _, lines in run['segments'] for line in lines]
@@ -169,6 +205,25 @@ class RadioCode(unittest.TestCase):
 
     def test_stable(self):
         self.assertEqual(self.load('steps')['log'], self.steps['log'])
+
+    def pinned(self):
+        """PINNED_677's digests of this tree."""
+        out = {}
+        for mode in ('steps', 'commands'):
+            run = getattr(self, mode)
+            out[f'{mode} log'] = sha256(run['log'])
+            out[f'{mode} results'] = sha256(run['stderr'])
+        args = [str(x) for op in pinned_rf_ops() for x in op]
+        for mode in ('rfctl', 'rfctl-uncal', 'rfctl-rc=13'):
+            out[mode] = sha256(subprocess.run([str(self.binary), mode, *args], capture_output=True, text=True,
+                                              check=True).stdout)
+        return out
+
+    def test_a_677_board_is_sent_what_it_was(self):
+        """Every access of the W1700K's bring-up, set-up, capture, rate, DCOC and select, every
+        result and state word, and every RF command's program, as before the 577 board was
+        admitted: the digests of PINNED_677."""
+        self.assertEqual(self.pinned(), PINNED_677)
 
     def test_access_counts(self):
         """A-die transactions as the module headers state them: RF init 778 (MT7976) and 628 (MT7977,
