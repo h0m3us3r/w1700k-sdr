@@ -64,6 +64,15 @@ class Mirrors(unittest.TestCase):
         self.assertEqual(wm.bands_up(host_fake.brought_up({0})), (1, 2))
         self.assertEqual(wm.bands_up(0), ())
 
+    def test_the_mt7975_stages(self):
+        """BRINGUP's argument for the W1701K's MT7975 (radio_cmd.h RADIO_MT7975_*) and the state
+        bit it leaves; with band 0 on at the last stage, bands_up has all three."""
+        h = self.h
+        self.assertEqual(wm.RADIO_MT7975, {name: h[f'RADIO_MT7975_{name.upper()}'] for name in wm.RADIO_MT7975})
+        self.assertEqual(wm.STATE_MT7975, h['RADIO_STATE_MT7975'])
+        self.assertEqual(wm.bands_up(host_fake.BROUGHT_UP | wm.STATE_MT7975), (0, 1, 2))
+        self.assertEqual(wm.bands_up(host_fake.brought_up({0}) | wm.STATE_MT7975), (1, 2))
+
     def test_wa_status_block(self):
         h = self.h
         self.assertEqual(wm.WA_STATUS, h['WA_STATUS'])
