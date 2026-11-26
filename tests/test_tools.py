@@ -2,6 +2,7 @@
 """The test report (tools/test_report.py) run on a small suite of its own: what it records of a
 pass, a failure, an error and a skip, its exit status, and the page; and the list of modes the
 on-unit sweep (tools/unit_sweep.py) walks for a link, which needs no unit to work out."""
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -148,6 +149,92 @@ class SweepModes(unittest.TestCase):
             two = unit_sweep.two_channel_modes(link, None, bands=(1, 2))
             self.assertEqual({m[2] for m in two}, {1, 2})
             self.assertEqual(two, [m for m in unit_sweep.two_channel_modes(link, None) if m[2] != 0])
+
+    def test_band_0_of_a_w1701k_runs_only_behind_its_key(self):
+        """The W1701K's 2.4 GHz die, an MT7975: its modes run where the configuration asks for it
+        ("mt7975": "on") and the unit's load brought band 0 up; otherwise band 0 is left out, and
+        why is said. A W1700K's band 0 runs whatever the key."""
+        import unit_sweep
+        w1700k = {'bands_up': [0, 1, 2], 'mt7975': None}
+        for stage in ('none', 'on'):
+            self.assertEqual(unit_sweep.bands_to_sweep(w1700k, stage), ((0, 1, 2), {}), stage)
+        self.assertEqual(unit_sweep.bands_to_sweep({'bands_up': [0, 1, 2]}), ((0, 1, 2), {}), 'a state from before the key')
+        for radio, stage, said in (
+                ({'bands_up': [1, 2], 'mt7975': None}, 'none', 'is not available on this board'),
+                ({'bands_up': [1, 2], 'mt7975': 'top'}, 'top', 'is not available on this board'),
+                ({'bands_up': [1, 2], 'mt7975': None}, 'on', "is not up: the configuration asks for its MT7975 "
+                                                            "(\"mt7975\": \"on\"), and the unit's load did not bring it "
+                                                            'up; `w1700k load` does'),
+                ({'bands_up': [0, 1, 2], 'mt7975': 'on'}, 'none', "is the W1701K's MT7975, which this configuration does "
+                                                                  'not ask for ("mt7975": "on"); the unit was loaded with it up')):
+            with self.subTest(radio=radio, stage=stage):
+                self.assertEqual(unit_sweep.bands_to_sweep(radio, stage), ((1, 2), {0: said}))
+        on = unit_sweep.bands_to_sweep({'bands_up': [0, 1, 2], 'mt7975': 'on'}, 'on')
+        self.assertEqual(on, ((0, 1, 2), {}))
+        for link in (2500, 5000, 10000):
+            modes = unit_sweep.modes(link, None, bands=on[0])
+            self.assertEqual(modes, self.modes(link), 'the modes of a W1700K')
+            self.assertEqual([m[3] for m in modes if m[2] == 0 and m[1] != 'set by hand'], list(unit_sweep.RATES))
+            self.assertTrue(all(m[2] == 0 for m in modes if m[1] == 'set by hand'), 'the packings by hand on band 0')
+            self.assertEqual({m[2] for m in unit_sweep.two_channel_modes(link, None, bands=on[0])}, {0, 1, 2})
+
+    def test_the_sweep_takes_its_bands_from_the_unit_and_the_key(self):
+        """main(): what it walks and what it says it leaves out, the unit and the stream service
+        stood in for, every mode's run recorded instead of made."""
+        import unit_sweep
+        from w1700k import config as host_config
+
+        class Ctl:
+            radio = None
+
+            def __init__(self, cfg, emit=None):
+                self.stream = types.SimpleNamespace(check_interface=lambda name: (10000, 9216))
+
+            @staticmethod
+            def _sender_second(export):
+                return None
+
+            def attach(self):
+                pass
+
+            def state(self):
+                return {'radio': dict(self.radio, loaded=True, band=1, sample_rate=320_000_000, lo_hz=5_250_000_000,
+                                      capture_rate=320_000_000),
+                        'stream': {'running': False}}
+
+            def configure(self, *args):
+                pass
+
+            def close(self):
+                pass
+
+        def sweep(radio, stage):
+            Ctl.radio, ran = radio, []
+
+            def run_mode(ctl, shm, events, mode, seconds):
+                ran.append(mode)
+                return {'name': mode[0], 'what': mode[1], 'ok': True, 'packing': 'raw', 'msps': 0.0, 'lost': 0,
+                        'level_dbfs': 0.0, 'led': '', 'problem': ''}
+            with tempfile.TemporaryDirectory() as out, \
+                    mock.patch.object(unit_sweep, 'Controller', Ctl), mock.patch.object(unit_sweep, 'run_mode', run_mode), \
+                    mock.patch.object(unit_sweep.stream_shm, 'ready', return_value=True), \
+                    mock.patch.object(unit_sweep.stream_shm, 'Shm'), \
+                    mock.patch.object(unit_sweep.host_config, 'load', return_value=host_config.Config(mt7975=stage)), \
+                    mock.patch.object(sys, 'argv', ['unit_sweep.py', '--out', out]), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO) as printed:
+                self.assertEqual(unit_sweep.main(), 0)
+            return {m[2] for m in ran}, printed.getvalue()
+
+        bands, said = sweep({'bands_up': [0, 1, 2], 'mt7975': 'on'}, 'on')
+        self.assertEqual((bands, 'left out' in said), ({0, 1, 2}, False))
+        bands, said = sweep({'bands_up': [0, 1, 2], 'mt7975': 'on'}, 'none')
+        self.assertEqual(bands, {1, 2})
+        self.assertIn("unit_sweep: band 0 (2.4 GHz) is the W1701K's MT7975, which this configuration does not ask for", said)
+        bands, said = sweep({'bands_up': [1, 2], 'mt7975': None}, 'none')
+        self.assertEqual(bands, {1, 2})
+        self.assertIn('unit_sweep: band 0 (2.4 GHz) is not available on this board: its modes are left out', said)
+        bands, said = sweep({'bands_up': [0, 1, 2], 'mt7975': None}, 'none')
+        self.assertEqual((bands, 'left out' in said), ({0, 1, 2}, False), 'a W1700K')
 
     def test_a_rate_the_link_cannot_carry_is_a_mode_that_must_be_refused(self):
         """320 Msps needs 4.59 Gbit/s at the least: below that the sweep still runs, and holds the
