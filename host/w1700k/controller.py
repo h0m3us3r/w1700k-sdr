@@ -44,6 +44,12 @@ Rules the hardware imposes:
   what the filter passes 320 MHz from the LO folds onto the band (18..20 dB down with the 320 MHz
   filter, 32 at 160, 45 at 80: include/hw/adie/mt7976.h). So each band's filter follows its sample
   rate (filter_for) unless one is set by hand, which holds until it is told to follow again.
+- The W1701K's band 0 is an MT7975, off unless the configuration asks for its bring-up
+  (config.mt7975, BRINGUP's argument). Brought up ("on"), the bring-up's state word says so
+  (wm.STATE_MT7975 with band 0 up), and band 0 is that die from then on (Controller.mt7975): TUNE
+  takes 2400..2500 MHz on it and is its lock span (no probe), LOCKS reads its done word and its VCO
+  band code, its filter is the one its channel set gives the sample rate (no FILTER), and HOLD,
+  REPHASE, FILTER, TRIM and STATUS, which our firmware refuses for it, are refused here first.
 """
 import ipaddress
 import json
@@ -57,8 +63,8 @@ from . import config, firmware, occupancy, rf, wm
 from .config import local_link_for
 from dataclasses import dataclass, replace
 
-from .radio import (DEFAULT_BANDS, DEFAULT_FILTER_MHZ, LO_RANGE, BandConfig, Radio, actual_lo, eeprom_image,
-                    unit_eeprom)
+from .radio import (DEFAULT_BANDS, DEFAULT_FILTER_MHZ, LO_RANGE, MT7975_LO_RANGE, BandConfig, Radio, actual_lo,
+                    eeprom_image, lo_range, unit_eeprom)
 from .stream import (CAP_EXPORT_PLAN, EXPORT_LINK, GO_ADDR, PACKED_SHARE, REDUCED, REDUCED_MAX_RATE,
                      SENDER_MAX_DATAGRAMS, SPLIT, Result, Stream, StreamError, check_host_mtu, datagram_rate,
                      split_rates, uses_export, uses_sender, wire_rate)
@@ -74,7 +80,10 @@ BUSY_WAIT = 120.0
 BANDS = (0, 1, 2)
 DEFAULT_BAND = 1
 # Why a band is off on a board (wm.bands_up): only the W1701K has one, band 0.
-BAND_OFF = {0: "its die is an MT7975 (the W1701K's 2.4 GHz die), which our firmware does not support yet"}
+BAND_OFF = {0: "its die is an MT7975 (the W1701K's 2.4 GHz die), which our firmware brings up only when the "
+               'configuration asks for it ("mt7975": "on", experimental)'}
+BAND_OFF_STAGED = ("its die is an MT7975 (the W1701K's 2.4 GHz die), which this load brought up to stage {stage} "
+                   'of its bring-up only; band 0 is up from stage on ("mt7975": "on")')
 PACKINGS = config.PACKINGS
 assert PACKINGS == tuple(PACKED_SHARE) + tuple(REDUCED)
 # The order tried: lossless first, then the deepest. split is 14 bits where the unit alone cannot
@@ -225,6 +234,9 @@ class Controller:
         self.bands = dict(DEFAULT_BANDS)
         self.bands_ready = []
         self.bands_up = BANDS             # the bands the board's bring-up brings up (all, until a load says)
+        # The stage the last load brought a W1701K's MT7975 up to, as its state word confirmed
+        # (wm.STATE_MT7975); None where none was asked (every other board). 'on': band 0 is that die.
+        self.mt7975 = None
         self.band = DEFAULT_BAND
         self.packing = None               # the running stream's packing; None: no stream
         self.channels = 1                 # a stream's channels: 1, or 2 (two chains of the band, sampled together)
@@ -252,14 +264,14 @@ class Controller:
             'radio': {'loaded': self.loaded, 'band': self.band, 'rf_band': cfg.rf_band, 'lo_hz': cfg.lo_hz,
                       'sample_rate': cfg.sample_rate, 'capture_rate': cfg.capture_rate,
                       'bands_ready': sorted(self.bands_ready),
-                      'bands_up': list(self.bands_up),
+                      'bands_up': list(self.bands_up), 'mt7975': self.mt7975,
                       'synth_locked': list(self.synth_locked)},
             'stream': {'running': self.packing is not None, 'packing': self.packing,
                        'packing_manual': self.packing_manual is not None, 'link_mbps': self.link_mbps,
                        'second_mbps': self.second_mbps, 'interfaces': list(self.interfaces),
                        'needs': self.needs,
                        'sample_rate': cfg.sample_rate, 'center_hz': rfs['lo_hz'], 'channels': self.channels},
-            'rf': dict(rfs, lo_range_hz=list(self.lo_lock.get(self.band, LO_RANGE[self.band])),
+            'rf': dict(rfs, lo_range_hz=list(self.lo_lock.get(self.band, lo_range(self.band, self._mt7975(self.band)))),
                        filter_follows_rate=self.filter_follows_rate, relocks=self.relocks[self.band]),
             'error': self.error,
         }
@@ -280,7 +292,7 @@ class Controller:
                   'bands': {str(b): c.as_dict() for b, c in self.bands.items()},
                   'bands_ready': self.bands_ready, 'packing': self.packing, 'link_mbps': self.link_mbps,
                   'second_mbps': self.second_mbps, 'interfaces': self.interfaces, 'needs': self.needs,
-                  'bands_up': list(self.bands_up),
+                  'bands_up': list(self.bands_up), 'mt7975': self.mt7975,
                   'channels': self.channels, 'gain_was_agc': self.gain_was_agc,
                   'packing_manual': self.packing_manual, 'filter_follows_rate': self.filter_follows_rate,
                   'rf': {str(b): v for b, v in self.rf.items()}, 'synth_locked': self.synth_locked,
@@ -371,6 +383,8 @@ class Controller:
         up = record.get('bands_up', BANDS)
         if isinstance(up, list) and up and set(up) <= set(BANDS):
             self.bands_up = tuple(sorted(up))
+        stage = record.get('mt7975')
+        self.mt7975 = stage if stage in config.MT7975_STAGES[1:] else None
         locks = record.get('synth_locked', [None] * len(BANDS))
         if len(locks) == len(BANDS) and all(v in (None, True, False) for v in locks):
             self.synth_locked = list(locks)
@@ -443,7 +457,8 @@ class Controller:
             if capture_rate is not None:
                 raise ValueError('a capture rate needs its sample rate')
             sample_rate, capture_rate = cur.sample_rate, cur.capture_rate
-        cfg = BandConfig(band, cur.lo_hz if lo_hz is None else int(lo_hz), sample_rate, capture_rate).validate()
+        cfg = BandConfig(band, cur.lo_hz if lo_hz is None else int(lo_hz), sample_rate,
+                         capture_rate).validate(self._mt7975(band))
         self._check_lock_range(band, cfg.lo_hz)
         return self.run('configuring', self._configure, cfg)
 
@@ -504,6 +519,7 @@ class Controller:
 
     def trim(self, code):
         self._require_loaded()
+        self._refuse_on_mt7975(self.band, 'trim', 'our firmware has no TRIM for it yet')
         return rf.set_trim(self._session(), self.band, code)
 
     def occupancy(self, seconds=occupancy.SECONDS, per_second=occupancy.PER_SECOND,
@@ -513,8 +529,14 @@ class Controller:
         return self.run(None, self._occupancy, seconds, per_second, threshold_db, keep)
 
     def rf_status(self):
+        """The active band's synthesizer, filter codes and gain words as the hardware reads them.
+        Band 0's MT7975 has no STATUS (our firmware's names MT7976 registers and refuses it): of it,
+        LOCKS' done word and VCO band code (rf.mt7975_status); its LO and rate are in the state."""
         self._require_loaded()
-        out = rf.status(self._session(), self.band)
+        if self._mt7975(self.band):
+            out = rf.mt7975_status(self._session(), self.bands_up)
+        else:
+            out = rf.status(self._session(), self.band)
         self._check_locks()
         self._changed()
         return out
@@ -543,6 +565,17 @@ class Controller:
     def _require_loaded(self):
         if not self.loaded:
             raise Refused('the radio is not loaded')
+
+    def _mt7975(self, band):
+        """Whether `band` is a W1701K's MT7975, brought up (band 0, as the last load's bring-up
+        left it: config.mt7975 'on', wm.STATE_MT7975 and band 0 up)."""
+        return band == 0 and self.mt7975 == 'on' and 0 in self.bands_up
+
+    def _refuse_on_mt7975(self, band, what, why):
+        """Refused before anything is sent: a command our firmware refuses for band 0's MT7975."""
+        if self._mt7975(band):
+            raise Refused(f'{what} is not available on band 0 of this board: its die is an MT7975 (the W1701K\'s '
+                          f'2.4 GHz die), and {why}')
 
     def _link(self):
         return self.link_mbps or DEFAULT_LINK_MBPS
@@ -602,6 +635,7 @@ class Controller:
         self._require_loaded()
         if type(chain) is not int or not 0 <= chain < rf.CHAINS[self.band]:
             raise ValueError(f'chain: 0..{rf.CHAINS[self.band] - 1}')
+        self._refuse_on_mt7975(self.band, 'rephase', 'our firmware has no REPHASE for it yet')
         self.relocks[self.band] += 1
         self._save()
         rf.rephase(self._session(), self.band, chain)
@@ -610,6 +644,14 @@ class Controller:
         """Band b's LO, by tune()'s rule for the phase between its chains."""
         must = phase == 'keep'
         keep = must or phase is None and bool(self.packing) and self.channels == 2 and b == self.band
+        if keep and self._mt7975(b):
+            # no HOLD of the MT7975 (our firmware's names MT7976 registers): only a tune, which locks again
+            if must:
+                self._refuse_on_mt7975(b, 'a tune with the lock kept', 'our firmware has no HOLD for it yet')
+            self._log('warn', f'band {b}: its MT7975 has no HOLD in our firmware: locked again at {hz / 1e6:.3f} MHz, '
+                              'and the phase between its channels may have turned half a turn')
+            self._tune_band(b, hz)
+            return
         if keep and self._hold_band(b, hz, must):
             return
         if keep:
@@ -626,7 +668,7 @@ class Controller:
                 raise Refused(f'band {b} has no lock to keep')
             return False
         try:
-            actual = rf.hold(self._session(), b, hz, bands=self.bands_up)
+            actual = rf.hold(self._session(), b, hz, bands=self.bands_up, mt7975=self._mt7975(0))
         except rf.HoldRefused as exc:
             if must:
                 raise Refused(f'{exc}; a tune that locks again reaches it, and may turn the phase between '
@@ -647,12 +689,15 @@ class Controller:
     def _check_lock_range(self, band, hz):
         span = self.lo_lock.get(band)
         if span and not span[0] <= hz <= span[1]:
+            if self._mt7975(band):
+                raise ValueError(f'band {band} tunes {span[0] / 1e6:.1f}-{span[1] / 1e6:.1f} MHz on its MT7975 (what '
+                                 'our firmware tunes it to; its lock edges are not known)')
             raise ValueError(f'band {band} locks {span[0] / 1e6:.1f}-{span[1] / 1e6:.1f} MHz on this unit')
 
     def _locks_at(self, band, hz):
         self.relocks[band] += 1
         try:
-            rf.tune(self._session(), band, hz)
+            rf.tune(self._session(), band, hz, mt7975=self._mt7975(band))
             return True
         except rf.SynthUnlocked:
             return False
@@ -689,7 +734,7 @@ class Controller:
         synthesizer locks again, which is counted."""
         self.relocks[b] += 1
         try:
-            actual = rf.tune(self._session(), b, hz)
+            actual = rf.tune(self._session(), b, hz, mt7975=self._mt7975(b))
         except rf.SynthUnlocked:
             self.synth_locked[b] = False
             self._save()
@@ -702,12 +747,15 @@ class Controller:
     def _check_locks(self):
         """Every band's synthesizer lock; an unlocked band is an error that only a power cycle
         clears, not a reason to reload."""
-        self.synth_locked = rf.synth_locks(self._session(), self.bands_up)
+        self.synth_locked = rf.synth_locks(self._session(), self.bands_up, self._mt7975(0))
         self._save()
-        unlocked = [b for b, ok in enumerate(self.synth_locked) if ok is False]
+        unlocked = [self._unlocked(b) for b, ok in enumerate(self.synth_locked) if ok is False]
         if unlocked:
-            self.error = str(rf.SynthUnlocked(unlocked[0]))
-            self._log('error', '; '.join(str(rf.SynthUnlocked(b)) for b in unlocked))
+            self.error = str(unlocked[0])
+            self._log('error', '; '.join(map(str, unlocked)))
+
+    def _unlocked(self, band):
+        return rf.SynthUnlocked(band, "its MT7975's done flag (0xd7c [21]) is clear" if self._mt7975(band) else '')
 
     def _gain(self, agc, lna, lpf):
         self._require_loaded()
@@ -723,6 +771,8 @@ class Controller:
         self._require_loaded()
         if mhz not in rf.FILTER_CODE:
             raise ValueError(f'filter: one of {", ".join(map(str, rf.FILTER_CODE))} MHz')
+        self._refuse_on_mt7975(self.band, 'a filter set by hand', 'our firmware has no FILTER for it yet: its analog '
+                                                                  'filter is the one its channel set gives the sample rate')
         rf.set_filter(self._session(), self.band, mhz)
         self.rf[self.band]['filter_mhz'] = mhz
         self.filter_follows_rate = False
@@ -736,8 +786,11 @@ class Controller:
         self._save()
 
     def _follow_filter(self, b):
-        """Band b's filter at its sample rate, if filters follow."""
+        """Band b's filter at its sample rate, if filters follow. Not band 0's MT7975, whose channel
+        set gives it the filter of its sample rate (no FILTER)."""
         want = filter_for(self.bands[b])
+        if self._mt7975(b):
+            return
         if self.filter_follows_rate and self.rf[b]['filter_mhz'] != want:
             rf.set_filter(self._session(), b, want)
             self.rf[b]['filter_mhz'] = want
@@ -772,7 +825,11 @@ class Controller:
 
     def _command(self, op, *args, timeout=COMMAND_TIMEOUT):
         """One radio command on our WM; raises ControlError with the firmware's reason."""
-        res = self._wm().radio(op, *args, timeout=timeout)
+        return self._outcome(op, self._wm().radio(op, *args, timeout=timeout))
+
+    @staticmethod
+    def _outcome(op, res):
+        """A radio command's outcome (wm.Wm.radio), or ControlError with the firmware's reason."""
         if res['res']:
             reason = wm.RADIO_RESULTS.get(res['res'], f'result {res["res"]}')
             if res['fails']:
@@ -781,6 +838,10 @@ class Controller:
         return res
 
     def _filter_of(self, band):
+        """The analog filter the band is given, MHz; None on band 0's MT7975, whose filter is its
+        channel set's (MediaTek's words of the bandwidth class), not ours."""
+        if self._mt7975(band):
+            return None
         if self.filter_follows_rate:
             return filter_for(self.bands[band])
         return self.rf.get(band, {}).get('filter_mhz', DEFAULT_FILTER_MHZ)
@@ -792,7 +853,7 @@ class Controller:
         self.relocks[cfg.band] += 1
         self._command('setup', cfg.band, cfg.lo_hz & 0xFFFFFFFF, cfg.lo_hz >> 32, cfg.rate_code)
         self._command('capture', cfg.band, cfg.rate_code)
-        self.bands[cfg.band] = replace(cfg, lo_hz=actual_lo(cfg.band, cfg.lo_hz))
+        self.bands[cfg.band] = replace(cfg, lo_hz=actual_lo(cfg.band, cfg.lo_hz, self._mt7975(cfg.band)))
 
     def _set_rate(self, cfg):
         """A band's sample rate alone (RATE: no synthesizer, no DCOC; LO and filter stay), then its
@@ -803,15 +864,39 @@ class Controller:
     def _check_band_up(self, band):
         """Refused: a band that is off on this board (as its last load found it)."""
         if band not in self.bands_up:
-            raise Refused(f'band {band} is not available on this board: {BAND_OFF.get(band, "its bring-up leaves it off")}; '
+            if band == 0 and self.config.mt7975 == 'on' and self.mt7975 != 'on':
+                done = f'brought up to stage {self.mt7975} only' if self.mt7975 else 'did not bring up'
+                why = (f"its die is an MT7975 (the W1701K's 2.4 GHz die), which the last load {done}: a load brings "
+                       'band 0 up, as the configuration now asks ("mt7975": "on")')
+            elif band == 0 and self.mt7975:
+                why = BAND_OFF_STAGED.format(stage=self.mt7975)
+            else:
+                why = BAND_OFF.get(band, 'its bring-up leaves it off')
+            raise Refused(f'band {band} is not available on this board: {why}; '
                           f'band{"s" if len(self.bands_up) > 1 else ""} {" and ".join(map(str, self.bands_up))} '
                           f'{"are" if len(self.bands_up) > 1 else "is"}')
+
+    def _bringup(self):
+        """BRINGUP, with the MT7975 stage the configuration asks for as its argument (config.mt7975:
+        'none' is 0, what every board has always been sent): the state word it leaves. A board
+        without an MT7975 refuses a stage before anything is written (its identification records
+        the stage as a bad argument), which is said as that."""
+        stage = self.config.mt7975
+        arg = wm.RADIO_MT7975[stage]
+        out = self._wm().radio('bringup', arg, timeout=COMMAND_TIMEOUT)
+        if arg and out['res'] == wm.RADIO_ERR_HW and out['fails'] and (out['fail_code'], out['fail_arg']) == \
+                (wm.FAIL_ARG, arg):
+            raise ControlError(f'bringup: our firmware refused the MT7975 stage "{stage}" that the configuration asks '
+                               f'for ("mt7975": "{stage}"): only the W1701K\'s board has an MT7975, and this board has '
+                               'none. Nothing of the bring-up ran; leave "mt7975" out of the configuration to load it')
+        return self._outcome('bringup', out)['state']
 
     def _load(self, band=None):
         if band is not None:
             if band not in BANDS:
                 raise ValueError('band 0, 1 or 2')
-            self._check_band_up(band)
+            if (self.mt7975 or 'none') == self.config.mt7975:
+                self._check_band_up(band)   # the board as the last load found it, at the stage asked now
             self.band = band
         if self.packing:
             self._stop()
@@ -830,21 +915,31 @@ class Controller:
                               'reach anything, what could transmit and the eFuse included')
         self._progress('bringing the radio up', 0.3)
         w.put_eeprom(eeprom)
-        self.bands_up = wm.bands_up(self._command('bringup')['state']) or BANDS
+        self.mt7975 = None
+        state = self._bringup()
+        self.bands_up = wm.bands_up(state) or BANDS
+        self.mt7975 = self.config.mt7975 if state & wm.STATE_MT7975 else None
+        if self._mt7975(0) and not MT7975_LO_RANGE[0] <= self.bands[0].lo_hz <= MT7975_LO_RANGE[1]:
+            self._log('warn', f'band 0 was at {self.bands[0].lo_hz / 1e6:.3f} MHz, which its MT7975 is not tuned to '
+                              f'(our firmware tunes it {MT7975_LO_RANGE[0] / 1e6:.0f}-{MT7975_LO_RANGE[1] / 1e6:.0f} '
+                              f'MHz): set up at {DEFAULT_BANDS[0].lo_hz / 1e6:.0f} MHz instead')
+            self.bands[0] = replace(self.bands[0], lo_hz=DEFAULT_BANDS[0].lo_hz)
         asked = self.band if self.band not in self.bands_up else None    # off on this board
         if asked is not None:
             self.band = DEFAULT_BAND if DEFAULT_BAND in self.bands_up else self.bands_up[0]
         for i, b in enumerate([b for b in self.bands_up if b != self.band] + [self.band]):
             self._progress(f'band {b}', 0.5 + 0.15 * i)
-            rf.set_filter(self._session(), b, self._filter_of(b))   # before SETUP's DCOC
+            if not self._mt7975(b):         # the MT7975 has no FILTER: its channel set gives it one
+                rf.set_filter(self._session(), b, self._filter_of(b))   # before SETUP's DCOC
             self._set_band(self.bands[b])
             self.bands_ready.append(b)
         self._progress('lock ranges', 0.95)
-        self.lo_lock = {b: self._probe_lock(b) for b in self.bands_up}
+        # the MT7975's lock edges are not known: its span is what TUNE takes, and it is not probed
+        self.lo_lock = {b: MT7975_LO_RANGE if self._mt7975(b) else self._probe_lock(b) for b in self.bands_up}
         self._command('select', self.band)
         self.loaded = True
         self.rf = {b: default_rf(cfg, self._filter_of(b)) for b, cfg in self.bands.items()}
-        self.synth_locked = rf.synth_locks(self._session(), self.bands_up)
+        self.synth_locked = rf.synth_locks(self._session(), self.bands_up, self._mt7975(0))
         self._save()
         self._progress('ready', 1.0)
         if asked is not None:                     # loaded, capturing another band: the request is refused

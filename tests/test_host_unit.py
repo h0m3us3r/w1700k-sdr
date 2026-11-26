@@ -7,6 +7,7 @@ and the next empty read then ends the session as if the web server had closed it
 """
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'host'))
-from w1700k import config, unit  # noqa: E402
+from w1700k import config, unit, wm  # noqa: E402
 from w1700k.unit import Step, StepResult  # noqa: E402
 
 
@@ -143,6 +144,28 @@ class Configuration(unittest.TestCase):
         for bad in (0, 255, 8193, True, '1456'):
             with self.assertRaises(config.ConfigError):
                 config.parse({'export': {'piece': bad}})
+
+    def test_mt7975(self):
+        """mt7975: how far a load brings up a W1701K's MT7975, by the stage's name; absent or null:
+        none, BRINGUP's argument 0 as before. Anything else is refused, and says what it takes."""
+        self.assertEqual(config.parse({}).mt7975, 'none')
+        self.assertEqual(config.parse({'mt7975': None}).mt7975, 'none')
+        self.assertEqual(config.MT7975_STAGES, tuple(wm.RADIO_MT7975), "BRINGUP's stages, by their names in order")
+        for name in config.MT7975_STAGES:
+            self.assertEqual(config.parse({'mt7975': name}).mt7975, name)
+        for bad in ('ON', 'off', 'yes', '', 'stage on', 3, 0, True, ['on'], {'stage': 'on'}):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(config.ConfigError, r'^mt7975: one of none, top, init, on \(how far a load '
+                                                                r"brings up a W1701K's 2\.4 GHz die, an MT7975; "
+                                                                r'"on" brings band 0 up\), or left out; not '):
+                    config.parse({'mt7975': bad})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'config.json'
+            path.write_text('{"mt7975": "on", "unit": {"host": "192.168.1.1"}}')
+            self.assertEqual(config.load(path).mt7975, 'on')
+            path.write_text('{"mt7975": "full"}')
+            with self.assertRaisesRegex(config.ConfigError, f"^{re.escape(str(path))}: mt7975: one of .*; not 'full'$"):
+                config.load(path)
 
     def test_second_path(self):
         """export.second: another port of the unit and another address of the host, the port numbers

@@ -8,11 +8,13 @@ import threading
 import time
 import unittest
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
 import host_fake
 from host_fake import RADIO_ERR_HW, RADIO_ERR_ORDER
+from w1700k import cli
 from w1700k import config as host_config
 from w1700k import radio, rf, stream
 from w1700k.stream import StreamError
@@ -87,6 +89,7 @@ class Load(ControllerTest):
         self.assertTrue(state['radio']['loaded'])
         self.assertEqual(state['radio']['bands_ready'], [0, 1, 2])
         self.assertEqual(state['radio']['synth_locked'], [True, True, True])
+        self.assertIsNone(state['radio']['mt7975'], 'no MT7975 stage asked, none taken')
         self.assertEqual(state['stream'], {'running': False, 'packing': None, 'packing_manual': False,
                                            'link_mbps': None, 'second_mbps': None, 'interfaces': [], 'needs': 1,
                                            'sample_rate': 320_000_000, 'center_hz': 5_250_000_000,
@@ -1572,6 +1575,7 @@ class BoardWithBandOff(ControllerTest):
         self.assertEqual((state['radio']['loaded'], state['radio']['band']), (True, 1))
         self.assertEqual((state['radio']['bands_up'], state['radio']['bands_ready']), ([1, 2], [1, 2]))
         self.assertEqual(state['radio']['synth_locked'], [None, True, True])
+        self.assertIsNone(state['radio']['mt7975'])
         self.assertEqual(sorted(self.ctl.lo_lock), [1, 2])
         self.assertIsNone(state['error'])
 
@@ -1632,6 +1636,292 @@ class BoardWithBandOff(ControllerTest):
         self.ctl.load()
         self.assertEqual(self.ctl.state()['radio']['bands_up'], [0, 1, 2])
         self.assertEqual(self.dev.radio_commands, STOCK_LOAD)
+
+
+def mt7975_lo(hz):
+    """The LO the W1701K's MT7975 realises (rfctl.c mt7975_tune), worked out here as the formula
+    says: N.F = floor((LO 2^20 + 15 MHz) / 30 MHz), the LO rounded to the nearest Hz, ties to even."""
+    q = (hz * 2 ** 20 + 15_000_000) // 30_000_000
+    return round(Fraction(q * 30_000_000, 2 ** 20))
+
+
+class W1701KWithItsMT7975(ControllerTest):
+    """A W1701K whose configuration asks for its MT7975's bring-up ("mt7975": "on"): BRINGUP takes
+    stage on, band 0 is up beside bands 1 and 2, and the controller drives it as that die (host_fake
+    FakeDevice.is_mt7975): TUNE's 2400..2500 MHz and its LO, LOCKS's done word, its channel set's
+    filter, and the commands our firmware refuses for it refused first."""
+    M = 1_000_000
+    MT7975 = r"is not available on band 0 of this board: its die is an MT7975 \(the W1701K's 2\.4 GHz die\)"
+
+    def setUp(self):
+        super().setUp()
+        self.dev.bands_off = {0}
+        self.ctl.close()
+        self.config = replace(self.config, mt7975='on')
+        self.ctl = Controller(self.config, emit=self.events.append, unit=self.unit)
+        self.ctl.attach()
+
+    def kinds(self):
+        return [op[0] for op in self.dev.rf_ops]
+
+    def test_a_load_brings_band_0_up_on_it(self):
+        """BRINGUP's argument the stage; every band set up as on a W1700K, but band 0 given no
+        FILTER and its lock span not probed: it is TUNE's range there. LOCKS reads three bands."""
+        self.ctl.load()
+        self.assertEqual(self.dev.radio_commands, [('bringup', (3,))] + STOCK_LOAD[1:])
+        self.assertEqual([o for o in self.dev.rf_ops if o[0] == rf.RF_FILTER], [(rf.RF_FILTER, b, 320, 0) for b in (2, 1)])
+        self.assertEqual([o for o in self.dev.rf_ops if o[1] == 0 and o[0] != rf.RF_LOCKS], [], 'no FILTER, no probe')
+        self.assertEqual(self.dev.rf_ops[-1], (rf.RF_LOCKS, 0, 0, 0))
+        state = self.ctl.state()
+        self.assertEqual((state['radio']['loaded'], state['radio']['bands_up'], state['radio']['bands_ready'],
+                          state['radio']['mt7975']), (True, [0, 1, 2], [0, 1, 2], 'on'))
+        self.assertEqual(state['radio']['synth_locked'], [True, True, True])
+        self.assertEqual(self.ctl.lo_lock[0], (2_400_000_000, 2_500_000_000))
+        self.assertEqual(sorted(self.ctl.lo_lock), [0, 1, 2])
+        self.assertEqual((self.ctl.bands[0].lo_hz, self.dev.lo[0]), (mt7975_lo(2_442_000_000),) * 2)
+        self.assertEqual(mt7975_lo(2_442_000_000), 2_441_999_989, 'not the MT7976 grid point (2441999999)')
+        self.assertEqual(self.ctl.rf[0]['filter_mhz'], None, "its channel set's, not ours")
+        self.assertIsNone(state['error'])
+
+    def test_band_0_streams_at_40_msps(self):
+        """`w1700k band 0 --rate 40` and `w1700k start`: RATE and CAPTURE of band 0, SELECT, a raw
+        stream, and every band's lock read; a tune mid-stream is one TUNE."""
+        self.loaded(1)
+        parse = cli.build_parser().parse_args
+        cli.run_command(self.ctl, parse(['band', '0', '--rate', '40']))
+        self.assertEqual(self.dev.radio_commands, [('rate', (0, 0)), ('capture', (0, 0)), ('select', (0,))])
+        self.assertNotIn(rf.RF_FILTER, self.kinds(), 'its channel set gives it its filter')
+        cli.run_command(self.ctl, parse(['start']))
+        self.assertEqual(self.dev.radio_commands[-1], ('stream', (0,)))
+        self.assertTrue(self.dev.streaming)
+        self.assertEqual(self.dev.icap_band, 0)
+        self.assertEqual(self.dev.rf_ops[-1], (rf.RF_LOCKS, 0, 0, 0))
+        state = self.ctl.state()
+        self.assertEqual((state['radio']['band'], state['stream']['packing'], state['stream']['sample_rate'],
+                          state['stream']['center_hz']), (0, 'raw', 40_000_000, mt7975_lo(2_442_000_000)))
+        self.assertEqual(state['radio']['synth_locked'], [True, True, True])
+        self.assertIsNone(state['error'])
+        cli.run_command(self.ctl, parse(['tune', '2437M']))
+        self.assertEqual(self.dev.rf_ops[-1], (rf.RF_TUNE, 0, 2_437_000_000, 0))
+        self.assertEqual(self.ctl.state()['stream']['center_hz'], 2_437_000_008)
+        self.assertTrue(self.dev.streaming)
+        self.ctl.stop()
+        self.assertFalse(self.dev.streaming)
+        self.ctl.configure(1)                                  # back to band 1, as on any board
+        self.assertEqual(self.dev.icap_band, 1)
+
+    def test_a_load_asked_for_band_0_captures_it(self):
+        self.ctl.load(0)
+        self.assertEqual((self.ctl.state()['radio']['band'], self.dev.icap_band), (0, 0))
+        self.assertEqual(self.dev.radio_commands[-1], ('select', (0,)))
+
+    def test_status_reads_locks_not_status(self):
+        """Its STATUS is refused by our firmware: what LOCKS reads of it, its LO and rate in the state."""
+        self.loaded(0)
+        out = self.ctl.rf_status()
+        self.assertEqual(out, {'band': 0, 'die': 'MT7975', 'vco': 'done', 'done_word': f'{host_fake.MT7975_DONE_WORD:#010x}',
+                               'vco_band_code': host_fake.mt7975_band_code(mt7975_lo(2_442_000_000)),
+                               'filter_codes': None, 'gain': None})
+        self.assertEqual(self.dev.rf_ops, [(rf.RF_LOCKS, 0, 0, 0)] * 2, 'no STATUS sent')
+        shown = cli.run_command(self.ctl, cli.build_parser().parse_args(['status', '--rf']))
+        self.assertEqual(shown['rf_registers'], out)
+        self.assertEqual((shown['radio']['band'], shown['radio']['lo_hz'], shown['radio']['sample_rate'],
+                          shown['radio']['synth_locked']), (0, mt7975_lo(2_442_000_000), 320_000_000, [True, True, True]))
+        self.assertIsNone(cli.run_command(self.ctl, cli.build_parser().parse_args(['status'])))
+        self.assertNotIn(rf.RF_STATUS, self.kinds())
+        self.ctl.configure(1)
+        self.assertEqual(self.ctl.rf_status()['band'], 1)
+        self.assertEqual(self.dev.rf_ops[-2], (rf.RF_STATUS, 1, 0, 0), 'the other bands as before')
+
+    def test_its_lo_range_and_the_lo_it_realises(self):
+        self.loaded(0)
+        self.assertEqual(self.ctl.state()['rf']['lo_range_hz'], [2_400_000_000, 2_500_000_000])
+        for hz in (2_400_000_000, 2_412_000_000, 2_437_000_000, 2_441_000_123, 2_484_000_000, 2_500_000_000):
+            self.ctl.tune(hz)
+            self.assertEqual(self.dev.rf_ops[-1], (rf.RF_TUNE, 0, hz, 0))
+            self.assertEqual((self.ctl.state()['rf']['lo_hz'], self.ctl.state()['radio']['lo_hz'], self.dev.lo[0]),
+                             (mt7975_lo(hz),) * 3)
+        self.dev.rf_ops.clear()
+        for hz in (2_399_999_999, 2_500_000_001, 2_300_000_000, 2_700_000_000):
+            with self.assertRaisesRegex(ValueError, r'band 0 tunes 2400\.0-2500\.0 MHz on its MT7975'):
+                self.ctl.tune(hz)
+        for hz in (2_399_999_999, 2_600_000_000):
+            with self.assertRaisesRegex(ValueError, r'band 0 tunes 2\.40-2\.50 GHz on its MT7975'):
+                self.ctl.configure(0, lo_hz=hz)
+        self.assertEqual((self.dev.rf_ops, self.dev.radio_commands), ([], []), 'refused before anything is sent')
+        self.ctl.configure(0, sample_rate=80_000_000, lo_hz=2_462_000_000)
+        self.assertEqual(self.dev.radio_commands, [('rate', (0, 1)), ('capture', (0, 1)), ('select', (0,))])
+        self.assertEqual(self.ctl.state()['radio']['lo_hz'], mt7975_lo(2_462_000_000))
+
+    def test_the_commands_our_firmware_refuses_for_it_are_refused_first(self):
+        """FILTER, TRIM, REPHASE and HOLD (a tune with the lock kept): refused with a sentence, nothing
+        sent, nothing changed. GAIN takes it; `filter auto` passes over it. Band 1 as before."""
+        self.loaded(0)
+        relocks = self.ctl.state()['rf']['relocks']
+        for call, said in ((lambda: self.ctl.filter(80), f'^a filter set by hand {self.MT7975}, and our firmware has no '
+                                                         'FILTER for it yet: its analog filter is the one its channel set '
+                                                         'gives the sample rate$'),
+                           (lambda: self.ctl.trim(7), f'^trim {self.MT7975}, and our firmware has no TRIM for it yet$'),
+                           (lambda: self.ctl.rephase(), f'^rephase {self.MT7975}, and our firmware has no REPHASE for it '
+                                                        'yet$'),
+                           (lambda: self.ctl.tune(2_440_000_000, 'keep'), f'^a tune with the lock kept {self.MT7975}, '
+                                                                          'and our firmware has no HOLD for it yet$')):
+            with self.assertRaisesRegex(Refused, said):
+                call()
+        self.assertEqual((self.dev.rf_ops, self.dev.radio_commands), ([], []))
+        state = self.ctl.state()
+        self.assertEqual((state['rf']['relocks'], state['rf']['filter_follows_rate'], state['rf']['filter_mhz'],
+                          state['error']), (relocks, True, None, None))
+        self.ctl.gain(lna=2, lpf=9)
+        self.assertEqual(self.dev.rf_ops, [(rf.RF_GAIN, 0, 2, 9)])
+        self.assertEqual((self.ctl.state()['rf']['agc'], self.ctl.state()['rf']['lna']), (False, 2))
+        self.ctl.gain(agc=True)
+        self.ctl.filter_follow(True)
+        self.assertNotIn(rf.RF_FILTER, self.kinds())
+        self.ctl.tune(2_440_000_000, 'relock')
+        self.assertEqual(self.dev.rf_ops[-1][:2], (rf.RF_TUNE, 0))
+        self.ctl.configure(1)
+        self.dev.rf_ops.clear()
+        self.ctl.filter(80)
+        self.assertEqual(self.ctl.trim(7), [0x10700] * 4)
+        self.ctl.rephase()
+        self.assertEqual(self.kinds(), [rf.RF_FILTER, rf.RF_TRIM, rf.RF_REPHASE])
+
+    def test_two_channels_of_band_0_lock_again_and_say_so(self):
+        """No HOLD of it: a tune under two channels locks again, is counted, and says what that may do."""
+        self.loaded(0)
+        self.ctl.configure(0, sample_rate=80_000_000)
+        self.ctl.start(channels=2)
+        self.assertEqual((self.dev.stream_paths, self.ctl.state()['stream']['channels']), (2, 2))
+        self.dev.rf_ops.clear()
+        self.events.clear()
+        relocks = self.ctl.state()['rf']['relocks']
+        self.ctl.tune(2_450_000_000)
+        self.assertEqual(self.kinds(), [rf.RF_TUNE])
+        self.assertEqual(self.ctl.state()['rf']['relocks'], relocks + 1)
+        self.assertTrue(any('its MT7975 has no HOLD in our firmware: locked again at 2450.000 MHz' in line and
+                            'half a turn' in line for line in self.logs()), self.logs())
+        self.assertTrue(self.dev.streaming)
+
+    def test_its_done_flag_is_its_lock(self):
+        """A tune whose done flag is clear is an unlocked synthesizer, and so is a LOCKS that reads it
+        clear; either says it of the MT7975."""
+        self.loaded(0)
+        self.dev.unlocking[0] = 1
+        with self.assertRaisesRegex(rf.SynthUnlocked, r"band 0 synthesizer unlocked: its MT7975's done flag \(0xd7c "
+                                                      r'\[21\]\) is clear after the tune to 2450\.000 MHz'):
+            self.ctl.tune(2_450_000_000)
+        state = self.ctl.state()
+        self.assertEqual((state['radio']['synth_locked'], state['rf']['lo_hz']), ([False, True, True], mt7975_lo(2_442_000_000)))
+        del self.dev.unlocking[0]
+        self.ctl.tune(2_450_000_000)
+        self.assertEqual(self.ctl.state()['radio']['synth_locked'], [True, True, True])
+        self.dev.sx_status[0] = 1                          # what LOCKS reads of it now: clear
+        self.ctl.start()
+        state = self.ctl.state()
+        self.assertEqual(state['radio']['synth_locked'], [False, True, True])
+        self.assertEqual(state['error'], "band 0 synthesizer unlocked: its MT7975's done flag (0xd7c [21]) is clear; "
+                                         'if it stays unlocked, power-cycle the unit')
+
+    def test_another_session_drives_band_0_as_the_mt7975(self):
+        """The die band 0 is goes with the receiver's state on the unit, not with a session's
+        configuration: one that does not ask for the stage drives the band the last load brought up."""
+        self.loaded(0)
+        for config in (self.config, replace(self.config, mt7975='none')):
+            with self.subTest(mt7975=config.mt7975):
+                other = Controller(config, unit=self.unit)
+                other.attach()
+                self.assertEqual((other.state()['radio']['mt7975'], other.state()['radio']['bands_up']), ('on', [0, 1, 2]))
+                other.tune(2_437_000_000)
+                self.assertEqual(self.dev.lo[0], 2_437_000_008)
+                with self.assertRaisesRegex(Refused, self.MT7975):
+                    other.filter(80)
+                self.assertEqual(other.rf_status()['die'], 'MT7975')
+                other.close()
+
+    def test_the_stages_below_on_leave_band_0_off(self):
+        for stage, arg in (('top', 1), ('init', 2)):
+            with self.subTest(stage=stage):
+                self.dev.radio_commands.clear()
+                self.dev.rf_ops.clear()
+                ctl = Controller(replace(self.config, mt7975=stage), emit=self.events.append, unit=self.unit)
+                ctl.load()
+                self.assertEqual(self.dev.radio_commands[0], ('bringup', (arg,)))
+                self.assertEqual(self.dev.radio_commands[1:], [setup(2, 6_105_000_000, 3), ('capture', (2, 3)),
+                                                               setup(1, 5_250_000_000, 3), ('capture', (1, 3)),
+                                                               ('select', (1,))])
+                state = ctl.state()
+                self.assertEqual((state['radio']['bands_up'], state['radio']['mt7975'], state['radio']['synth_locked']),
+                                 ([1, 2], stage, [None, True, True]))
+                self.assertFalse([o for o in self.dev.rf_ops if o[1] == 0 and o[0] != rf.RF_LOCKS])
+                with self.assertRaisesRegex(Refused, r"^band 0 is not available on this board: its die is an MT7975 "
+                                                     rf"\(the W1701K's 2\.4 GHz die\), which this load brought up to stage "
+                                                     rf'{stage} of its bring-up only; band 0 is up from stage on '
+                                                     r'\("mt7975": "on"\); bands 1 and 2 are$'):
+                    ctl.configure(0)
+                ctl.close()
+
+    def test_loaded_without_it_band_0_waits_for_a_load(self):
+        """The unit loaded by a configuration without the stage: band 0 is refused, saying that a
+        load brings it up; a load asked for band 0 is not refused before it runs, and captures it."""
+        plain = Controller(replace(self.config, mt7975='none'), unit=self.unit)
+        plain.load()
+        plain.close()
+        ctl = Controller(self.config, emit=self.events.append, unit=self.unit)
+        self.addCleanup(ctl.close)
+        ctl.attach()
+        with self.assertRaisesRegex(Refused, r'which the last load did not bring up: a load brings band 0 up, as the '
+                                             r'configuration now asks \("mt7975": "on"\); bands 1 and 2 are$'):
+            ctl.configure(0)
+        self.dev.radio_commands.clear()
+        ctl.load(0)
+        self.assertEqual(self.dev.radio_commands[0], ('bringup', (3,)))
+        state = ctl.state()
+        self.assertEqual((state['radio']['band'], state['radio']['bands_up'], state['radio']['mt7975']), (0, [0, 1, 2], 'on'))
+
+    def test_band_0_outside_what_it_tunes_is_set_up_at_its_default(self):
+        """A band 0 LO from before (the MT7976 takes 2.07..2.75 GHz) that the MT7975 is not tuned to:
+        SETUP at the default 2442 MHz instead, and said."""
+        self.ctl.bands[0] = radio.BandConfig(0, 2_300_000_000, 40_000_000).validate()
+        self.ctl.load()
+        self.assertIn(setup(0, 2_442_000_000, 0), self.dev.radio_commands)
+        self.assertEqual(self.ctl.state()['radio']['bands_ready'], [0, 1, 2])
+        self.assertTrue(any('band 0 was at 2300.000 MHz, which its MT7975 is not tuned to' in line
+                            for line in self.logs()), self.logs())
+
+
+class StageAskedOfAW1700K(ControllerTest):
+    """A board without an MT7975 (the W1700K's 677) refuses an MT7975 stage at the identification,
+    before anything is written: the load fails, and says why in words."""
+
+    def test_the_load_fails_and_says_why(self):
+        for stage, arg in (('on', 3), ('top', 1)):
+            with self.subTest(stage=stage):
+                self.dev.radio_commands.clear()
+                ctl = Controller(replace(self.config, mt7975=stage), emit=self.events.append, unit=self.unit)
+                with self.assertRaises(ControlError) as caught:
+                    ctl.load()
+                text = str(caught.exception)
+                self.assertEqual(text, f'bringup: our firmware refused the MT7975 stage "{stage}" that the configuration '
+                                       f'asks for ("mt7975": "{stage}"): only the W1701K\'s board has an MT7975, and this '
+                                       'board has none. Nothing of the bring-up ran; leave "mt7975" out of the '
+                                       'configuration to load it')
+                self.assertEqual(self.dev.radio_commands, [('bringup', (arg,))])
+                state = ctl.state()
+                self.assertEqual((state['radio']['loaded'], state['radio']['mt7975'], state['error']), (False, None, text))
+                ctl.close()
+        self.dev.radio_commands.clear()
+        self.ctl.load()                                       # without the key, as ever
+        self.assertEqual(self.dev.radio_commands, STOCK_LOAD)
+        self.assertIsNone(self.ctl.state()['error'])
+
+    def test_another_failure_of_bringup_is_not_taken_for_it(self):
+        self.dev.bands_off = {0}
+        self.dev.radio_failures['bringup'] = (RADIO_ERR_HW, 2, 0x24CA7)
+        ctl = Controller(replace(self.config, mt7975='on'), unit=self.unit)
+        self.addCleanup(ctl.close)
+        with self.assertRaisesRegex(ControlError, r'^bringup: hardware access failed \(A-die poll timed out at 0x24ca7\)$'):
+            ctl.load()
 
 
 if __name__ == '__main__':
