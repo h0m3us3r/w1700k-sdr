@@ -17,7 +17,7 @@ from w1700k import config as host_config
 from w1700k import radio, rf, stream
 from w1700k.stream import StreamError
 from w1700k.controller import (LOCK_MARGIN_HZ, LOCK_RESOLUTION_HZ, ControlError, Controller, handle, packing_fits,
-                               packing_for, serve)
+                               packing_for, paths_for, serve)
 
 def setup(band, hz, bw):
     """SETUP's arguments: band, the LO's low and high words, the bandwidth class."""
@@ -87,8 +87,9 @@ class Load(ControllerTest):
         self.assertEqual(state['radio']['bands_ready'], [0, 1, 2])
         self.assertEqual(state['radio']['synth_locked'], [True, True, True])
         self.assertEqual(state['stream'], {'running': False, 'packing': None, 'packing_manual': False,
-                                           'link_mbps': None, 'sample_rate': 320_000_000,
-                                           'center_hz': 5_250_000_000, 'channels': 1})
+                                           'link_mbps': None, 'second_mbps': None, 'interfaces': [],
+                                           'sample_rate': 320_000_000, 'center_hz': 5_250_000_000,
+                                           'channels': 1})
         progress = [e['fraction'] for e in self.events if e.get('event') == 'progress']
         self.assertEqual((progress[0], progress[-1]), (0.0, 1.0))
         self.assertIsNone(state['error'])
@@ -679,6 +680,258 @@ class Streaming(ControllerTest):
         self.ctl.load()
         self.assertEqual(self.ctl.state()['radio']['synth_locked'], [True, True, False],
                          'a reload does not reset the A-dies')
+
+
+class TwoPorts(ControllerTest):
+    """export.second: a stream that the first link does not carry leaves by two ports of the unit,
+    the driver's export sharing it by their links and the unit's senders taking them in turn."""
+    SECOND = host_config.ExportPath('eth2', '10.77.1.1', '10.77.1.10', '02:00:00:00:00:02')
+    BOTH = ('--export eth1 10.77.0.1 10.77.0.10 02:00:00:00:00:01 7700 '
+            '--export eth2 10.77.1.1 10.77.1.10 02:00:00:00:00:02 7700')
+    CROSSED = ('--export eth2 10.77.0.1 10.77.0.10 02:00:00:00:00:01 7700 '
+               '--export eth1 10.77.1.1 10.77.1.10 02:00:00:00:00:02 7700')
+
+    def two(self, first=None, **second):
+        """The configuration with a second path (`second`: its fields as they differ), and the
+        first's link_mbps."""
+        export = replace(self.config.export, link_mbps=first, second=replace(self.SECOND, **second))
+        self.ctl.config = replace(self.config, export=export)
+
+    def links(self, first, second):
+        self.dev.link_mbps = first
+        self.dev.ports['eth2'].speed = second
+
+    def at(self, rate, band=1):
+        self.loaded(band)
+        self.ctl.configure(band, sample_rate=rate)
+        self.dev.radio_commands.clear()
+        self.events.clear()
+
+    def argv(self):
+        return ' '.join(self.dev.pump_argv)
+
+    def asked(self, word):
+        return [c for c in self.unit.log if isinstance(c, str) and word in c]
+
+    def test_a_stream_the_first_link_carries_leaves_by_it_alone(self):
+        """As it always did: the same command, and neither the far ends nor the driver are asked."""
+        self.loaded(0, narrow0=True)
+        self.ctl.start()
+        alone = list(self.dev.pump_argv)
+        self.ctl.stop()
+        self.two()
+        self.ctl.start()
+        self.assertEqual(self.dev.pump_argv, alone)
+        self.assertEqual((self.asked('arping'), self.asked('--info')), ([], []))
+        stream_state = self.ctl.state()['stream']
+        self.assertEqual((stream_state['interfaces'], stream_state['link_mbps'], stream_state['second_mbps']),
+                         (['eth1'], 10000, 10000))
+
+    def test_raw_by_two_ports_where_one_link_does_not_carry_it(self):
+        """160 Msps raw is 5.17 Gbit/s: by one 5 Gbit/s link it would be packed (full); by two,
+        each given 97 % of its link by the driver, it goes raw. Another session finds the paths."""
+        self.at(160_000_000)
+        self.links(5000, 5000)
+        self.two()
+        self.ctl.start()
+        self.assertEqual(self.ctl.state()['stream']['packing'], 'raw')
+        self.assertIn(self.BOTH + ' --ports 8 --drain-ms 3000 --export-cpu 2 --cpu 3', self.argv())
+        self.assertNotIn('--link', self.argv())
+        self.assertNotIn('--send', self.argv())
+        self.assertIn('packing raw leaves by eth1 and eth2: 5.17 Gbit/s of the 9.70 the two carry', self.logs())
+        self.assertEqual(self.dev.sender_addresses, [], "the driver's export needs no address on the port")
+        self.assertEqual(len(self.asked('--info')), 1, "the driver's word that it exports by two ports")
+        other = Controller(self.ctl.config, unit=self.unit)
+        other.attach()
+        self.assertEqual(other.state()['stream']['interfaces'], ['eth1', 'eth2'])
+        other.close()
+        self.ctl.stop()
+        self.assertEqual(self.ctl.state()['stream']['interfaces'], [])
+
+    def test_the_packing_is_chosen_for_what_the_two_carry(self):
+        """The driver's export: the two links together, 97 % of each. The unit's senders, which take
+        the paths in turn: twice the lesser, and only where they reach the second's far end."""
+        for first, second, rate, packing, paths in (
+                (10000, 10000, 320_000_000, 'raw', 2), (10000, 5000, 320_000_000, 'raw', 2),
+                (5000, 5000, 160_000_000, 'raw', 2), (2500, 2500, 160_000_000, 'full', 2),
+                (2500, 2500, 80_000_000, 'raw', 2), (2500, 2500, 320_000_000, 'split', 2),
+                (5000, 2500, 320_000_000, 'split', 1), (1000, 1000, 80_000_000, '16', 2),
+                (1000, 1000, 160_000_000, '8', 2), (10000, 10000, 160_000_000, 'raw', 1)):
+            with self.subTest(links=(first, second), rate=rate):
+                self.assertEqual(packing_for(rate, first, None, second), packing)
+                self.assertEqual(paths_for(packing, rate, first, None, second), paths)
+        self.assertEqual(packing_for(80_000_000, 1000, None, 1000, senders_second=False), '8')
+        self.assertEqual(packing_for(80_000_000, 1000, 1456, 1000), packing_for(80_000_000, 1000, 1456),
+                         'a stream in pieces has one path')
+        self.assertFalse(packing_fits('raw', 320_000_000, 5000, None, 5000), '10.34 Gbit/s of 9.70')
+        with self.assertRaisesRegex(ControlError, r'320 Msps needs 4\.59 Gbit/s .*the two paths carry 1 and 1 '):
+            packing_for(320_000_000, 1000, None, 1000)
+
+    def test_what_a_paths_far_end_takes_is_told_the_driver(self):
+        """link_mbps of either path: the packing is chosen for it, and the driver gives that path no
+        more than 97 % of it (--link)."""
+        self.at(160_000_000)
+        self.two(first=4500, link_mbps=4000)
+        self.ctl.start()
+        self.assertEqual(self.ctl.state()['stream']['packing'], 'raw')
+        self.assertIn('--export eth1 10.77.0.1 10.77.0.10 02:00:00:00:00:01 7700 --link 4500 '
+                      '--export eth2 10.77.1.1 10.77.1.10 02:00:00:00:00:02 7700 --link 4000 --ports 8', self.argv())
+        self.assertEqual(self.ctl.state()['stream']['second_mbps'], 4000)
+
+    def test_without_a_usable_second_port_the_stream_leaves_by_one_and_says_so(self):
+        """Its port down or missing, its MTU or its far end's too small for the packing: the stream
+        is started by the first path, packed for that one, and the reason is said."""
+        self.at(160_000_000)
+        self.links(5000, 5000)
+        self.two()
+        port = self.dev.ports['eth2']
+        for what, spoil, said in (
+                ('down', lambda: setattr(port, 'up', False), 'export.second: eth2 is down'),
+                ('missing', lambda: self.dev.ports.pop('eth2'), 'export.second: the unit has no interface eth2'),
+                ('a small MTU', lambda: setattr(port, 'mtu', 1500),
+                 'export.second: eth2 MTU is 1500; packing raw needs'),
+        ):
+            with self.subTest(what):
+                spoil()
+                self.ctl.start()
+                self.assertEqual(self.ctl.state()['stream']['packing'], 'full')
+                self.assertEqual(self.ctl.state()['stream']['interfaces'], ['eth1'])
+                self.assertNotIn('eth2', self.argv())
+                self.assertTrue(any(said in text and text.endswith('the stream leaves by eth1 alone')
+                                    for text in self.logs()), self.logs())
+                self.ctl.stop()
+                self.events.clear()
+                self.dev.ports['eth2'] = port = host_fake.FakePort(5000)
+        # the second path's far end on this host, with an MTU that drops the stream's datagrams
+        self.two(dst_mac=None)
+        here = {'10.77.1.10': ('enx1', '02:00:00:00:00:12', 1500)}
+        with mock.patch('w1700k.controller.local_link_for', side_effect=lambda ip: here[ip]):
+            self.ctl.start()
+        self.assertEqual(self.ctl.state()['stream']['packing'], 'full')
+        self.assertIn("this host's enx1 has an MTU of 1500", ' '.join(self.logs()))
+
+    def test_a_driver_or_a_tool_from_before_two_ports(self):
+        """The driver's export by two ports needs W1700K_SDR_CAP_EXPORT_PLAN; the unit's senders by
+        two need only mt7996-stream of this build, which says what the driver can do (--info)."""
+        self.at(160_000_000)
+        self.links(5000, 5000)
+        self.two()
+        self.dev.capabilities &= ~stream.CAP_EXPORT_PLAN
+        self.ctl.start()
+        self.assertEqual((self.ctl.state()['stream']['packing'], self.ctl.state()['stream']['interfaces']),
+                         ('full', ['eth1']))
+        self.assertIn("the unit's driver does not export by two ports (W1700K_SDR_CAP_EXPORT_PLAN): install the "
+                      'module of this build: the stream leaves by eth1 alone', self.logs())
+        self.ctl.stop()
+        self.ctl.configure(1, sample_rate=80_000_000)
+        self.links(1000, 1000)
+        self.ctl.start()
+        self.assertEqual((self.ctl.state()['stream']['packing'], self.ctl.state()['stream']['interfaces']),
+                         ('16', ['eth1', 'eth2']), 'the senders by two all the same')
+        self.ctl.stop()
+        self.dev.stream_tool = 'old'
+        self.events.clear()
+        self.ctl.start()
+        self.assertEqual((self.ctl.state()['stream']['packing'], self.ctl.state()['stream']['interfaces']),
+                         ('8', ['eth1']))
+        self.assertIn('install the clients of this build', ' '.join(self.logs()))
+
+    def test_the_two_paths_take_the_ports_as_they_are_cabled(self):
+        """The driver's export is addressed by MAC, port by port: by the wrong port it arrives
+        nowhere. Each port is asked who is at its far end before such a start, and with the two
+        cables the other way round each path takes the other's port and keeps its addresses.
+        Anything but a clean exchange is left as configured, and said where it is known wrong."""
+        first, second = '02:00:00:00:00:01', '02:00:00:00:00:02'
+        self.at(160_000_000)
+        self.links(5000, 5000)
+        self.two()
+        for what, far, argv, said in (
+                ('as configured', {'eth1': first, 'eth2': second}, self.BOTH, None),
+                ('the other way round', {'eth1': second, 'eth2': first}, self.CROSSED,
+                 'the cables are the other way round: eth2 reaches 10.77.0.10 and eth1 reaches 10.77.1.10'),
+                ('nothing answers', {}, self.BOTH, None),
+                ('one port answers', {'eth1': second}, self.BOTH,
+                 'eth1 reaches 02:00:00:00:00:02, not 02:00:00:00:00:01'),
+                ('another machine', {'eth1': '02:00:00:00:00:99', 'eth2': second}, self.BOTH,
+                 'eth1 reaches 02:00:00:00:00:99')):
+            with self.subTest(what):
+                self.dev.far_macs = far
+                self.ctl.start()
+                self.assertIn(argv, self.argv())
+                log = ' '.join(self.logs())
+                if said:
+                    self.assertIn(said, log)
+                else:
+                    self.assertNotIn('reaches', log)
+                self.ctl.stop()
+                self.events.clear()
+        # A split stream's senders go by the unit's addresses, which the exchange does not move:
+        # by one path, which does not carry 320 Msps on 2.5 Gbit/s.
+        self.ctl.configure(1, sample_rate=320_000_000)
+        self.links(2500, 2500)
+        self.dev.far_macs = {'eth1': second, 'eth2': first}
+        with self.assertRaisesRegex(ControlError, r'320 Msps needs 4\.59 Gbit/s'):
+            self.ctl.start()
+        self.assertIn("the unit's senders go by its addresses", ' '.join(self.logs()))
+        self.assertFalse(self.dev.streaming)
+
+    def test_the_senders_by_two_paths(self):
+        """80 Msps on two 1 Gbit/s links: 16 bits, half of it by each path; the second port is
+        given the address its senders send from. Where the second's far end is not in the network of
+        its address the senders cannot reach it, and the stream is 8 bits by one path."""
+        self.at(80_000_000)
+        self.links(1000, 1000)
+        self.two()
+        self.ctl.start()
+        self.assertEqual(self.ctl.state()['stream']['packing'], '16')
+        self.assertIn('--send 10.77.0.1 10.77.0.10 7700 --send 10.77.1.1 10.77.1.10 7700 --ports 8 --senders 2 '
+                      '--format 16 --datagram 9188 --cpu 3', self.argv())
+        self.assertNotIn('--export', self.argv())
+        self.assertEqual(self.dev.sender_addresses, [('eth2', '10.77.1.1/24')])
+        self.assertEqual(self.asked('arping'), [], 'the senders go by the routing table, not by MAC')
+        self.ctl.stop()
+        self.two(dst_ip='10.77.2.10')
+        self.ctl.start()
+        self.assertEqual((self.ctl.state()['stream']['packing'], self.ctl.state()['stream']['interfaces']),
+                         ('8', ['eth1']))
+        self.assertNotIn('--send 10.77.1.1', self.argv())
+
+    def test_a_split_stream_by_two_ports(self):
+        """320 Msps on two 2.5 Gbit/s links (a W1701K's two ports): the radio's chunks by the
+        driver's export over both, the senders' by both in turn: 2.3 Gbit/s each."""
+        self.at(320_000_000)
+        self.links(2500, 2500)
+        self.two()
+        self.dev.far_macs = {'eth1': '02:00:00:00:00:01', 'eth2': '02:00:00:00:00:02'}
+        self.ctl.start()
+        self.assertEqual(self.ctl.state()['stream']['packing'], 'split')
+        self.assertIn(self.BOTH + ' --ports 8 --drain-ms 3000 --send 10.77.0.1 10.77.0.10 7700 '
+                      '--send 10.77.1.1 10.77.1.10 7700 --ports 8 --senders 2 --format 14 --split', self.argv())
+        self.assertEqual(self.dev.sender_addresses, [('eth2', '10.77.1.1/24')])
+
+    def test_a_running_stream_keeps_its_paths_through_a_band_switch(self):
+        """A switch mid-stream keeps a packing that the stream's paths carry; one that needs a second
+        path the stream does not have restarts it, by both."""
+        self.ctl.bands[0] = radio.BandConfig(0, 2_442_000_000, 160_000_000).validate()
+        self.ctl.bands[2] = radio.BandConfig(2, 6_105_000_000, 40_000_000).validate()
+        self.at(160_000_000)
+        self.links(5000, 5000)
+        self.two()
+        self.ctl.start()
+        self.dev.radio_commands.clear()
+        self.ctl.configure(0)
+        self.assertEqual(self.commands(), [], 'switched under way')
+        self.assertEqual(self.ctl.state()['stream']['interfaces'], ['eth1', 'eth2'])
+        self.ctl.configure(2)                          # 40 Msps: one path carries it, the two still do
+        self.assertEqual(self.commands(), [])
+        self.ctl.stop()
+        self.ctl.start()                               # started at 40 Msps: by one
+        self.assertEqual(self.ctl.state()['stream']['interfaces'], ['eth1'])
+        self.dev.radio_commands.clear()
+        self.ctl.configure(0)                          # 160 Msps raw needs both: started again
+        self.assertEqual(self.commands(), ['select', 'stream'])
+        stream_state = self.ctl.state()['stream']
+        self.assertEqual((stream_state['packing'], stream_state['interfaces']), ('raw', ['eth1', 'eth2']))
 
 
 class RfControl(ControllerTest):

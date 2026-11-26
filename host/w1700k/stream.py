@@ -12,6 +12,7 @@ stops ICAP and writes its results; our WM releases the route and acknowledges th
 the host reads the results through it. Streams start and stop without a reload.
 """
 import json
+import re
 import shlex
 import struct
 import time
@@ -59,6 +60,11 @@ REDUCED = {'16': 16, '14': 14, '8': 8, '7': 7}
 REDUCED_CHUNK = {'16': 4096, '14': 3584, '8': 2048, '7': 1792}
 PIECE_RANGE = (256, 8192)         # mt7996-stream --piece
 EXPORT_CPU, PUMP_CPU = 2, 3       # the export worker and the pump each busy-poll one CPU
+# The export by two ports (include/uapi/w1700k_sdr.h EXPORT_PLAN): the driver's capability, and the
+# share of each path's link it gives that path's datagrams (W1700K_SDR_EXPORT_LINK_PERCENT).
+CAP_EXPORT_PLAN = 1 << 11
+EXPORT_LINK = 0.97
+LINK_MBPS_MAX = 100_000           # the most --link takes (W1700K_SDR_EXPORT_LINK_MAX)
 
 REFUSAL_SECONDS = 0.05            # by when our WM has acknowledged a STREAM it refuses
 OUT_FILE = '/tmp/w1700k-stream.json'
@@ -90,6 +96,11 @@ def uses_sender(packing, piece=None):
     """Whether the stream leaves through mt7996-stream's own senders (reduced, or in pieces) rather
     than the driver's zero-copy export alone."""
     return packing in REDUCED or packing == SPLIT or bool(piece)
+
+
+def uses_export(packing, piece=None):
+    """Whether the driver's zero-copy export carries the stream, or some of it (split)."""
+    return not uses_sender(packing, piece) or packing == SPLIT and not piece
 
 
 def wire_rate(packing, sample_rate, piece=None):
@@ -180,21 +191,34 @@ def parse_result(page, reader=None):
     return Result(status, res['chunks'], round(res['cycles'] / CORE_HZ, 3), status == 3, reader)
 
 
-def stream_argv(tool, export, dst_mac, packing='raw', mtu=None):
+def _link(mbps):
+    """--link for a path whose configuration says what its far end takes."""
+    return ['--link', str(min(mbps, LINK_MBPS_MAX))] if mbps else []
+
+
+def stream_argv(tool, export, dst_mac, packing='raw', mtu=None, second=None):
     """The pump, and what carries the slices to the host: the driver's zero-copy export, or the
     pump's own senders for a reduced packing or small datagrams. With the port's `mtu` known, a
-    datagram of the senders carries as many whole slices as fit it."""
+    datagram of the senders carries as many whole slices as fit it. `second`: a second path
+    (config.ExportPath, its dst_mac known), by which the driver's export and the senders send
+    beside the first: the export shares the stream by the two links (--link where a path's
+    link_mbps says its far end takes less), the senders take the paths in turn."""
     argv = [tool, DEVICE, '--seconds', str(STREAM_SECONDS), '--idle-ms', str(IDLE_MS),
             '--stop', f'{GO_ADDR:#010x}', f'{STOP_MAGIC:#010x}', '--threads', '0',
             '--go', f'{GO_ADDR:#010x}', f'{GO_MAGIC:#010x}']
-    exported = ['--export', export.interface, export.src_ip, export.dst_ip, dst_mac, str(export.port),
-                '--ports', str(export.ports), '--drain-ms', str(DRAIN_MS)]
+    exported = ['--export', export.interface, export.src_ip, export.dst_ip, dst_mac, str(export.port)]
+    if second:
+        exported += _link(export.link_mbps) + ['--export', second.interface, second.src_ip, second.dst_ip,
+                                               second.dst_mac, str(export.port)] + _link(second.link_mbps)
+    exported += ['--ports', str(export.ports), '--drain-ms', str(DRAIN_MS)]
     if not uses_sender(packing, export.piece):
         return argv + exported + ['--export-cpu', str(EXPORT_CPU), '--cpu', str(PUMP_CPU)]
     if packing == SPLIT:               # both: the export thread shares the senders' CPUs, unbound
         argv += exported
-    argv += ['--send', export.src_ip, export.dst_ip, str(export.port), '--ports', str(export.ports),
-             '--senders', str(SENDERS)]
+    argv += ['--send', export.src_ip, export.dst_ip, str(export.port)]
+    if second:
+        argv += ['--send', second.src_ip, second.dst_ip, str(export.port)]
+    argv += ['--ports', str(export.ports), '--senders', str(SENDERS)]
     if packing == SPLIT:
         argv += ['--format', '14', '--split']
     if packing in REDUCED:
@@ -263,9 +287,40 @@ class Stream:
             raise StreamError(f'{interface} MTU is {mtu}; packing {packing} needs at least {need}'
                               + ('' if piece else ' (9216 provisioned), or export.piece for small datagrams'))
 
-    def launch(self, export, dst_mac, packing='raw', mtu=None):
+    def capabilities(self):
+        """The driver's capabilities as the unit's mt7996-stream reads them (--info); None where
+        it does not say: a tool from before the export by two ports, or a driver it does not
+        open."""
+        tool = shlex.quote(self.unit.tool('mt7996-stream'))
+        text = self.unit.run(f'{tool} {DEVICE} --info 2>&1').stdout.decode(errors='replace')
+        for line in text.splitlines():
+            if line.startswith('{"at":"info"'):
+                try:
+                    caps = json.loads(line)['capabilities']
+                except (ValueError, KeyError, TypeError):
+                    return None
+                return caps if isinstance(caps, int) and not isinstance(caps, bool) else None
+        return None
+
+    def far_mac(self, interface, ip):
+        """The MAC that answers for `ip` at the far end of the unit's `interface`, or None: an ARP
+        probe from the port, which needs no address there. A host answers it from whichever of
+        its interfaces the cable ends at, with that interface's MAC, for any address it has: so
+        this says which of a host's adapters a port reaches."""
+        result = self.unit.run(f'arping -D -f -I {shlex.quote(interface)} -c 3 -w 2 {shlex.quote(ip)}', timeout=20)
+        found = re.search(r'reply from \S+ \[([0-9A-Fa-f:]{17})\]', result.stdout.decode(errors='replace'))
+        return found.group(1).lower() if found else None
+
+    def sender_address(self, interface, src_ip):
+        """The unit's port has the address its senders send from, in a /24 (the unit's network
+        script gives one to a second export port only where its settings name one; the driver's
+        export needs none)."""
+        name, address = shlex.quote(interface), shlex.quote(f'{src_ip}/24')
+        self.unit.check(f'ip -4 -o addr show dev {name} | grep -q " {src_ip}/" || ip addr add {address} dev {name}')
+
+    def launch(self, export, dst_mac, packing='raw', mtu=None, second=None):
         """Start mt7996-stream detached from this ssh session; it runs until stop()."""
-        stream = shlex.join(stream_argv(self.unit.tool('mt7996-stream'), export, dst_mac, packing, mtu))
+        stream = shlex.join(stream_argv(self.unit.tool('mt7996-stream'), export, dst_mac, packing, mtu, second))
         job = f'{stream} > {OUT_FILE} 2>&1; echo done > {DONE_FILE}'
         self.unit.check(f'rm -f {OUT_FILE} {DONE_FILE}; setsid sh -c {shlex.quote(job)} < /dev/null > /dev/null 2>&1 &')
 

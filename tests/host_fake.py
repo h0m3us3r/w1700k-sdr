@@ -64,6 +64,15 @@ GUARDED_ADIE_READS = {1 << 16 | 15 << 12 | 0x222}         # die 1's TOP 0x222
 CTL_ACK, CTL_STATUS, CTL_SOFT, CTL_SERVED = rf.CTL_BASE + 4, rf.CTL_BASE + 8, rf.CTL_BASE + 0x24, rf.CTL_BASE + 0x14
 ICAP0_CR9 = 0x800230B4            # ICAP0's write pointer (hw/mt7996/icap.h)
 RING = 0x100000
+CAPS = 0x1CF | stream.CAP_EXPORT_PLAN     # every capability of this build's driver (GET_INFO)
+
+
+class FakePort:
+    """A port of the unit as /sys shows it: its link's speed (None: not reported), its MTU, and
+    whether it is up."""
+
+    def __init__(self, speed=10000, mtu=9216, up=True):
+        self.speed, self.mtu, self.up = speed, mtu, up
 
 
 class FakeDevice:
@@ -110,8 +119,11 @@ class FakeDevice:
         self.faulting = set()             # addresses whose R32 traps (our WM skips it and goes on)
         self.dropped = set()              # addresses whose writes (host or W32 op) do not land
         self.calls = []                   # (fn, args) our WM was asked to call
-        self.mtu = 9216
-        self.link_mbps = 10000            # eth1's negotiated speed; None: not reported
+        self.ports = {'eth1': FakePort(), 'eth2': FakePort()}
+        self.capabilities = CAPS          # the driver's (GET_INFO)
+        self.stream_tool = 'current'      # mt7996-stream: 'current', or 'old' (no --info)
+        self.far_macs = {}                # port: the MAC that answers an ARP probe from it (none: nothing answers)
+        self.sender_addresses = []        # (port, address) given by stream.sender_address
         self.dsp_loaded = False           # the set's DSP image was downloaded: core 0 runs the occupancy program
         self.occupancy_failure = None     # the state occupancy ends in when turned on (occupancy.FAILURES)
         self.occupancy_report = None      # a report's words; None: one made up from its number
@@ -120,6 +132,22 @@ class FakeDevice:
     @property
     def streaming(self):
         return self.pump == 'streaming'
+
+    @property
+    def mtu(self):                        # eth1's
+        return self.ports['eth1'].mtu
+
+    @mtu.setter
+    def mtu(self, value):
+        self.ports['eth1'].mtu = value
+
+    @property
+    def link_mbps(self):                  # eth1's negotiated speed; None: not reported
+        return self.ports['eth1'].speed
+
+    @link_mbps.setter
+    def link_mbps(self, value):
+        self.ports['eth1'].speed = value
 
     # --- our WM's status block ---
 
@@ -652,8 +680,31 @@ class FakeUnit:
             return self._done(rc=0 if d.pump else 1)
         match = re.match(r'cat /sys/class/net/(\S+)/mtu ', command)
         if match:
-            speed = '' if d.link_mbps is None else f'{d.link_mbps}\n'
-            return self._done(f'{d.mtu}\nup\n{speed}'.encode() if match.group(1) == 'eth1' else b'')
+            port = d.ports.get(match.group(1))
+            if port is None:
+                return self._done(b'')
+            speed = '' if port.speed is None else f'{port.speed}\n'
+            return self._done(f'{port.mtu}\n{"up" if port.up else "down"}\n{speed}'.encode())
+        if command == f'{self.bin_dir}/mt7996-stream /dev/w1700k-sdr --info 2>&1':
+            if d.stream_tool == 'old':
+                return self._done(b'usage: mt7996-stream DEVICE --seconds S ...\n', rc=2)
+            line = {'at': 'info', 'abi_version': 5, 'capabilities': d.capabilities}
+            return self._done((json.dumps(line, separators=(',', ':')) + '\n').encode())
+        match = re.fullmatch(r'arping -D -f -I (\S+) -c 3 -w 2 (\S+)', command)
+        if match:                                 # an ARP probe from a port: who is at its far end
+            port, ip = match.groups()
+            mac = d.far_macs.get(port)
+            if mac is None:
+                return self._done(f'ARPING {ip} from 0.0.0.0 {port}\nSent 3 probe(s) (3 broadcast(s))\n'
+                                  'Received 0 response(s) (0 request(s), 0 broadcast(s))\n'.encode())
+            return self._done(f'ARPING {ip} from 0.0.0.0 {port}\nUnicast reply from {ip} [{mac}] 0.157ms\n'
+                              'Sent 1 probe(s) (0 broadcast(s))\n'
+                              'Received 1 response(s) (0 request(s), 0 broadcast(s))\n'.encode(), rc=1)
+        match = re.fullmatch(r'ip -4 -o addr show dev (\S+) \| grep -q " (\S+)/" \|\| ip addr add (\S+) dev \1',
+                             command)
+        if match:                                 # stream.sender_address
+            d.sender_addresses.append((match.group(1), match.group(3)))
+            return self._done()
         if command.startswith('rm -f'):
             for path in command.split()[2:]:
                 self.files.pop(path, None)
