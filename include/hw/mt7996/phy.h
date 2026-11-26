@@ -2469,6 +2469,7 @@
 #define   MT7996_PHY_RFIF_D414_MT7976     0xe3220503u
 #define   MT7996_PHY_RFIF_D414_MT7977     0x77e40312u	/* ECO > 9 */
 #define   MT7996_PHY_RFIF_D414_MT7977_ECO9 0x77e20312u	/* ECO <= 9 (V:e0051cda) */
+#define   MT7996_PHY_RFIF_D414_MT7975     0x75211101u	/* the W1701K's WM 0xe004101c (mt7975.h "RF init") */
 
 /*
  * WF_COMM +0xd49c..+0xd9bc: the TTG RX DC and IQ engines (phy_cal.h
@@ -2542,6 +2543,7 @@
 #define   MT7996_PHY_WFCOMM_D49C_MODE     HW_GENMASK(2, 0)
 #define   MT7996_PHY_WFCOMM_D49C_B31      HW_BIT(31)	/* MT7977 TOP init */
 #define   MT7996_PHY_WFCOMM_D49C_B30      HW_BIT(30)
+#define   MT7996_PHY_WFCOMM_D49C_B20      HW_BIT(20)	/* MT7975 TOP init: cleared */
 #define MT7996_PHY_DCE_CTRL(band)         MT7996_PHY_WFCOMM(band, 0xd82cu)
 #define   MT7996_PHY_DCE_CTRL_SEL         HW_GENMASK(18, 16)
 #define   MT7996_PHY_DCE_CTRL_B29         HW_BIT(29)
