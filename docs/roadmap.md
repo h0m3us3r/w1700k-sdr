@@ -188,9 +188,10 @@ on the unit reads it. To take up later:
   stages: the patch init's steps, the PHY and RF init, then band 0 on with the
   MT7975's channel set and synthesizer. It is decoded from the unit's stock
   patch and WM and checked on the host against those decodes from die 0's
-  measured power-on image; none of it has run on the unit. Still to come:
-  each stage on the bench, the MT7975's lock indication and LO range, DCOC,
-  the filter and the other RF commands. A trace of MediaTek's load on the
+  measured power-on image. Each stage has run on one unit, and band 0 streams
+  through the host's own load at every sample rate (`docs/boards/w1701k.md`,
+  "The 2.4 GHz die by stages"). Still to come: DCOC, the filter and the other
+  RF commands, and its LO range beyond 2400..2500 MHz. A trace of MediaTek's load on the
   unit, if one is made, only with its stock ROM patch, which predates the
   ones that program eFuses on this strap.
 
