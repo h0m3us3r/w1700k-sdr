@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /* The guard: which raw ops of a host's program the control interpreter does not run on a locked
  * WM (ctl.h). What they would reach lets the radio transmit, programs an eFuse, or is an access
- * the headers mark HAZARD because it wedges a die or the MCU until a power cycle.
+ * the headers mark HAZARD because it wedges a die or the MCU until a power cycle; or it is a die
+ * this board's bring-up leaves alone (the W1701K's MT7975, which our firmware has no port of),
+ * of which only the two reads that identify it are made.
  *
  * It is a list of what is known to be dangerous, not of everything that could be: a register
  * nobody has understood yet is not on it. Nothing here touches hardware, so the list is tested
@@ -20,6 +22,8 @@
 #include "hw/mt7996/phy_cal.h"
 #include "hw/mt7996/probe_page.h"
 #include "hw/mt7996/secure.h"
+
+#include "../radio/radio_cmd.h"
 
 /* An MCU address a host's program does not reach: `write` with the bits `set` it would set. */
 static int ctl_mmio_denied(uint32_t addr, int write, uint32_t set)
@@ -62,6 +66,23 @@ static int ctl_adie_denied(uint32_t reg, int write, uint32_t set, int whole, uin
 	if ((index >= ADIE_TOP_FEM_490 && index <= ADIE_TOP_FEM_4A6) || index == MT7976_TOP_FEM)
 		return 1;
 	return whole && !value && (index == 0x060u || index == 0x664u);
+}
+
+/* An A-die transaction (register reg, a read or a write) on a die that is off on this board: our
+ * WM's radio state word `state` has the die's RADIO_STATE_OFF (radio_cmd.h; never on a 677 board,
+ * and on no board before its bring-up has identified it). Of such a die only the TOP sentinel and
+ * the chip ID are read: nothing written to it is known to be harmless, and the MT7976's and
+ * MT7977's registers are not its. Judged as each transaction starts (ctl.h ctl_adie), so every
+ * raw op that reaches the die is (SAR included); the firmware's own programs never name it
+ * (radio/rfctl.c). */
+static int ctl_die_off_denied(uint32_t reg, int read, uint32_t state)
+{
+	uint32_t die = HW_GET(MT7996_PROBE_CTL_AREG_DIE, reg), k = HW_GET(MT7996_PROBE_CTL_AREG_K, reg);
+	uint32_t index = HW_GET(MT7996_PROBE_CTL_AREG_INDEX, reg);
+
+	if (die >= ADIE_NUM_DIES || !(state & RADIO_STATE_OFF(die)))
+		return 0;
+	return !read || k != ADIE_K_TOP || (index != ADIE_TOP_SENTINEL && index != ADIE_TOP_CHIP_ID);
 }
 
 /* Whether a raw op {op, a, b, cc} of a host's program is one the guard keeps from it. */

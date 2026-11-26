@@ -16,6 +16,10 @@
  * types (AdieSel, from the strap and die 2's ECO byte, hw/mt7996/phy_init.h) other than the dies'
  * chip IDs, or EEPROM / strap branches MediaTek's decoded load did not take. A bad band argument
  * is hal_fail(HAL_FAIL_ARG, band). radio_identify() must have run (radio_id).
+ * A band that is off on this board (radio.h radio_band_off: the W1701K's band 0) is passed over
+ * by every entry, as an absent band is, and its die is not written: the pin mux, the per-band
+ * init, chain 0xe90 and the FEM words of die 0 are left out, and so are the EEPROM and strap
+ * tests that concern it alone (0x199 + 0 [3], SKU [0]).
  */
 #ifndef RADIO_BANDINIT_H
 #define RADIO_BANDINIT_H

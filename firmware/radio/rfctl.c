@@ -71,6 +71,13 @@ static uint32_t sx_k(uint32_t band)
 	return band == MT7976_DIE ? MT7976_K_SX : MT7977_K_SX;
 }
 
+/* A band a command may name: one of the three, and not off on this board (radio.h radio_bands:
+ * band 0 of the W1701K, whose MT7975 the MT7976's programs here are not for). */
+static int band_ok(uint32_t band)
+{
+	return band < RFCTL_BANDS && !radio_band_off(band);
+}
+
 /* The column of a key value: its position in the key list (MediaTek's linear search); nkeys if
  * absent. */
 static uint32_t column(const uint8_t *keys, uint32_t nkeys, uint32_t key)
@@ -364,7 +371,7 @@ uint32_t rfctl_tune(uint32_t band, uint64_t hz, struct rfctl_op *ops, uint32_t m
 	uint32_t rem, mhz, khz, int_w, frac_w, ratio58, sx = sx_k(band);
 	uint64_t lo_min, lo_max;
 
-	if (band >= RFCTL_BANDS)
+	if (!band_ok(band))
 		return 0;
 	lo_min = (uint64_t)(band == MT7976_DIE ? MT7976_LO_TUNE_MIN_MHZ : MT7977_LO_TUNE_MIN_MHZ) * RFCTL_HZ_PER_MHZ;
 	lo_max = (uint64_t)(band == MT7976_DIE ? MT7976_LO_TUNE_MAX_MHZ : MT7977_LO_TUNE_MAX_MHZ) * RFCTL_HZ_PER_MHZ;
@@ -423,7 +430,7 @@ uint32_t rfctl_hold(uint32_t band, uint64_t hz, struct rfctl_op *ops, uint32_t m
 	uint32_t rem, mhz, khz, int_w, frac_w, ratio58, sx = sx_k(band);
 	uint64_t at, lo_min, lo_max;
 
-	if (band >= RFCTL_BANDS || !(at = radio_band[band].lock_hz))
+	if (!band_ok(band) || !(at = radio_band[band].lock_hz))
 		return 0;
 	lo_min = (uint64_t)(band == MT7976_DIE ? MT7976_LO_TUNE_MIN_MHZ : MT7977_LO_TUNE_MIN_MHZ) * RFCTL_HZ_PER_MHZ;
 	lo_max = (uint64_t)(band == MT7976_DIE ? MT7976_LO_TUNE_MAX_MHZ : MT7977_LO_TUNE_MAX_MHZ) * RFCTL_HZ_PER_MHZ;
@@ -478,7 +485,7 @@ uint32_t rfctl_rephase(uint32_t band, uint32_t chain, struct rfctl_op *ops, uint
 {
 	struct prog p = { ops, 0, max };
 
-	if (band >= RFCTL_BANDS || chain >= chains[band])
+	if (!band_ok(band) || chain >= chains[band])
 		return 0;
 	aw(&p, band, ADIE_K_WF(chain), ADIE_CHAIN_OVR, ADIE_CHAIN_OVR_MANUAL);
 	aw(&p, band, ADIE_K_WF(chain), ADIE_CHAIN_EN, ADIE_CHAIN_EN_RX);
@@ -506,7 +513,7 @@ uint32_t rfctl_gain(uint32_t band, uint32_t lna, uint32_t lpf, struct rfctl_op *
 	struct prog p = { ops, 0, max };
 	uint32_t word, c;
 
-	if (band >= RFCTL_BANDS)
+	if (!band_ok(band))
 		return 0;
 	if (lna == RFCTL_GAIN_AGC)
 		word = MT7996_PHY_RXGAIN_AGC;
@@ -541,7 +548,7 @@ uint32_t rfctl_filter_regs(uint32_t band, uint32_t code, struct rfctl_filter *f)
 {
 	uint32_t cal;
 
-	if (band >= RFCTL_BANDS || code > ADIE_RX_BW_CODE_320MHZ)
+	if (!band_ok(band) || code > ADIE_RX_BW_CODE_320MHZ)
 		return 0;
 	if (band != MT7976_DIE) {
 		f->code = code;
@@ -602,7 +609,7 @@ uint32_t rfctl_trim(uint32_t band, uint32_t code, struct rfctl_op *ops, uint32_t
 {
 	struct prog p = { ops, 0, max };
 
-	if (band >= RFCTL_BANDS || code > ADIE_RCTRIM_CODE_MAX)
+	if (!band_ok(band) || code > ADIE_RCTRIM_CODE_MAX)
 		return 0;
 	for (uint32_t k = 0; k < chains[band]; k++)
 		armw(&p, band, ADIE_K_WF(k), ADIE_RCTRIM, ADIE_RCTRIM_CODE | ADIE_RCTRIM_SW,
@@ -615,7 +622,7 @@ uint32_t rfctl_status(uint32_t band, struct rfctl_op *ops, uint32_t max)
 	struct prog p = { ops, 0, max };
 	uint32_t sx = sx_k(band), k;
 
-	if (band >= RFCTL_BANDS)
+	if (!band_ok(band))
 		return 0;
 	ar(&p, band, sx, ADIE_SX_INT);
 	ar(&p, band, sx, ADIE_SX_FRAC);
@@ -634,9 +641,11 @@ uint32_t rfctl_locks(struct rfctl_op *ops, uint32_t max)
 	struct prog p = { ops, 0, max };
 
 	for (uint32_t band = 0; band < RFCTL_BANDS; band++)
-		ar(&p, band, sx_k(band), ADIE_SX_STATUS);
+		if (band_ok(band))
+			ar(&p, band, sx_k(band), ADIE_SX_STATUS);
 	for (uint32_t band = 0; band < RFCTL_BANDS; band++)
-		ar(&p, band, sx_k(band), ADIE_SX_VTMON);
+		if (band_ok(band))
+			ar(&p, band, sx_k(band), ADIE_SX_VTMON);
 	return done(&p);
 }
 
@@ -645,7 +654,7 @@ uint32_t rfctl_band(uint32_t band, struct rfctl_op *ops, uint32_t max)
 {
 	struct prog p = { ops, 0, max };
 
-	if (band >= RFCTL_BANDS)
+	if (!band_ok(band))
 		return 0;
 	r32(&p, MT7996_ICAP_CR9(0));
 	for (uint32_t n = 0; n < MT7996_ICAP_NUM; n++)

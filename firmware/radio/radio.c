@@ -7,6 +7,10 @@
  * routine does, the common init, the per-band PHY init of bands 0, 1, 2, item 0 with its R-cal
  * and RC calibration on each die (die = band), and the common tail. Channels are set afterwards,
  * one CHANSET per band; each runs the RX DC-offset calibration at the channel it set.
+ *
+ * On a board with a band off (radio.h radio_bands: the W1701K's band 0) the bring-up passes over
+ * that band and its die, and every command that takes a band refuses it as a band out of range
+ * (RADIO_ERR_ARG). No band is off on a 677 board.
  */
 #include "hw/mt7996/host.h"
 #include "hw/mt7996/mcu_map.h"
@@ -24,6 +28,7 @@
 #include "rfinit.h"
 
 struct radio_id radio_id;
+uint32_t radio_bands;
 struct radio_cal radio_cal;
 struct radio_band radio_band[RADIO_BANDS];
 uint8_t radio_ee[RADIO_EE_BYTES] __attribute__((aligned(4)));
@@ -34,6 +39,17 @@ static uint32_t done(uint32_t *state, uint32_t bits)
 		return RADIO_ERR_HW;
 	*state |= bits;
 	return RADIO_OK;
+}
+
+/* RADIO_STATE_OFF of the bands the identification found off. */
+static uint32_t off_bits(void)
+{
+	uint32_t bits = 0;
+
+	for (uint32_t b = 0; b < RADIO_BANDS; b++)
+		if (radio_band_off(b))
+			bits |= RADIO_STATE_OFF(b);
+	return bits;
 }
 
 /* halUmacLibPlePseSysramInit(PLE banks, 0, PSE banks, 1) with the stock boot profile's counts:
@@ -50,7 +66,11 @@ static uint32_t radio_step(uint32_t step, uint32_t arg, uint32_t *state)
 	case RADIO_STEP_PATCH_INIT:
 		if (patch_init() != RADIO_OK)
 			return RADIO_ERR_HW;
-		return done(state, RADIO_STATE_IDENTIFIED | RADIO_STATE_PATCH_INIT);
+		return done(state, RADIO_STATE_IDENTIFIED | RADIO_STATE_PATCH_INIT | off_bits());
+	case RADIO_STEP_XO_ID:
+		if (patch_identify() != RADIO_OK)
+			return RADIO_ERR_HW;
+		return done(state, RADIO_STATE_IDENTIFIED | off_bits());
 	case RADIO_STEP_POOL:
 		return pool_layout(state);
 	case RADIO_STEP_COMMON:
@@ -59,14 +79,14 @@ static uint32_t radio_step(uint32_t step, uint32_t arg, uint32_t *state)
 		phy_common_init();
 		return done(state, RADIO_STATE_COMMON);
 	case RADIO_STEP_BAND:
-		if (arg >= RADIO_BANDS)
+		if (arg >= RADIO_BANDS || radio_band_off(arg))
 			return RADIO_ERR_ARG;
 		if (!(*state & RADIO_STATE_COMMON))
 			return RADIO_ERR_ORDER;
 		phy_band_init(arg);
 		return done(state, RADIO_STATE_BAND(arg));
 	case RADIO_STEP_RF_INIT:
-		if (arg >= RADIO_DIES)
+		if (arg >= RADIO_DIES || radio_die_off(arg))
 			return RADIO_ERR_ARG;
 		if (!(*state & RADIO_STATE_PATCH_INIT))
 			return RADIO_ERR_ORDER;
@@ -78,7 +98,7 @@ static uint32_t radio_step(uint32_t step, uint32_t arg, uint32_t *state)
 		phy_post_init();
 		return done(state, RADIO_STATE_POST);
 	case RADIO_STEP_DCOC:
-		if (arg >= RADIO_BANDS)
+		if (arg >= RADIO_BANDS || radio_band_off(arg))
 			return RADIO_ERR_ARG;
 		if (!(*state & RADIO_STATE_CHAN(arg)))
 			return RADIO_ERR_ORDER;
@@ -102,10 +122,10 @@ static uint32_t bringup(uint32_t *state)
 		if ((res = radio_step(steps[i], 0, state)) != RADIO_OK)
 			return res;
 	for (i = 0; i < RADIO_BANDS; i++)
-		if ((res = radio_step(RADIO_STEP_BAND, i, state)) != RADIO_OK)
+		if (!radio_band_off(i) && (res = radio_step(RADIO_STEP_BAND, i, state)) != RADIO_OK)
 			return res;
 	for (i = 0; i < RADIO_DIES; i++)
-		if ((res = radio_step(RADIO_STEP_RF_INIT, i, state)) != RADIO_OK)
+		if (!radio_die_off(i) && (res = radio_step(RADIO_STEP_RF_INIT, i, state)) != RADIO_OK)
 			return res;
 	if ((res = radio_step(RADIO_STEP_POST, 0, state)) != RADIO_OK)
 		return res;
@@ -117,7 +137,7 @@ static uint32_t setup(const uint32_t *arg, uint32_t *state)
 {
 	uint32_t band = arg[0], bw = HW_GET(RADIO_CHAN_BW, arg[3]), res;
 
-	if (band >= RADIO_BANDS)
+	if (band >= RADIO_BANDS || radio_band_off(band))
 		return RADIO_ERR_ARG;
 	if (!(*state & RADIO_STATE_UP))
 		return RADIO_ERR_ORDER;
@@ -173,7 +193,7 @@ static uint32_t rate(const uint32_t *arg, uint32_t *state)
 {
 	uint32_t res;
 
-	if (arg[0] >= RADIO_BANDS)
+	if (arg[0] >= RADIO_BANDS || radio_band_off(arg[0]))
 		return RADIO_ERR_ARG;
 	if (!(*state & RADIO_STATE_CHAN(arg[0])))
 		return RADIO_ERR_ORDER;
@@ -187,7 +207,7 @@ static uint32_t capture(const uint32_t *arg, uint32_t *state)
 {
 	uint32_t res;
 
-	if (arg[0] >= RADIO_BANDS)
+	if (arg[0] >= RADIO_BANDS || radio_band_off(arg[0]))
 		return RADIO_ERR_ARG;
 	if (!(*state & RADIO_STATE_CHAN(arg[0])))
 		return RADIO_ERR_ORDER;
@@ -221,13 +241,13 @@ uint32_t radio_command(uint32_t op, const uint32_t *arg, uint32_t *state)
 	case RADIO_OP_RATE:
 		return rate(arg, state);
 	case RADIO_OP_DCOC:
-		if (arg[0] >= RADIO_BANDS)
+		if (arg[0] >= RADIO_BANDS || radio_band_off(arg[0]))
 			return RADIO_ERR_ARG;
 		if (!(*state & RADIO_STATE_CHAN(arg[0])))
 			return RADIO_ERR_ORDER;
 		return dcoc_cal(arg[0]);
 	case RADIO_OP_SELECT:
-		if (arg[0] >= RADIO_BANDS)
+		if (arg[0] >= RADIO_BANDS || radio_band_off(arg[0]))
 			return RADIO_ERR_ARG;
 		capture_select(arg[0]);
 		if (radio_failed())

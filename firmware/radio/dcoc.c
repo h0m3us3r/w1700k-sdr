@@ -498,7 +498,7 @@ uint32_t dcoc_cal(uint32_t band)
 	struct dcoc c;
 	uint32_t n0 = hal_fail_rec.count, n1, off, code;
 
-	if (band >= RADIO_BANDS)
+	if (band >= RADIO_BANDS || radio_band_off(band))
 		return RADIO_ERR_ARG;
 	if (!radio_id.identified)
 		return RADIO_ERR_ORDER;

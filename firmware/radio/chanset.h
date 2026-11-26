@@ -32,6 +32,9 @@
  *                      flow; TMAC TFCR0, TCR0 (BW320), RATE BWCR, WFSYS_ON TICKCR0, RMAC CHFREQ,
  *                      BN +0x8554 / +0x8d08 (EDCCA thresholds, written back), ARB_SCR, band 0's
  *                      BN_BGRX [6:4] and the BWCR write-back after it.
+ * Both of the last two write band 0's words whatever the band: on a board whose band 0 is off
+ * (radio.h radio_bands: the W1701K) a SETUP or RATE with either is RADIO_ERR_ARG, and so is any
+ * of a band that is off.
  * Band 0 at 80 and 160 MHz is ours, not MediaTek's: its 2.4 GHz rows end at BW40 (table B's keys,
  * the AGC table's two columns). Everything else follows the class as on the other bands (BN_MODE,
  * DFE_F000, D0AC). The analog filter is not the class: the FILTER command sets it. At the 320 MHz

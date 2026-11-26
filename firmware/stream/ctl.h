@@ -34,8 +34,13 @@
  * cycle. A posted program's raw ops are judged before they run (ctl_denied) and such an op ends
  * the program with MT7996_PROBE_CTL_DENIED (which ops: guard.h), unless the host has unlocked the WM
  * (MT7996_PROBE_OWN_WM_UNLOCK: for development, until the next load). The firmware's own
- * programs, an RF op's, are not judged: they are ours. This keeps a mistake out; it is no wall
- * against the host, which loads the firmware and can unlock it.
+ * programs, an RF op's, are not judged: they are ours. One rule is applied at each A-die
+ * transaction instead, to every program, an RF op's too: a die that is off on this board (our
+ * WM's radio state word, radio_cmd.h RADIO_STATE_OFF: the W1701K's MT7975) is only read for what
+ * it is (ctl_adie, guard.h ctl_die_off_denied; the RF builder never names such a die). It is
+ * there because ctl_adie is not inlined into the producer's loop, whose code it leaves as it was.
+ * This keeps a mistake out; it is no wall against the host, which loads the firmware and can
+ * unlock it.
  */
 #include "hw/adie/adie.h"
 #include "hw/adie/mt7977.h"
@@ -103,6 +108,8 @@ static int ctl_waiting(struct ctl *c, uint32_t us)
  * else on this core asks for it meanwhile: radio commands and calls are served only while no
  * program is under way (wm.c), and a producer that ends with one under way settles it
  * (ctl_settle). */
+static int ctl_unlocked(void);
+
 static uint32_t ctl_adie(struct ctl *c, uint32_t reg, int read, uint32_t *val)
 {
 	struct adie_route r;
@@ -111,6 +118,10 @@ static uint32_t ctl_adie(struct ctl *c, uint32_t reg, int read, uint32_t *val)
 		return MT7996_PROBE_CTL_BAD_OP;
 	if (c->spi != CTL_SPI_BUSY) {
 		if (!c->spi) {
+			/* The guard's die rule (guard.h) here, as the transaction starts, and not with
+			 * ctl_denied: this function is not inlined into the producer's loop. */
+			if (ctl_die_off_denied(reg, read, R32(MT7996_PROBE_OWN_WM_RADIO_STATE)) && !ctl_unlocked())
+				return MT7996_PROBE_CTL_DENIED;
 			c->spi = CTL_SPI_SEMA;
 			c->spi_from = rdcycle();
 		}

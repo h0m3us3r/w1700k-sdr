@@ -309,7 +309,11 @@ static uint32_t chanset_prepare(struct chanset_ctx *c, uint32_t band, uint64_t h
 	uint32_t ee, wf;
 	struct item1_keys k;
 
-	if (band >= RADIO_BANDS || bw >= MT7996_CHSET_NBW)
+	if (band >= RADIO_BANDS || radio_band_off(band) || bw >= MT7996_CHSET_NBW)
+		return RADIO_ERR_ARG;
+	/* Both handler flags write band 0's words from another band (the background receiver on its
+	 * monitor chain, BN_BGRX and TICKCR0): not where band 0 is off. */
+	if (radio_band_off(MT7996_PHY_BAND_2G4) && (flags & (CHANSET_F_BGRX | CHANSET_F_MAC)))
 		return RADIO_ERR_ARG;
 	/* band 0 up to 160 MHz: at the 320 MHz class its PHY delivers no samples (chanset.h) */
 	if (band == MT7996_PHY_BAND_2G4 && bw > MT7996_CHSET_BW160)
@@ -1262,9 +1266,12 @@ static void bgrx_ahb_slot(uint32_t en)
  * ROM's read-only reader, as patch_init.c reads the same byte for die 0's band-1 role. */
 static int bgrx_refused(void)
 {
-	uint32_t id = radio_id.chip_id[MT7996_PHY_BAND_ADIE(BGRX_BAND)];
+	uint32_t die = MT7996_PHY_BAND_ADIE(BGRX_BAND), id = radio_id.chip_id[die];
 	uint8_t sel;
 
+	/* Ours, not MediaTek's: never on a die that is off or is no MT7976 (the W1701K's MT7975). */
+	if (radio_die_off(die) || !radio_is_mt7976(die))
+		return 1;
 	if (id == ADIE_CHIP_ID_MT7976C_C || id == ADIE_CHIP_ID_MT7976C_B)
 		return 1;
 	if (hal_efuse8_soft(MT7996_EFUSE_7976_SEL, &sel))

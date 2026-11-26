@@ -10,10 +10,13 @@
  *                                SELECT band 1
  *   radio_smoke EEPROM commands  the same as the host sends it: BRINGUP, per band SETUP (with its
  *                                DCOC) and CAPTURE, the same RATEs and DCOC, then SELECT band 1
+ *   radio_smoke EEPROM xo_id     the development step XO_ID alone: the patch init's head, the
+ *                                board identified
  *   radio_smoke rfctl A B C ...  the RF command builder's program of each RF op {A, B, C}, with die
  *                                0's RC code set as a bring-up leaves it (RFCTL_RC_CODE)
  *   radio_smoke rfctl-rc=N ...   the same on a die whose RC code is N
  *   radio_smoke rfctl-uncal ...  the same before any bring-up (no RC code)
+ *   RADIO_SMOKE_BANDS=N          (rfctl modes) as on a board whose bring-up left radio_bands N
  *   radio_smoke arm one|two      what arming and disarming a stream writes (stream_arm.c), for one
  *                                capture path or for both
  *
@@ -30,6 +33,12 @@
  * written, unless preset. The presets stand in for what the hardware reports: the A-die chip IDs
  * of this board, unit A's D-die revision and strap, the XO ready, and the done flags of the
  * synthesizer and DCOC engines (their polls would otherwise time out: nothing writes them).
+ *
+ * The board is the W1700K's (unit A: strap 677, an MT7976 and two MT7977). RADIO_SMOKE_BOARD=577
+ * makes it the W1701K's as read there and in its stock firmware: strap 0x8400, die 0 the MT7975
+ * 0x79758a02, dies 1 and 2 0x79778a10 (the radio modes then also try SELECT band 0 before band
+ * 1). RADIO_SMOKE_STRAP, RADIO_SMOKE_CHIP_ID0..2 and RADIO_SMOKE_HW_REV give one of those words
+ * another value.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,21 +66,38 @@ static const struct {
 #define RFCTL_RC_CODE	17u	/* die 0's RC-calibration code on unit A */
 
 static uint32_t state;
+static int board_577;
+
+/* An environment word, or `otherwise`. */
+static uint32_t env_word(const char *name, uint32_t otherwise)
+{
+	const char *v = getenv(name);
+
+	return v ? (uint32_t)strtoul(v, NULL, 0) : otherwise;
+}
 
 static void presets(void)
 {
-	static const uint32_t chip_id[RADIO_DIES] = { ADIE_TOP_CHIP_ID_MT7976, ADIE_TOP_CHIP_ID_MT7977,
-						      ADIE_TOP_CHIP_ID_MT7977 };
+	static const char *const id_env[RADIO_DIES] = { "RADIO_SMOKE_CHIP_ID0", "RADIO_SMOKE_CHIP_ID1",
+							"RADIO_SMOKE_CHIP_ID2" };
+	const char *board = getenv("RADIO_SMOKE_BOARD");
+	uint32_t chip_id[RADIO_DIES] = { ADIE_TOP_CHIP_ID_MT7976, ADIE_TOP_CHIP_ID_MT7977, ADIE_TOP_CHIP_ID_MT7977 };
+	uint32_t strap = HW_PREP(CBTOP_PAD_GPIO_ADIE_COMB, CBTOP_PAD_GPIO_ADIE_COMB_677);
 
+	board_577 = board && !strcmp(board, "577");
+	if (board_577) {
+		chip_id[0] = ADIE_CHIP_ID_MT7975;
+		strap = 0x00008400u;	/* docs/boards/w1701k.md */
+	}
 	for (uint32_t die = 0; die < RADIO_DIES; die++) {
-		mock_apreset(die, ADIE_K_TOP, ADIE_TOP_CHIP_ID, chip_id[die]);
+		mock_apreset(die, ADIE_K_TOP, ADIE_TOP_CHIP_ID, env_word(id_env[die], chip_id[die]));
 		for (uint32_t k = 0; k < ADIE_NUM_K_WF; k++) {
 			mock_apreset(die, k, ADIE_SX_DONE, ADIE_SX_DONE_FLAG);
 			mock_apreset(die, k, ADIE_DCOC_DONE, ADIE_DCOC_DONE_FLAG);
 		}
 	}
-	mock_preset(MT7996_CBTOP_HW_REV, CBTOP_HW_REV_E2);
-	mock_preset(MT7996_CBTOP_PAD_GPIO, HW_PREP(CBTOP_PAD_GPIO_ADIE_COMB, CBTOP_PAD_GPIO_ADIE_COMB_677));
+	mock_preset(MT7996_CBTOP_HW_REV, env_word("RADIO_SMOKE_HW_REV", CBTOP_HW_REV_E2));
+	mock_preset(MT7996_CBTOP_PAD_GPIO, env_word("RADIO_SMOKE_STRAP", strap));
 	mock_preset(MT7996_CBTOP_XO_STA, HW_PREP(CBTOP_XO_STA_READY, CBTOP_XO_STA_READY_VAL));
 	/* As reset leaves it: transmit and receive both disabled. A mock that starts the word at 0
 	 * shows a read-modify-write that keeps "transmit enabled" as readily as one that keeps it
@@ -113,6 +139,10 @@ static int radio(const char *eeprom, int steps)
 	mock_open("-");
 	mock_eeprom(eeprom);
 	presets();
+	if (steps < 0) {
+		step("xo_id", RADIO_STEP_XO_ID, 0);
+		return mock_finish();
+	}
 	if (steps) {
 		step("patch_init", RADIO_STEP_PATCH_INIT, 0);
 		step("pool", RADIO_STEP_POOL, 0);
@@ -138,12 +168,15 @@ static int radio(const char *eeprom, int steps)
 	command("rate", RADIO_OP_RATE, 0, stock[0].bw, 0, 0);
 	command("capture", RADIO_OP_CAPTURE, 0, stock[0].bw, 0, 0);
 	command("dcoc", RADIO_OP_DCOC, 0, 0, 0, 0);
+	if (board_577)
+		command("select", RADIO_OP_SELECT, 0, 0, 0, 0);
 	command("select", RADIO_OP_SELECT, 1, 0, 0, 0);
 	return mock_finish();
 }
 
 static int rfctl(int argc, char **argv, int rc_code)
 {
+	radio_bands = env_word("RADIO_SMOKE_BANDS", 0);
 	if (rc_code >= 0) {
 		radio_cal.rc_code[0] = (uint32_t)rc_code;
 		radio_cal.rc_valid = 1u << 0;
@@ -183,9 +216,9 @@ int main(int argc, char **argv)
 		return rfctl(argc - 2, argv + 2, atoi(argv[1] + 9));
 	if (argc >= 2 && !strcmp(argv[1], "rfctl-uncal"))
 		return rfctl(argc - 2, argv + 2, -1);
-	if (argc != 3 || (strcmp(argv[2], "steps") && strcmp(argv[2], "commands"))) {
-		fprintf(stderr, "usage: radio_smoke EEPROM steps|commands, or radio_smoke rfctl A B C ...\n");
+	if (argc != 3 || (strcmp(argv[2], "steps") && strcmp(argv[2], "commands") && strcmp(argv[2], "xo_id"))) {
+		fprintf(stderr, "usage: radio_smoke EEPROM steps|commands|xo_id, or radio_smoke rfctl A B C ...\n");
 		return 2;
 	}
-	return radio(argv[1], !strcmp(argv[2], "steps"));
+	return radio(argv[1], !strcmp(argv[2], "xo_id") ? -1 : !strcmp(argv[2], "steps"));
 }
