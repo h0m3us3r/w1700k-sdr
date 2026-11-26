@@ -393,6 +393,12 @@
  *           in five on another unit's two MT7977s [measured]), as it
  *           does at a new lock. This is the least that switches them: the
  *           synthesizer and the other chains are left alone
+ * Band 0 of a W1701K with its MT7975 brought up (stage on) takes every
+ * command in that die's own form (firmware/radio/rfctl.h, hw/adie/mt7975.h):
+ * TUNE 2400..2500 MHz, never RF_UNLOCKED; HOLD within MT7975_HOLD_REACH_MHZ
+ * of its lock (ours, experimental); REPHASE b = chain 0..3, on its pair
+ * 0x1e4 / 0x1e8; FILTER its bandwidth-class words (320 MHz the 160 MHz
+ * row); TRIM chains 0, 2 and 3; STATUS and LOCKS its own words
  * res: MT7996_PROBE_CTL_OK; RF_UNLOCKED (TUNE); or a failure code | the
  * failing op of the expansion << 8 (MT7996_PROBE_CTL_STATUS_*), with BAD_OP
  * when our WM has not published its builder and BAD_ARG when it refuses
@@ -435,6 +441,15 @@
  *             chain's ADIE_RX_BW, then every chain's RXGAIN
  *     LOCKS   the SX status of bands 0, 1 and 2, then their ADIE_SX_VTMON
  *     BAND    ICAP0 CR9 before, 0 three times (the CR8 writes), CR9 after
+ *   Band 0's MT7975:
+ *     TUNE, HOLD  k 0 0xd7c (done word), 0xd70, 0xd74, 0xd78
+ *     FILTER  every chain's 0x160, then 0xb04, 0xb00, 0xe2c (16)
+ *     TRIM    chain 0's 0xe20 as written, chain 1's read, chains 2, 3's
+ *             as written
+ *     STATUS  k 0 0xc6c (INT), 0xc70 (VT), 0xd7c, 0xd70, every chain's
+ *             0x160, every chain's 0xb00, every chain's RXGAIN (16)
+ *     LOCKS   band 0's 0xd7c and 0xd70 in the places of its status and
+ *             ADIE_SX_VTMON
  */
 #define MT7996_PROBE_CTL_RF_BASE          0x0090fe40u
 #define MT7996_PROBE_CTL_RF_LO            (MT7996_PROBE_CTL_RF_BASE + 0x00u)	/* Hz [31:0] */
