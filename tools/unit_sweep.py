@@ -9,7 +9,8 @@ configures the band and sample rate, starts the stream under one packing, reads 
 from the host's ring, and stops it. The modes: every band at every sample rate with the packing
 the controller picks for the link; on one band, every other packing that fits the link at each
 rate; and the 6 GHz band's 640/2 capture: of the bands the board brings up (on the W1701K
-the 5 and 6 GHz bands; its 2.4 GHz band is not available). A rate that no packing fits on the
+the 5 and 6 GHz bands; its 2.4 GHz band, an MT7975, only where the configuration asks for it,
+"mt7975": "on", and the unit's load brought it up; see bands_to_sweep). A rate that no packing fits on the
 link (320 Msps below 5 Gbit/s) is a mode too: it passes when the controller refuses it and says what the link
 would have to carry. Any other mode passes when
 
@@ -58,6 +59,24 @@ def reduced(packing):
 
 REFUSED = 'refused'     # in place of a packing: a rate the link cannot carry, which must be refused
 TOO_MUCH = 'more than the link carries: to be refused'
+
+
+def bands_to_sweep(radio, stage='none'):
+    """The bands whose modes run, and {band: why} of those left out: the bands the unit's load
+    brought up (`radio`, the controller's state['radio']), but band 0 where it is a W1701K's MT7975
+    (radio['mt7975']) and the configuration does not ask for it (`stage`, config.mt7975, not 'on'):
+    that die runs only behind the key that brings it up."""
+    up, left = [b for b in sorted(radio['bands_up']) if b in BAND_NAME], {}
+    for band in sorted(set(BAND_NAME) - set(up)):
+        left[band] = 'is not available on this board'
+    if 0 in left and stage == 'on':
+        left[0] = ("is not up: the configuration asks for its MT7975 (\"mt7975\": \"on\"), and the unit's load "
+                   'did not bring it up; `w1700k load` does')
+    if 0 in up and radio.get('mt7975') and stage != 'on':
+        up.remove(0)
+        left[0] = ('is the W1701K\'s MT7975, which this configuration does not ask for ("mt7975": "on"); '
+                   'the unit was loaded with it up')
+    return tuple(up), left
 
 
 def chosen_for(rate, link_mbps, piece, second=None, senders_second=True):
@@ -274,9 +293,9 @@ def main():
         except StreamError as error:
             print(f'unit_sweep: export.second is not used: {error}')
     senders_second = Controller._sender_second(cfg.export) is not None
-    bands = tuple(ctl.state()['radio']['bands_up'])
-    for band in sorted(set(BAND_NAME) - set(bands)):
-        print(f'unit_sweep: band {band} ({BAND_NAME[band]}) is not available on this board: its modes are left out')
+    bands, left = bands_to_sweep(ctl.state()['radio'], cfg.mt7975)
+    for band, why in left.items():
+        print(f'unit_sweep: band {band} ({BAND_NAME[band]}) {why}: its modes are left out')
     todo = [m for m in modes(link, cfg.export.piece, second, senders_second, bands) +
             two_channel_modes(link, cfg.export.piece, second, senders_second, bands)
             if not args.only or args.only in m[0]]
