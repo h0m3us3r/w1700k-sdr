@@ -339,11 +339,19 @@
  * EPA, 16 words, without EPA 32 words (+0xfc30..+0xfcac: MT7996_PHY_TXCAL_TBL(band, i) with
  * i 0..31, two 16-word halves). AdieSel 5 (another die type, not on this board) writes
  * MT7996_PHY_DFE_FCB_PAT_CFG5 and 32 words (0x04050607 / 0x00010203 x 8, 0x0c0d0e0f /
- * 0x08090a0b x 8) without EPA on base 2,407,000 kHz; not ported. [static][measured] */
+ * 0x08090a0b x 8) without EPA on base 2,407,000 kHz (MT7996_PHY_TXCAL_TBL_MT7975: the W1701K's WM
+ * 0xe00b9634..0xe00b984e, emulated; nothing with EPA). [static][measured: the MT7976 / MT7977 rows] */
 #define MT7996_PHY_TXCAL_TBL_MT7976 { \
 	0x0a0b0c0du, 0x07070809u, 0x0a0b0c0du, 0x07070809u, 0x0a0b0c0du, 0x07070809u, \
 	0x0a0b0c0du, 0x07070809u, 0x0a0b0c0du, 0x07070809u, 0x03040e0fu, 0x00000102u, \
 	0x03040506u, 0x00000102u, 0x03040506u, 0x00000102u }
+#define MT7996_PHY_TXCAL_TBL_MT7975 { \
+	0x04050607u, 0x00010203u, 0x04050607u, 0x00010203u, 0x04050607u, 0x00010203u, \
+	0x04050607u, 0x00010203u, 0x04050607u, 0x00010203u, 0x04050607u, 0x00010203u, \
+	0x04050607u, 0x00010203u, 0x04050607u, 0x00010203u, \
+	0x0c0d0e0fu, 0x08090a0bu, 0x0c0d0e0fu, 0x08090a0bu, 0x0c0d0e0fu, 0x08090a0bu, \
+	0x0c0d0e0fu, 0x08090a0bu, 0x0c0d0e0fu, 0x08090a0bu, 0x0c0d0e0fu, 0x08090a0bu, \
+	0x0c0d0e0fu, 0x08090a0bu, 0x0c0d0e0fu, 0x08090a0bu }
 #define MT7996_PHY_TXCAL_TBL_MT7977_EPA { \
 	0x03040505u, 0x00000102u, 0x03040505u, 0x00000102u, 0x03040505u, 0x00000102u, \
 	0x03040505u, 0x00000102u, 0x03040505u, 0x00000102u, 0x03040505u, 0x00000102u, \
