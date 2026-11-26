@@ -694,6 +694,14 @@ class FakeDevice:
         self.filter[0] = min(rf.FILTER_CODE[b], 3)
         return self._rf_block(0, 36, mt7975_filter_words(self.filter[0]))
 
+    def _mt7975_trim(self, b, c):
+        """TRIM: the code on chains 0, 2 and 3, chain 1's word as its own calibration left it."""
+        if b > 31:
+            return CTL_BAD_ARG, CTL_BAD_ARG
+        self.trim[0] = b
+        written = MT7975_RCCAL_REST & ~0x11F00 | b << 8 | 0x10000
+        return self._rf_block(0, 4, [written, MT7975_RCCAL_REST, written, written])
+
     def _mt7975_status(self, b, c):
         """STATUS: k 0's INT (its strobe reads 0) and VT words, done and band code words, every
         chain's 0x160 and 0xb00, every chain's gain word."""
@@ -704,7 +712,7 @@ class FakeDevice:
         outs = [nf & 0x3FFFFFFF, 8 * (lo // 1_000_000) + 1] + self._mt7975_words() + words[:4] + words[8:12]
         return self._rf_block(0, 16, outs + [self.gain.get(0, 0)] * 4)
 
-    MT7975_FORMS = {rf.RF_FILTER: _mt7975_filter, rf.RF_STATUS: _mt7975_status}
+    MT7975_FORMS = {rf.RF_FILTER: _mt7975_filter, rf.RF_STATUS: _mt7975_status, rf.RF_TRIM: _mt7975_trim}
 
     def _mt7975_words(self):
         """Band 0's MT7975 synthesizer as read now: its done word and its VCO band code word."""

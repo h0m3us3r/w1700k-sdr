@@ -82,9 +82,9 @@ static int band_ok(uint32_t band)
 /* Band 0 on with the W1701K's MT7975 (radio.h radio_mt7975 at RADIO_MT7975_ON): GAIN and BAND are
  * D-die words and serve it as any band; TUNE and LOCKS have an MT7975 form (LOCKS: the done word,
  * whose MT7975_SX_DONE_FLAG is the only lock indication MediaTek uses, and the VCO band code word,
- * in place of the status and the tuning voltage), and so have FILTER (its bandwidth-class words)
- * and STATUS (those words), on its own registers (mt7975.h); HOLD, REPHASE and TRIM name MT7976
- * registers and refuse it. */
+ * in place of the status and the tuning voltage), and so have FILTER (its bandwidth-class words),
+ * STATUS (those words) and TRIM (its RC code), on its own registers (mt7975.h); HOLD and REPHASE
+ * name MT7976 registers and refuse it. */
 static int band_mt7975(uint32_t band)
 {
 	return band_ok(band) && band == MT7975_DIE && radio_is_mt7975(MT7975_DIE);
@@ -753,10 +753,28 @@ uint32_t rfctl_filter(uint32_t band, uint32_t mhz, struct rfctl_op *ops, uint32_
 	return done(&p);
 }
 
+/* The MT7975's TRIM (mt7975.h MT7975_RCTRIM_SKIP_BANK): in chain order, the code with [16] on
+ * k 0, k 2 and k 3 as the RC calibration writes it there, and k 1's word read (the measuring
+ * bank: its code is its own measurement's). [not run on a unit] */
+static uint32_t mt7975_trim(uint32_t code, struct prog *p)
+{
+	if (code > MT7975_RCTRIM_CODE_MAX)
+		return 0;
+	for (uint32_t k = 0; k < MT7975_NUM_CHAINS; k++)
+		if (k == MT7975_RCTRIM_SKIP_BANK)
+			ar(p, MT7975_DIE, ADIE_K_WF(k), MT7975_RCCAL);
+		else
+			armw(p, MT7975_DIE, ADIE_K_WF(k), MT7975_RCCAL, MT7975_RCCAL_CODE | MT7975_RCCAL_SW,
+			     HW_PREP(MT7975_RCCAL_CODE, code) | MT7975_RCCAL_SW);
+	return done(p);
+}
+
 uint32_t rfctl_trim(uint32_t band, uint32_t code, struct rfctl_op *ops, uint32_t max)
 {
 	struct prog p = { ops, 0, max };
 
+	if (band_mt7975(band))
+		return mt7975_trim(code, &p);
 	if (!band_7677(band) || code > ADIE_RCTRIM_CODE_MAX)
 		return 0;
 	for (uint32_t k = 0; k < chains[band]; k++)

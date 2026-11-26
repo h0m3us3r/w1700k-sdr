@@ -437,7 +437,9 @@ def set_filter(session, band, mhz):
 
 
 def set_trim(session, band, code):
-    """Filter RC trim 0..31 on every chain (larger is a lower corner): every chain's trim word."""
+    """Filter RC trim 0..31 on every chain (larger is a lower corner): every chain's trim word.
+    Band 0's MT7975: on chains 0, 2 and 3, where its RC calibration writes the code; chain 1's
+    word is read, not written (its measuring bank: mt7975.h MT7975_RCTRIM_SKIP_BANK)."""
     if not 0 <= code <= 31:
         raise ValueError('trim code 0..31')
     return rf_command(session, RF_TRIM, band, code)[1]

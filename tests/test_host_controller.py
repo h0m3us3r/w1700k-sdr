@@ -1801,6 +1801,12 @@ class W1701KWithItsMT7975(ControllerTest):
         self.ctl.configure(1, sample_rate=80 * self.M)
         self.assertEqual([o for o in self.dev.rf_ops if o[0] == rf.RF_FILTER], [(rf.RF_FILTER, 1, 80, 0)], 'band 1 as before')
 
+    def test_trim_takes_it(self):
+        """TRIM: chains 0, 2 and 3, chain 1's word read."""
+        self.loaded(0)
+        self.assertEqual(self.ctl.trim(7), [0x0CE10700, 0x0CE01000, 0x0CE10700, 0x0CE10700])
+        self.assertEqual(self.dev.rf_ops, [(rf.RF_TRIM, 0, 7, 0)])
+
     def test_gain_takes_it_and_band_1_is_as_before(self):
         self.loaded(0)
         self.ctl.gain(lna=2, lpf=9)
@@ -1818,8 +1824,7 @@ class W1701KWithItsMT7975(ControllerTest):
         """Refused with a sentence, nothing sent, nothing changed; a tune that locks again runs."""
         self.loaded(0)
         relocks = self.ctl.state()['rf']['relocks']
-        for call, said in ((lambda: self.ctl.trim(7), f'^trim {self.MT7975}, and our firmware has no TRIM for it yet$'),
-                           (lambda: self.ctl.rephase(), f'^rephase {self.MT7975}, and our firmware has no REPHASE for it '
+        for call, said in ((lambda: self.ctl.rephase(), f'^rephase {self.MT7975}, and our firmware has no REPHASE for it '
                                                         'yet$'),
                            (lambda: self.ctl.tune(2_440_000_000, 'keep'), f'^a tune with the lock kept {self.MT7975}, '
                                                                           'and our firmware has no HOLD for it yet$')):
