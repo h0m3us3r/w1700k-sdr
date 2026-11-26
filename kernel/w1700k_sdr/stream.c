@@ -3,10 +3,11 @@
  * mt7996-stream DEVICE --seconds S [--idle-ms N] [--go ADDR VALUE]
  *               [--stop ADDR VALUE] [--threads N] [--touch]
  *               [--data BYTES FILE] [--wrap] [--meta FILE] [--snap SLICES FILE]
- *               [--export IF SRC_IP DST_IP DST_MAC PORT] [--ports N]
- *               [--drain-ms N] [--export-cpu N] [--cpu N]
- *               [--send SRC_IP DST_IP PORT] [--format BITS] [--piece BYTES]
+ *               [--export IF SRC_IP DST_IP DST_MAC PORT [--link MBPS] [--queue N]]...
+ *               [--ports N] [--drain-ms N] [--export-cpu N] [--cpu N]
+ *               [--send SRC_IP DST_IP PORT]... [--format BITS] [--piece BYTES]
  *               [--datagram BYTES] [--senders N] [--split]
+ * mt7996-stream DEVICE --info
  *
  * One stream through the 1 GiB stream ring. The main thread runs the driver's
  * pump (STREAM_RX) for up to S seconds; the driver writes the go word to the
@@ -26,7 +27,18 @@
  *
  * --export sends every slice as UDP from IF (see the uapi header); --ports
  * cycles the source port over N values from PORT, --drain-ms lets the export
- * catch up after pumping, --export-cpu pins the export thread.
+ * catch up after pumping, --export-cpu pins the export thread. Given twice,
+ * on two ports, the driver's export sends by both at once
+ * (W1700K_SDR_EXPORT_PLAN): each datagram by the port that has used the least
+ * of its link's time. --link after an --export says what that path's far end
+ * takes, Mbit/s, where that is less than its port's speed; --queue puts its
+ * datagrams in another of its port's transmit queues (0 without it). Both are
+ * for an export by two ports.
+ *
+ * --info opens the device, prints one `info` line (the driver's ABI version
+ * and capabilities) and exits: for a controller to ask whether the driver and
+ * this tool export by two ports. A tool older than that answers with its
+ * usage.
  *
  * --send does the same from this process instead, through UDP sockets (one
  * copy, and the ordinary network stack): --senders threads (default 2, at
@@ -39,6 +51,12 @@
  * header, up to BYTES of UDP payload (the path's MTU less 28). --piece splits
  * every slice into datagrams of at most BYTES of it (256..8192), for a path
  * without jumbo frames; a slice's pieces share a source port, in order.
+ * --send given twice is two paths, two ports of the unit (the routing table
+ * says which, by the destinations): each sender's sockets are on each path in
+ * turn, so successive batches leave by successive paths. A path whose far end
+ * is not to be reached (no route, the port down, its neighbour silent) hands
+ * the rest of its batch to the next socket, on the other path, and is counted
+ * (`rerouted`); by one path such a datagram is an error, as it always was.
  *
  * --split (with --export and --send --format 14) is for a stream whose radio
  * reduces 10 of every 16 chunks itself (the split schedule: 320 Msps on a link
@@ -121,7 +139,7 @@ struct reader {
 
 struct sender {
 	pthread_t tid;
-	uint64_t slices, reduced, datagrams, lapped, errors, busy;
+	uint64_t slices, reduced, datagrams, lapped, errors, busy, rerouted;
 	uint32_t max_lag;	/* the furthest behind the device it took a completion */
 	int fds[SEND_PORTS_MAX];
 	uint32_t fd_count, fd_next;
@@ -139,9 +157,10 @@ struct batch {
 	_Alignas(16) uint8_t data[SEND_SLICES][IQ_REDUCE_MAX_BYTES + IQ_REDUCE_SLACK];
 };
 
+#define SEND_PATHS 2U		/* --send given twice: two ports of the unit, taken in turn */
 struct send_options {
-	struct in_addr src, dst;
-	uint32_t port, ports, format, piece, datagram, senders;
+	struct in_addr src[SEND_PATHS], dst[SEND_PATHS];
+	uint32_t port[SEND_PATHS], paths, ports, format, piece, datagram, senders;
 	int set, split;
 };
 
@@ -149,9 +168,12 @@ struct options {
 	double seconds;
 	uint32_t idle_ms, threads, data_cap, pump_cpu, snap_slices, ports;
 	const char *data_path, *meta_path, *snap_path;
-	int touch, wrap, export_set, cpu_set;
+	int touch, wrap, export_set, cpu_set, info;
+	uint32_t exports;	/* --export given so many times */
+	int planned;		/* --link or --queue given */
 	struct send_options send;
 	struct w1700k_sdr_stream_rx req;
+	struct w1700k_sdr_export_plan plan;	/* with a second --export */
 };
 
 static const struct w1700k_sdr_stream_ring *ring;
@@ -173,10 +195,12 @@ static int usage(void)
 	fprintf(stderr,
 		"usage: mt7996-stream DEVICE --seconds S [--idle-ms N] [--go ADDR VALUE]\n"
 		"       [--stop ADDR VALUE] [--threads N] [--touch] [--data BYTES FILE] [--wrap]\n"
-		"       [--meta FILE] [--snap SLICES FILE] [--export IF SRC_IP DST_IP DST_MAC PORT]\n"
+		"       [--meta FILE] [--snap SLICES FILE]\n"
+		"       [--export IF SRC_IP DST_IP DST_MAC PORT [--link MBPS] [--queue N]] (at most twice)\n"
 		"       [--ports N] [--drain-ms N] [--export-cpu N] [--cpu N]\n"
-		"       [--send SRC_IP DST_IP PORT] [--format 16|14|8|7] [--piece BYTES]\n"
-		"       [--datagram BYTES] [--senders N] [--split]\n");
+		"       [--send SRC_IP DST_IP PORT] (at most twice) [--format 16|14|8|7] [--piece BYTES]\n"
+		"       [--datagram BYTES] [--senders N] [--split]\n"
+		"       mt7996-stream DEVICE --info\n");
 	return 2;
 }
 
@@ -250,12 +274,20 @@ static void send_pause(long ns)
 	nanosleep(&t, NULL);
 }
 
-/* The batch to one socket; the next batch takes the next source port. A full
- * device queue refuses a datagram (IP_RECVERR): it is offered again.
+/* A send error that says the path's far end is not to be reached by it. */
+static int send_unreachable(int err)
+{
+	return err == ENETUNREACH || err == ENETDOWN || err == EHOSTUNREACH || err == EHOSTDOWN;
+}
+
+/* The batch to one socket; the next batch takes the next source port (and by
+ * two paths the other path). A full device queue refuses a datagram
+ * (IP_RECVERR): it is offered again. By two paths, one whose far end is not to
+ * be reached hands the rest of the batch to the next socket, once.
  */
 static void send_flush(struct sender *s, struct batch *b)
 {
-	int fd = s->fds[s->fd_next++ % s->fd_count], n;
+	int fd = s->fds[s->fd_next++ % s->fd_count], n, moved = 0;
 	uint32_t at = 0;
 
 	while (at < b->count) {
@@ -266,6 +298,10 @@ static void send_flush(struct sender *s, struct batch *b)
 		} else if (errno == ENOBUFS || errno == EAGAIN) {
 			s->busy++;
 			send_pause(SEND_BUSY_NS);
+		} else if (sending.paths > 1 && !moved && send_unreachable(errno)) {
+			s->rerouted++;
+			fd = s->fds[s->fd_next++ % s->fd_count];
+			moved = 1;
 		} else if (errno != EINTR) {
 			s->errors++;	/* this datagram is not sent */
 			at++;
@@ -567,34 +603,48 @@ static void steer_threads(uint32_t cpu, int all)
 	closedir(proc);
 }
 
-/* Sender `index`'s sockets: every senders-th source port from PORT + index. */
+/* One socket of a path, from its source port PORT + `port`. */
+static int send_socket(uint32_t path, uint32_t port)
+{
+	struct sockaddr_in from = { .sin_family = AF_INET, .sin_addr = sending.src[path] };
+	struct sockaddr_in to = { .sin_family = AF_INET, .sin_addr = sending.dst[path],
+				  .sin_port = htons((uint16_t)sending.port[path]) };
+	int one = 1, pmtu = IP_PMTUDISC_DO, sndbuf = SEND_SNDBUF, fd;
+
+	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return -1;
+	from.sin_port = htons((uint16_t)(sending.port[path] + port));
+	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+	/* No fragments: a slice too long for the path is an error (--piece). */
+	if (setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &pmtu, sizeof(pmtu)) ||
+	    setsockopt(fd, IPPROTO_IP, IP_RECVERR, &one, sizeof(one)) ||
+	    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) ||
+	    bind(fd, (struct sockaddr *)&from, sizeof(from)) ||
+	    connect(fd, (struct sockaddr *)&to, sizeof(to))) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+/* Sender `index`'s sockets: every senders-th source port from PORT + index, on
+ * each path in turn, so that successive batches leave by successive paths.
+ */
 static int send_open(struct sender *s, uint32_t index)
 {
-	struct sockaddr_in from = { .sin_family = AF_INET, .sin_addr = sending.src };
-	struct sockaddr_in to = { .sin_family = AF_INET, .sin_addr = sending.dst,
-				  .sin_port = htons((uint16_t)sending.port) };
-	int one = 1, pmtu = IP_PMTUDISC_DO, sndbuf = SEND_SNDBUF, fd;
-	uint32_t port;
+	uint32_t port, path;
+	int fd;
 
-	for (port = index; port < sending.ports || !s->fd_count; port += sending.senders) {
-		if (s->fd_count == SEND_PORTS_MAX || sending.port + port > 0xffff)
-			break;
-		fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-		if (fd < 0)
-			return -1;
-		from.sin_port = htons((uint16_t)(sending.port + port));
-		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
-		/* No fragments: a slice too long for the path is an error (--piece). */
-		if (setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &pmtu, sizeof(pmtu)) ||
-		    setsockopt(fd, IPPROTO_IP, IP_RECVERR, &one, sizeof(one)) ||
-		    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) ||
-		    bind(fd, (struct sockaddr *)&from, sizeof(from)) ||
-		    connect(fd, (struct sockaddr *)&to, sizeof(to))) {
-			close(fd);
-			return -1;
+	for (port = index; port < sending.ports || !s->fd_count; port += sending.senders)
+		for (path = 0; path < sending.paths; path++) {
+			if (s->fd_count == SEND_PORTS_MAX || sending.port[path] + port > 0xffff)
+				return s->fd_count ? 0 : -1;
+			fd = send_socket(path, port);
+			if (fd < 0)
+				return -1;
+			s->fds[s->fd_count++] = fd;
 		}
-		s->fds[s->fd_count++] = fd;
-	}
 	return s->fd_count ? 0 : -1;
 }
 
@@ -738,20 +788,43 @@ static int parse(int argc, char **argv, struct options *o)
 				return -1;
 			o->snap_path = argv[++i];
 		} else if (!strcmp(a, "--export") && left >= 5) {
-			if (export_target(argv + i + 1, &req->export))
+			/* Once, or twice on two ports: the second is the plan's path 1. */
+			if (o->exports == W1700K_SDR_EXPORT_PATHS ||
+			    export_target(argv + i + 1, o->exports ? &o->plan.second : &req->export))
 				return -1;
+			o->exports++;
 			i += 5;
+		} else if ((!strcmp(a, "--link") || !strcmp(a, "--queue")) && left >= 1) {
+			/* Of the --export before it. */
+			if (!o->exports || client_u32(argv[++i], &value))
+				return -1;
+			if (a[2] == 'l') {
+				if (!value || value > W1700K_SDR_EXPORT_LINK_MAX)
+					return -1;
+				o->plan.link_mbps[o->exports - 1] = value;
+			} else {
+				if (value > 0xffff)
+					return -1;
+				o->plan.queue[o->exports - 1] = (uint16_t)value;
+			}
+			o->planned = 1;
 		} else if (!strcmp(a, "--ports") && left >= 1) {
 			if (client_u32(argv[++i], &o->ports) || !o->ports || o->ports > 256)
 				return -1;
 		} else if (!strcmp(a, "--send") && left >= 3) {
-			if (inet_pton(AF_INET, argv[i + 1], &o->send.src) != 1 ||
-			    inet_pton(AF_INET, argv[i + 2], &o->send.dst) != 1 ||
-			    client_u32(argv[i + 3], &o->send.port) || !o->send.port ||
-			    o->send.port > 0xffff)
+			const uint32_t path = o->send.paths;
+
+			if (path == SEND_PATHS ||
+			    inet_pton(AF_INET, argv[i + 1], &o->send.src[path]) != 1 ||
+			    inet_pton(AF_INET, argv[i + 2], &o->send.dst[path]) != 1 ||
+			    client_u32(argv[i + 3], &o->send.port[path]) || !o->send.port[path] ||
+			    o->send.port[path] > 0xffff)
 				return -1;
+			o->send.paths++;
 			o->send.set = 1;
 			i += 3;
+		} else if (!strcmp(a, "--info")) {
+			o->info = 1;
 		} else if (!strcmp(a, "--format") && left >= 1) {
 			if (client_u32(argv[++i], &o->send.format) || !iq_reduce_bytes(o->send.format))
 				return -1;
@@ -786,8 +859,18 @@ static int parse(int argc, char **argv, struct options *o)
 			return -1;
 		}
 	}
+	if (o->info)
+		return argc == 3 ? 0 : -1;	/* DEVICE --info, and nothing else */
 	if (o->export_set && !req->export.ifindex)
 		return -1;
+	/* By two ports, another port than the first; --link and --queue are for that alone. */
+	if (o->exports == W1700K_SDR_EXPORT_PATHS) {
+		if (o->plan.second.ifindex == req->export.ifindex)
+			return -1;
+		o->plan.paths = W1700K_SDR_EXPORT_PATHS;
+	} else if (o->planned) {
+		return -1;
+	}
 	/* Either the driver's export or the senders carry the stream; --split has both, the
 	 * export the short completions and the senders the raw ones at 14 bits. */
 	if (o->send.split ? !o->send.set || !req->export.ifindex || o->send.format != 14 || o->send.piece
@@ -799,6 +882,7 @@ static int parse(int argc, char **argv, struct options *o)
 	if (o->ports && !req->export.ifindex && !o->send.set)
 		return -1;
 	req->export.src_ports = req->export.ifindex ? (uint16_t)o->ports : 0;
+	o->plan.second.src_ports = req->export.src_ports;
 	o->send.ports = o->ports ? o->ports : 1;
 	if (!o->send.senders)
 		o->send.senders = 2;
@@ -897,6 +981,24 @@ static uint64_t dump_from(const struct options *o, const struct w1700k_sdr_strea
 	return wrap - half;
 }
 
+/* --info: the driver's ABI version and capabilities, as a controller asks for them before it
+ * exports by two ports. */
+static int print_info(const char *path)
+{
+	struct w1700k_sdr_info info;
+	int fd = client_open(path, O_RDONLY, W1700K_SDR_CAP_STREAM_RX);
+
+	if (fd < 0)
+		return 1;
+	memset(&info, 0, sizeof(info));
+	if (ioctl(fd, W1700K_SDR_GET_INFO, &info))
+		return client_fail("GET_INFO");
+	close(fd);
+	printf("{\"at\":\"info\",\"abi_version\":%" PRIu32 ",\"capabilities\":%" PRIu32 "}\n",
+	       info.abi_version, info.capabilities);
+	return fflush(stdout) ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
 	static struct options o;
@@ -913,17 +1015,23 @@ int main(int argc, char **argv)
 
 	if (argc < 2 || parse(argc, argv, &o))
 		return usage();
+	if (o.info)
+		return print_info(argv[1]);
 	reader_count = o.threads;
 	touch_payload = o.touch;
 	snap_slices = o.snap_slices;
 	snap_path = o.snap_path;
 	sending = o.send;
-	fd = client_open(argv[1], O_RDWR, W1700K_SDR_CAP_STREAM_RX);
+	fd = client_open(argv[1], O_RDWR, W1700K_SDR_CAP_STREAM_RX |
+			 (o.plan.paths ? W1700K_SDR_CAP_EXPORT_PLAN : 0));
 	if (fd < 0)
 		return 1;
 	memset(&geometry, 0, sizeof(geometry));	/* timeout 0: geometry only */
 	if (ioctl(fd, W1700K_SDR_STREAM_RX, &geometry) || !geometry.slices)
 		return client_fail("STREAM_RX geometry");
+	/* For the stream below, on this descriptor: the driver keeps it for this file's next one. */
+	if (o.plan.paths && ioctl(fd, W1700K_SDR_EXPORT_PLAN, &o.plan))
+		return client_fail("EXPORT_PLAN");
 	map_bytes = geometry.header_bytes + (size_t)geometry.slices * geometry.slice_bytes;
 	map = mmap(NULL, map_bytes, PROT_READ, MAP_SHARED, fd, 0);
 	if (map == MAP_FAILED)
@@ -963,6 +1071,9 @@ int main(int argc, char **argv)
 	if (rc && err == EINVAL && o.send.split)
 		fprintf(stderr, "the driver refused --split: install the module of this build "
 			"(W1700K_SDR_EXPORT_SHORT)\n");
+	if (rc && err == EINVAL && o.plan.paths)
+		fprintf(stderr, "the driver refused the export by two ports: each port must be up, "
+			"Ethernet, with scatter-gather, an MTU that takes a slice and the queue asked for\n");
 	atomic_store(&pumping, 0);
 	if (o.cpu_set && o.send.set)
 		steer_threads(o.pump_cpu, 1);
@@ -984,6 +1095,7 @@ int main(int argc, char **argv)
 		sent.lapped += senders[i].lapped;
 		sent.errors += senders[i].errors;
 		sent.busy += senders[i].busy;
+		sent.rerouted += senders[i].rerouted;
 		sent.max_lag = senders[i].max_lag > sent.max_lag ? senders[i].max_lag : sent.max_lag;
 	}
 	end = req->first_seq + req->buffers;
@@ -1001,11 +1113,12 @@ int main(int argc, char **argv)
 	       ",\"dump_from_seq\":%" PRIu64 ",\"dumped\":%d"
 	       ",\"export\":{\"result\":%" PRId32 ",\"slices\":%" PRIu64 ",\"busy\":%" PRIu64
 	       ",\"unsent\":%" PRIu64 ",\"last_ns\":%" PRIu64 ",\"max_lag\":%" PRIu32
-	       ",\"inflight_max\":%" PRIu32 "}"
+	       ",\"inflight_max\":%" PRIu32 ",\"paths\":%" PRIu32 "}"
 	       ",\"send\":{\"senders\":%" PRIu32 ",\"format\":%" PRIu32 ",\"piece\":%" PRIu32
 	       ",\"datagram\":%" PRIu32
 	       ",\"slices\":%" PRIu64 ",\"reduced\":%" PRIu64 ",\"datagrams\":%" PRIu64
-	       ",\"lapped\":%" PRIu64 ",\"errors\":%" PRIu64 ",\"busy\":%" PRIu64 ",\"max_lag\":%" PRIu32 "}"
+	       ",\"lapped\":%" PRIu64 ",\"errors\":%" PRIu64 ",\"busy\":%" PRIu64 ",\"max_lag\":%" PRIu32
+	       ",\"paths\":%" PRIu32 ",\"rerouted\":%" PRIu64 "}"
 	       ",\"split\":{\"on\":%d,\"shift_writes\":%" PRIu32 ",\"shift_errors\":%" PRIu32
 	       ",\"shift_last\":%" PRIu32 ",\"shift_lowest\":%" PRIu32 ",\"shift_highest\":%" PRIu32 "}}\n",
 	       err, req->result, (uint64_t)req->buffers, req->malformed, (uint64_t)req->bytes,
@@ -1016,9 +1129,11 @@ int main(int argc, char **argv)
 	       start, from, dumped, req->export_result, (uint64_t)req->export_slices,
 	       (uint64_t)req->export_busy, (uint64_t)req->export_unsent,
 	       (uint64_t)req->export_last_ns, req->export_max_lag, req->export_inflight_max,
+	       req->export.ifindex ? (o.plan.paths ? o.plan.paths : 1) : 0,
 	       o.send.set ? o.send.senders : 0, o.send.format, o.send.piece, o.send.datagram,
 	       sent.slices,
 	       sent.reduced, sent.datagrams, sent.lapped, sent.errors, sent.busy, sent.max_lag,
+	       o.send.paths, sent.rerouted,
 	       o.send.split, shifting.writes, shifting.errors, shifting.last, shifting.lowest,
 	       shifting.highest);
 	munmap(map, map_bytes);
