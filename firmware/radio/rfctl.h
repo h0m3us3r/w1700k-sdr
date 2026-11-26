@@ -16,8 +16,8 @@
  * bands 1 and 2: MT7977, LO 4.65..7.41 GHz, SX in k 4, 4 and 5 chains. A band that is off on this
  * board (radio.h radio_bands: the W1701K's band 0, an MT7975) is refused by every builder, and
  * rfctl_locks leaves it out. The W1701K's band 0 with its MT7975 brought up (radio_mt7975 at
- * RADIO_MT7975_ON) takes LOCKS, GAIN and BAND, and each command marked "MT7975:" below in that
- * die's own form (hw/adie/mt7975.h); the others refuse it.
+ * RADIO_MT7975_ON) takes every command, each in that die's own form (hw/adie/mt7975.h): below,
+ * "MT7975:".
  *
  * A builder returns the number of ops written; 0 when it refuses its arguments or the program does
  * not fit `max` (RFCTL_MAX_OPS fits every program).
@@ -45,6 +45,8 @@
  *     0 unless hz is within the band's reach (probe_page.h RF_HOLD_REACH) of the LO it last locked
  *     at and, on an MT7977, is on that LO's side of the ratio split. Then the D-die words
  *     that follow the LO, the settling time, and rfctl_tune's health reads and frequency note.
+ *     MT7975 (ours, experimental): the SX mailbox word, VT, then INT with its load strobe, within
+ *     mt7975.h MT7975_HOLD_REACH_MHZ; the D-die words, the settling time, TUNE's health reads.
  * rfctl_rephase(band, chain)  The chain's block enables under software control (ADIE_CHAIN_OVR),
  *     receiving, off, and back to the D-die's control: its LO path starts again, in either of
  *     its two phases against the other chains (probe_page.h REPHASE).

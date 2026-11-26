@@ -982,10 +982,8 @@ class MT7975Stages(unittest.TestCase):
                           (o[1] & 3 or o[1] >> 12 & 15 not in (0, 1, 2, 3, 15) or o[1] >> 16)],
                          'die 0 alone, aligned, k 0..3 and TOP only')
         self.assertEqual(len([o for o in ops if o[0] & 0xFF == rf.APOLL]), 12, 'three rounds of the done poll on each chain')
-        for p in (gain, band, filt, status, trim, rephase):
+        for p in (gain, band, hold, rephase, filt, trim, status):
             self.assertEqual(p['res'], 0)
-        for p in (hold,):              # no MT7975 form yet: refused
-            self.assertEqual(p['res'], CTL_BAD_ARG)
         self.assertEqual([tuple(o) for o in locks['ops']],
                          [rf.ar(rf.reg(0, 0, 0xD7C)), rf.ar(rf.reg(1, 4, 0xCA4)), rf.ar(rf.reg(2, 4, 0xCA4)),
                           rf.ar(rf.reg(0, 0, 0xD70)), rf.ar(rf.reg(1, 4, 0xCD1)), rf.ar(rf.reg(2, 4, 0xCD1))])
@@ -1082,6 +1080,94 @@ class MT7975Stages(unittest.TestCase):
             self.assertEqual((p['res'], p['out'], p['check']), (0, 0, 0xFFFFFFFF))
         self.assertFalse((0x0003FBCB | 0x80000000) & (0x01F80004 | 1 << 28 | 1 << 29), 'no transmit block or detector')
         self.assertEqual(self.rfctl((rf.RF_REPHASE, 4, 0))[0]['res'], CTL_BAD_ARG)
+
+    def test_hold_moves_its_frequency_words_alone_within_4_mhz_of_the_lock(self):
+        """HOLD on the MT7975 (ours): the SX mailbox word, VT and the INT word with its load strobe
+        (the words a TUNE to the same LO writes), 500 us, TUNE's four health reads; nothing of the
+        lock step. Within 4 MHz of where the band last locked (not of its last LO) and of TUNE's
+        range; refused with no lock."""
+        m = 1_000_000
+        tune, hold, there = self.rfctl((rf.RF_TUNE, 2437 * m, 0), (rf.RF_HOLD, 2440_500_000, 0), (rf.RF_TUNE, 2440_500_000, 0))
+        words = {r: [o[2] for o in there['ops'] if o[0] == rf.AW and o[1] == rf.reg(0, 0, r)][-1] for r in (0xC6C, 0xC70)}
+        self.assertEqual([tuple(o) for o in hold['ops']],
+                         [rf.w32(0x8300FC00, 2_440_500), rf.aw(rf.reg(0, 0, 0xC70), words[0xC70]),
+                          rf.aw(rf.reg(0, 0, 0xC6C), words[0xC6C]), rf.delay(500)] +
+                         [rf.ar(rf.reg(0, 0, r)) for r in (0xD7C, 0xD70, 0xD74, 0xD78)])
+        self.assertTrue(words[0xC6C] >> 31, 'the load strobe')
+        self.assertEqual((hold['res'], hold['out'], hold['check']), (0, 4, 0xFFFFFFFF))
+        self.assertEqual(hold['lo'] | hold['lo_hi'] << 32, radio.actual_lo(0, 2_440_500_000, mt7975=True))
+        self.assertEqual(self.rfctl((rf.RF_HOLD, 2440 * m, 0))[0]['res'], CTL_BAD_ARG, 'never locked')
+        # (the lock's LO is the one its words give, 2437000008 Hz, and the reach allows 1 kHz for that)
+        self.assertEqual(radio.actual_lo(0, 2437 * m, mt7975=True), 2437 * m + 8)
+        res = [p['res'] for p in self.rfctl(
+            (rf.RF_TUNE, 2437 * m, 0), (rf.RF_HOLD, 2441 * m, 0), (rf.RF_HOLD, 2433 * m, 0), (rf.RF_HOLD, 2441 * m + 1009, 0),
+            (rf.RF_HOLD, 2433 * m - 993, 0), (rf.RF_HOLD, 2441 * m, 0), (rf.RF_HOLD, 2442 * m, 0),   # 1 from the LO, 5 from the lock
+            (rf.RF_TUNE, 2402 * m, 0), (rf.RF_HOLD, 2400 * m, 0), (rf.RF_HOLD, 2399 * m, 0),
+            (rf.RF_TUNE, 2498 * m, 0), (rf.RF_HOLD, 2500 * m, 0), (rf.RF_HOLD, 2501 * m, 0))]
+        self.assertEqual(res, [0, 0, 0, CTL_BAD_ARG, CTL_BAD_ARG, 0, CTL_BAD_ARG, 0, 0, CTL_BAD_ARG, 0, 0, CTL_BAD_ARG])
+        self.assertEqual(rf.MT7975_HOLD_REACH_HZ, 4 * m, 'the host says what the unit does')
+
+    GUARD_CHECK = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include "guard.h"
+/* argv[1]: the radio state word (hex); stdin: "reg read value" per A-die transaction (hex, 0/1,
+ * hex); stdout: "denied" or "run" per line, by ctl_die_off_denied as the interpreter judges every
+ * A-die transaction of an RF program (stream/ctl.h ctl_adie). */
+int main(int argc, char **argv)
+{
+	unsigned reg, read, value, state = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 16) : 0;
+
+	while (scanf("%x %u %x", &reg, &read, &value) == 3)
+		puts(ctl_die_off_denied(reg, (int)read, value, state) ? "denied" : "run");
+	return 0;
+}
+'''
+    # radio_cmd.h: a W1701K brought up with its MT7975 on, band 0 set up and captured
+    STATE_7975_ON = (0x2663866F & ~(1 << 17)) | STATE_MT7975 | 1 << 4 | 1 << 8 | 1 << 20 | 1 << 24
+
+    def test_the_guard_runs_every_op_of_every_mt7975_program(self):
+        """Every A-die transaction of every MT7975 program, judged as the interpreter judges RF
+        programs (stream/guard.h ctl_die_off_denied with the MT7975 on): none denied. Each
+        read-modify-write's write is the word it computes from die 0's power-on image as the
+        programs before it left it. The judge is live: a transmit template write is denied."""
+        tool = Path(self.tmp.name) / 'die_guard'
+        source = Path(self.tmp.name) / 'die_guard.c'
+        source.write_text(self.GUARD_CHECK)
+        subprocess.run([CC, '-std=c11', '-O2', '-Wall', '-Wno-unused-function', f'-I{ROOT / "include"}',
+                        f'-I{ROOT / "firmware" / "stream"}', '-o', str(tool), str(source)], check=True)
+        m = 1_000_000
+        commands = [(rf.RF_TUNE, 2437 * m, 0), (rf.RF_HOLD, 2440 * m, 0), (rf.RF_GAIN, 2, 9), (rf.RF_GAIN, rf.RF_GAIN_AGC, 0),
+                    (rf.RF_TRIM, 7, 0), (rf.RF_STATUS, 0, 0), (rf.RF_LOCKS, 0, 0), (rf.RF_BAND, 0, 0)]
+        commands += [(rf.RF_FILTER, mhz, 0) for mhz in (20, 40, 80, 160, 320)] + [(rf.RF_REPHASE, k, 0) for k in range(4)]
+        die = {}
+        for line in (DATA / 'die0-por.txt').read_text().splitlines():
+            if line and not line.startswith('#'):
+                k, index, value = line.split()
+                die[rf.reg(0, 15 if k == 'f' else int(k), int(index, 16))] = int(value, 16)
+        transactions = []
+        for p in self.rfctl(*commands):
+            self.assertEqual(p['res'], 0)
+            for op, a, b, c in p['ops']:
+                code = op & 0xFF
+                if code in (rf.AR, rf.APOLL):
+                    transactions.append((a, 1, 0))
+                elif code == rf.AW:
+                    transactions.append((a, 0, b))
+                    die[a] = b
+                elif code == rf.ARMW:
+                    die[a] = (die.get(a, 0) & ~b) | c
+                    transactions += [(a, 1, 0), (a, 0, die[a])]
+                else:
+                    self.assertIn(code, (rf.W32, rf.RMW32, rf.R32, rf.DELAY), 'no SAR, no other A-die op')
+        self.assertGreater(len(transactions), 250)
+        lines = ''.join(f'{a:x} {r} {v:x}\n' for a, r, v in transactions + [(rf.reg(0, 0, 0x1D8), 0, 0)])
+        out = subprocess.run([str(tool), f'{self.STATE_7975_ON:x}'], input=lines, capture_output=True, text=True,
+                             check=True).stdout.split()
+        self.assertEqual(out[-1], 'denied', 'the transmit template')
+        denied = [f'{"AR" if r else "AW"} {a:#x} {v:#x}' for (a, r, v), verdict in zip(transactions, out) if verdict != 'run']
+        self.assertEqual(denied, [])
+        self.assertEqual(len(out), len(transactions) + 1)
 
 
 if __name__ == '__main__':
