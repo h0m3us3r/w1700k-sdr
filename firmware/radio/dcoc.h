@@ -21,6 +21,13 @@
  * about 890 / 1,420 / 1,770 A-die transactions on band 0 / 1 / 2 plus the engines' poll reads
  * (~0.1 s), and per item a band gate and PHY reset pulse (about 20 us each). A save read that
  * fails stops the run before that chain is touched (RADIO_ERR_HW).
+ *
+ * The W1701K's band 0, its MT7975 brought up to RADIO_MT7975_ON (hw/adie/mt7975_dcoc.h): the same
+ * items on k 0..3 with MediaTek's MT7975 bodies and this die's save list, 768 A-die transactions
+ * with the polls satisfied at their first reads, and the fine engine's 1.5 ms wait per chain. No
+ * range check: MediaTek's reads the MT7976's result rows there, so dcoc_fail[0] stays 0. Ours: a
+ * chain whose saved state words hold a transmit bit is not touched (HAL_FAIL_STATE, arg its
+ * HAL_AREG; RADIO_ERR_HW). [not run on a unit]
  */
 #ifndef RADIO_DCOC_H
 #define RADIO_DCOC_H

@@ -20,9 +20,19 @@
  * bit-3 backup and restore (431 / 219 A-die registers, 430 D-die words, ARB_SCR x3), replaced by
  * our save of what the bodies change (hw/adie/dcoc.h ADIE_DCOC_SAVE_*). Two dead reads (MT7977:
  * TOP 0x744 in the FEM helper; MT7976: TOP 0x070 before its write) are not made.
+ *
+ * The W1701K's MT7975 (die 0, band 0; hw/adie/mt7975_dcoc.h, the stock WM's bodies WM 0xe004e00c /
+ * WM 0xe004e48e) runs the same two items with the same tail on its own map, from stage ON: its
+ * chain state in 0x1e4 / 0x1e8, the engine at 0xad8..0xaf4, 0x09c, 0xbd4, 0xbe8, the step override
+ * 0x768, no TOP word, no FEM or bandwidth-class branch, the tail's words 0x1f0 / 0x1f4 in place of
+ * 0x031 / 0x032. MediaTek's result read and write-back on this die name the MT7976's rows (most of
+ * them unaligned there): left out with the backup, so its codes are neither checked nor replaced
+ * and dcoc_fail stays 0 for it.
  */
 #include "hw/adie/adie.h"
 #include "hw/adie/dcoc.h"
+#include "hw/adie/mt7975.h"
+#include "hw/adie/mt7975_dcoc.h"
 #include "hw/adie/mt7976.h"
 #include "hw/adie/mt7977.h"
 #include "hw/adie/rfmodes.h"
@@ -48,9 +58,11 @@ static const struct save_ent save_77[] = { ADIE_DCOC_SAVE_MT7977(SAVE_ENT) };
 static const struct save_ent save_77_sx[] = { ADIE_DCOC_SAVE_MT7977_SX(SAVE_ENT) };
 static const struct save_ent save_76[] = { ADIE_DCOC_SAVE_MT7976(SAVE_ENT) };
 static const struct save_ent save_76_sx[] = { ADIE_DCOC_SAVE_MT7976_SX(SAVE_ENT) };
+static const struct save_ent save_75[] = { MT7975_DCOC_SAVE(SAVE_ENT) };
+static const struct save_ent save_75_sx[] = { MT7975_DCOC_SAVE_SX(SAVE_ENT) };
 #define SAVE_MAX	NELEM(save_77)
-_Static_assert(NELEM(save_77_sx) <= SAVE_MAX && NELEM(save_76) <= SAVE_MAX && NELEM(save_76_sx) <= SAVE_MAX,
-	       "save list sizes");
+_Static_assert(NELEM(save_77_sx) <= SAVE_MAX && NELEM(save_76) <= SAVE_MAX && NELEM(save_76_sx) <= SAVE_MAX &&
+	       NELEM(save_75) <= SAVE_MAX && NELEM(save_75_sx) <= SAVE_MAX, "save list sizes");
 
 struct row {
 	uint16_t idx;
@@ -63,11 +75,13 @@ static const struct row step_rows[] = { ADIE_DCOC_STEP_ROWS(ROW) };
 
 static const uint8_t steps_77[] = ADIE_DCOC_STEPS_MT7977;
 static const uint8_t steps_76[] = ADIE_DCOC_STEPS_MT7976;
+static const uint8_t steps_75[] = MT7975_DCOC_STEPS;
 
 struct dcoc {
 	uint32_t band, die, wf;
 	uint32_t sx;		/* the die's SX bank */
 	uint32_t mt7977;
+	uint32_t mt7975;	/* the W1701K's die 0 (mt7975_dcoc.h) */
 	uint32_t gn;		/* MediaTek's calibration group != 0: not the 2.4 GHz group */
 	uint32_t epa;		/* P[6]: EEPROM 0x196 + band [1] */
 	uint32_t cls;		/* RX bandwidth class the bodies calibrate at */
@@ -364,6 +378,78 @@ static void step_mt7976(const struct dcoc *c)
 	tail_mt7976(c, e90);
 }
 
+/* MT7975 head of both bodies (WM 0xe004e03a.. / 0xe004e4c6..), 2.4 GHz and the synthesizer in
+ * k 0 (P[0] = P[2] = 0): the chain under software control in state `sw`, 0x204 [10:9], 0x160
+ * [29] = 0, 0x060 [15], (fine) 0xae4 [7:4], the synthesizer's 0xc38 [31:30], 0x950 [30:29] = 0,
+ * and on the other chains the state's [7:6] cleared. */
+static void head_mt7975(const struct dcoc *c, uint32_t sw, int fine)
+{
+	uint32_t w = c->wf;
+
+	wr(c, w, MT7975_CHAIN_STATE_SW, sw);
+	set(c, w, MT7975_CHAIN_STATE_OVR, MT7975_DCOC_OVR_SW);
+	set(c, w, MT7975_CHAIN_204, MT7975_DCOC_204_ON);
+	clr(c, w, MT7975_CHAIN_160, MT7975_160_SX);
+	set(c, w, MT7975_DCOC_060, MT7975_DCOC_060_2G4);
+	if (fine)
+		fld(c, w, MT7975_DCOC_SETUP2, MT7975_DCOC_SETUP2_G0, MT7975_DCOC_SETUP2_G0_VAL);
+	fld(c, c->sx, MT7975_CHAIN_C38, MT7975_C38_HI, MT7975_DCOC_C38_SX);
+	clr(c, w, MT7975_CHAIN_950, MT7975_950_F30_29);
+	if (w != MT7975_K_SX)		/* MediaTek: WF != 0 */
+		clr(c, w, MT7975_CHAIN_STATE_SW, MT7975_DCOC_SW_LO);
+}
+
+/* WM 0xe004e00c: one coarse conversion, its codes kept in 0xadc, then the fine engine. */
+static void fine_mt7975(const struct dcoc *c)
+{
+	uint32_t w = c->wf, a, b;
+
+	head_mt7975(c, MT7975_DCOC_SW_FINE, 1);
+	wr(c, w, MT7975_DCOC_MODE, MT7975_DCOC_MODE_COARSE);
+	set(c, w, MT7975_DCOC_COARSE, MT7975_DCOC_COARSE_START);
+	poll3(c, MT7975_DCOC_DC_RB, MT7975_DCOC_DC_RB_BUSY, 0);
+	a = rd(c, w, MT7975_DCOC_DC_RB);
+	b = rd(c, w, MT7975_DCOC_DC_RB);
+	clr(c, w, MT7975_DCOC_COARSE, MT7975_DCOC_COARSE_START);	/* after the reads, unlike the MT7976 */
+	set(c, w, MT7975_DCOC_COARSE, MT7975_DCOC_COARSE_APPLY);
+	fld(c, w, MT7975_DCOC_COARSE, MT7975_DCOC_COARSE_CODE_B, HW_GET(MT7975_DCOC_DC_RB_CODE_B, b));
+	fld(c, w, MT7975_DCOC_COARSE, MT7975_DCOC_COARSE_CODE_A, HW_GET(MT7975_DCOC_DC_RB_CODE_A, a));
+	wr(c, w, MT7975_DCOC_MODE, MT7975_DCOC_MODE_FINE);
+	wr(c, w, MT7975_DCOC_START0, MT7975_DCOC_START_CODES);
+	wr(c, w, MT7975_DCOC_START1, MT7975_DCOC_START_CODES);
+	wr(c, w, MT7975_DCOC_START2, MT7975_DCOC_START_CODE);
+	set(c, w, MT7975_DCOC_FINE, MT7975_DCOC_FINE_B15);
+	fld(c, w, MT7975_DCOC_FINE, MT7975_DCOC_FINE_MODE, MT7975_DCOC_FINE_MODE_DC);
+	clr(c, w, MT7975_DCOC_FINE, MT7975_DCOC_FINE_B17);
+	set(c, w, MT7975_DCOC_FINE, MT7975_DCOC_FINE_START);
+	hal_udelay(MT7975_DCOC_FINE_WAIT_US);
+	poll3(c, MT7975_DCOC_DONE, MT7975_DCOC_DONE_STEP, 0);
+	clr(c, w, MT7975_DCOC_FINE, MT7975_DCOC_FINE_START);
+	wr(c, w, MT7975_DCOC_MODE, MT7975_DCOC_MODE_REST);
+	clr(c, w, MT7975_DCOC_COARSE, MT7975_DCOC_COARSE_APPLY);
+	clr(c, c->sx, MT7975_CHAIN_C38, MT7975_C38_HI);
+}
+
+/* WM 0xe004e48e: one coarse conversion per gain step, 4..0, in the receive state. */
+static void step_mt7975(const struct dcoc *c)
+{
+	uint32_t w = c->wf, i;
+
+	head_mt7975(c, MT7975_DCOC_SW_STEP, 0);
+	clr(c, w, MT7975_DCOC_COARSE, MT7975_DCOC_COARSE_APPLY);
+	clr(c, w, MT7975_DCOC_COARSE, MT7975_DCOC_COARSE_1918);
+	clr(c, w, MT7975_DCOC_COARSE, MT7975_DCOC_COARSE_1716);
+	set(c, w, MT7975_DCOC_STEP, MT7975_DCOC_STEP_EN);
+	set(c, w, MT7975_DCOC_214, MT7975_DCOC_214_MODE);
+	for (i = 0; i < NELEM(steps_75); i++) {
+		fld(c, w, MT7975_DCOC_STEP, MT7975_DCOC_STEP_IDX, steps_75[i]);
+		set(c, w, MT7975_DCOC_COARSE, MT7975_DCOC_COARSE_START);
+		poll3(c, MT7975_DCOC_DC_RB, MT7975_DCOC_DC_RB_BUSY, 0);
+		clr(c, w, MT7975_DCOC_COARSE, MT7975_DCOC_COARSE_START);
+	}
+	clr(c, c->sx, MT7975_CHAIN_C38, MT7975_C38_HI);
+}
+
 /* ------------------------------------------------------------------ save, tail, restore */
 
 static void save(struct dcoc *c)
@@ -462,16 +548,22 @@ static void tail(const struct dcoc *c, uint32_t fine)
 	uint32_t nrows = fine ? NELEM(fine_rows) : NELEM(step_rows);
 	uint32_t d4d0 = MT7996_PHY_WFCOMM_D4D0(c->band), w = c->wf, bad, i, n;
 
-	bad = check(c, rows, nrows, fine);
+	/* The MT7975: MediaTek's result read names the MT7976's rows (mt7975_dcoc.h): no check. */
+	bad = c->mt7975 ? 0 : check(c, rows, nrows, fine);
 	/* V:e0048b26: every lane [8n+4] = 1, [8n+3:8n] = 0, from lane 3 down */
 	for (n = MT7996_PHY_WFCOMM_D4D0_LANES; n-- > 0;) {
 		hal_set(d4d0, MT7996_PHY_WFCOMM_D4D0_EN(n));
 		hal_clr(d4d0, MT7996_PHY_WFCOMM_D4D0_SEL(n));
 	}
-	/* V:e00486fc */
-	fld(c, w, ADIE_CALTAIL_031, ADIE_CALTAIL_031_LO, ADIE_CALTAIL_031_LO_VAL);
-	fld(c, w, ADIE_CALTAIL_031, ADIE_CALTAIL_031_HI, ADIE_CALTAIL_031_HI_VAL);
-	fld(c, w, ADIE_CALTAIL_032, ADIE_CALTAIL_032_HI, ADIE_CALTAIL_032_HI_VAL);
+	if (c->mt7975) {	/* WM 0xe003930c, type 5 */
+		fld(c, w, MT7975_CHAIN_1F0, MT7975_DCOC_TAIL_LO, MT7975_DCOC_TAIL_1F0_LO);
+		fld(c, w, MT7975_CHAIN_1F0, MT7975_DCOC_TAIL_HI, MT7975_DCOC_TAIL_1F0_HI);
+		fld(c, w, MT7975_CHAIN_1F4, MT7975_DCOC_TAIL_HI, MT7975_DCOC_TAIL_1F4_HI);
+	} else {		/* V:e00486fc */
+		fld(c, w, ADIE_CALTAIL_031, ADIE_CALTAIL_031_LO, ADIE_CALTAIL_031_LO_VAL);
+		fld(c, w, ADIE_CALTAIL_031, ADIE_CALTAIL_031_HI, ADIE_CALTAIL_031_HI_VAL);
+		fld(c, w, ADIE_CALTAIL_032, ADIE_CALTAIL_032_HI, ADIE_CALTAIL_032_HI_VAL);
+	}
 	/* MediaTek restores its 430 backed-up PHY words here: this is the only one the DCOC changes */
 	hal_wr(d4d0, c->d4d0);
 	gate(c->band);
@@ -484,7 +576,7 @@ static void tail(const struct dcoc *c, uint32_t fine)
 	hal_clr(MT7996_PHY_DSP_EF00(c->band), MT7996_PHY_DSP_EF00_PULSE);
 	hal_udelay(MT7996_PHY_CALEND_US);
 	restore(c);
-	if (!bad)
+	if (!bad)	/* always on the MT7975 */
 		return;
 	for (i = 0; i < nrows; i++)
 		wr(c, w, rows[i].idx, fine ? ADIE_DCOC_F_DEFAULT : ADIE_DCOC_S_DEFAULT);
@@ -496,7 +588,7 @@ static void tail(const struct dcoc *c, uint32_t fine)
 uint32_t dcoc_cal(uint32_t band)
 {
 	struct dcoc c;
-	uint32_t n0 = hal_fail_rec.count, n1, off, code;
+	uint32_t n0 = hal_fail_rec.count, n1, off, code, chains, i;
 
 	if (band >= RADIO_BANDS || radio_band_off(band))
 		return RADIO_ERR_ARG;
@@ -505,22 +597,28 @@ uint32_t dcoc_cal(uint32_t band)
 	c.band = band;
 	c.die = ADIE_DIE_OF_BAND(band);
 	c.mt7977 = radio_is_mt7977(c.die);
+	/* The W1701K's MT7975: die 0, band 0, from stage ON (below it band 0 is off). */
+	c.mt7975 = c.die == MT7975_DIE && radio_is_mt7975(c.die) && radio_mt7975 >= RADIO_MT7975_ON;
 	/* The MT7976 serves band 0 (die 0) here; MediaTek's body also forces its 5 GHz SX
 	 * (MT7976_K_SX5G) when it sits on die 1, which this board does not have. */
-	if (!c.mt7977 && (c.die != ADIE_DIE_MT7976 ||
-			  HW_GET(ADIE_TOP_CHIP_ID_PART, radio_id.chip_id[c.die]) != ADIE_TOP_CHIP_ID_PART_MT7976)) {
+	if (!c.mt7977 && !c.mt7975 && (c.die != ADIE_DIE_MT7976 ||
+				       HW_GET(ADIE_TOP_CHIP_ID_PART, radio_id.chip_id[c.die]) != ADIE_TOP_CHIP_ID_PART_MT7976)) {
 		hal_fail(HAL_FAIL_STATE, radio_id.chip_id[c.die]);
 		return RADIO_ERR_HW;
 	}
-	c.sx = c.mt7977 ? MT7977_K_SX : MT7976_K_SX;
+	c.sx = c.mt7975 ? MT7975_K_SX : c.mt7977 ? MT7977_K_SX : MT7976_K_SX;
 	c.gn = c.mt7977;	/* group 0 is the 2.4 GHz group: the MT7976's band */
 	c.epa = !!(ee8(MT7996_PHY_EE_196(band)) & MT7996_PHY_EE_196_EPA);
 	off = ee8(ADIE_DCOC_EE_OFF);
 	dcoc_fail[band] = 0;
 	if ((off & ADIE_DCOC_EE_OFF_FINE) && (off & ADIE_DCOC_EE_OFF_STEP))
 		return RADIO_OK;
-	for (c.wf = 0; c.wf < MT7996_PHY_BAND_RX_CHAINS(band); c.wf++) {
-		if (c.mt7977) {
+	chains = c.mt7975 ? MT7975_NUM_CHAINS : MT7996_PHY_BAND_RX_CHAINS(band);
+	for (c.wf = 0; c.wf < chains; c.wf++) {
+		if (c.mt7975) {
+			c.list = c.wf == c.sx ? save_75_sx : save_75;
+			c.n = c.wf == c.sx ? NELEM(save_75_sx) : NELEM(save_75);
+		} else if (c.mt7977) {
 			c.list = c.wf == c.sx ? save_77_sx : save_77;
 			c.n = c.wf == c.sx ? NELEM(save_77_sx) : NELEM(save_77);
 		} else {
@@ -531,19 +629,31 @@ uint32_t dcoc_cal(uint32_t band)
 		save(&c);
 		if (hal_fail_rec.count != n1)
 			return RADIO_ERR_HW;	/* never write back a value that was not read */
+		/* Ours: the restore writes the chain-state words back as read, so a chain found with a
+		 * transmit bit in either (nothing of ours writes one) is not touched. */
+		for (i = 0; c.mt7975 && i < c.n; i++)
+			if (c.list[i].role == ADIE_DCOC_W && MT7975_IS_CHAIN_STATE(c.list[i].idx) &&
+			    (c.saved[i] & MT7975_CHAIN_STATE_TX_BITS)) {
+				hal_fail(HAL_FAIL_STATE, HAL_AREG(c.die, c.wf, c.list[i].idx));
+				return RADIO_ERR_HW;
+			}
 		/* The class the channel set wrote; MediaTek calibrates 20 / 40 / 80 MHz channels at the
 		 * 20 MHz class (their records share it) and 160 / 320 MHz at their own. */
 		code = saved_chain(&c, ADIE_RX_BW);
 		c.cls = code <= ADIE_RX_BW_CODE_80MHZ ? ADIE_RX_BW_CODE_20MHZ : code;
 		if (!(off & ADIE_DCOC_EE_OFF_FINE)) {
-			if (c.mt7977)
+			if (c.mt7975)
+				fine_mt7975(&c);
+			else if (c.mt7977)
 				fine_mt7977(&c);
 			else
 				fine_mt7976(&c);
 			tail(&c, 1);
 		}
 		if (!(off & ADIE_DCOC_EE_OFF_STEP)) {
-			if (c.mt7977)
+			if (c.mt7975)
+				step_mt7975(&c);
+			else if (c.mt7977)
 				step_mt7977(&c);
 			else
 				step_mt7976(&c);

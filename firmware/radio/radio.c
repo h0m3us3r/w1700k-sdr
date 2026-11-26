@@ -54,12 +54,6 @@ static uint32_t off_bits(void)
 	return bits;
 }
 
-/* Band b is the MT7975's (the stages' receive-only port): no DCOC (it has no MT7975 port). */
-static int band_mt7975(uint32_t band)
-{
-	return band == 0 && radio_mt7975 && radio_is_mt7975(0);
-}
-
 /* halUmacLibPlePseSysramInit(PLE banks, 0, PSE banks, 1) with the stock boot profile's counts:
  * our patch's layout hook inside it repartitions the pool for the capture (rom_patch.h). */
 static uint32_t pool_layout(uint32_t *state)
@@ -106,7 +100,7 @@ static uint32_t radio_step(uint32_t step, uint32_t arg, uint32_t *state)
 		phy_post_init();
 		return done(state, RADIO_STATE_POST);
 	case RADIO_STEP_DCOC:
-		if (arg >= RADIO_BANDS || radio_band_off(arg) || band_mt7975(arg))
+		if (arg >= RADIO_BANDS || radio_band_off(arg))
 			return RADIO_ERR_ARG;
 		if (!(*state & RADIO_STATE_CHAN(arg)))
 			return RADIO_ERR_ORDER;
@@ -155,7 +149,7 @@ static uint32_t setup(const uint32_t *arg, uint32_t *state)
 	if (res != RADIO_OK)
 		return res;
 	*state |= RADIO_STATE_CHAN(band);
-	if ((arg[3] & RADIO_CHAN_NO_DCOC) || band_mt7975(band))
+	if (arg[3] & RADIO_CHAN_NO_DCOC)
 		return RADIO_OK;
 	return dcoc_cal(band);
 }
@@ -250,7 +244,7 @@ uint32_t radio_command(uint32_t op, const uint32_t *arg, uint32_t *state)
 	case RADIO_OP_RATE:
 		return rate(arg, state);
 	case RADIO_OP_DCOC:
-		if (arg[0] >= RADIO_BANDS || radio_band_off(arg[0]) || band_mt7975(arg[0]))
+		if (arg[0] >= RADIO_BANDS || radio_band_off(arg[0]))
 			return RADIO_ERR_ARG;
 		if (!(*state & RADIO_STATE_CHAN(arg[0])))
 			return RADIO_ERR_ORDER;
