@@ -53,9 +53,9 @@
  *   TOP    the patch init's: the AFE pulse, the TOP init, the trims; band 0 stays off
  *   INIT   band 0's per-band PHY init, die 0's RF init with its RC calibration, the PHY-init
  *          tail's FEM and E90 words; band 0 stays off
- *   ON     band 0 on: SETUP (the receive-only channel set and the MT7975's synthesizer; no DCOC,
- *          which has no MT7975 port), RATE, CAPTURE, SELECT, STREAM, and of the RF commands TUNE,
- *          GAIN and BAND
+ *   ON     band 0 on: SETUP (the receive-only channel set and the MT7975's synthesizer, then its
+ *          DCOC unless RADIO_CHAN_NO_DCOC), DCOC, RATE, CAPTURE, SELECT, STREAM, and of the RF
+ *          commands TUNE, GAIN and BAND
  * The state word then has RADIO_STATE_MT7975, and RADIO_STATE_OFF(0) below ON. With 0, every board
  * is brought up as before. EXPERIMENTAL, not run on a unit.
  */
