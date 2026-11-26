@@ -44,8 +44,8 @@
  * MediaTek does at every boot: a transmit template exists from power-on, and writing it creates
  * no transmit state that was not there [measured POR, static tables]. What selects a template is
  * the D-die's TX / RX control [inferred]; our firmware keeps the MAC's transmit disabled and runs
- * no transmit calibration. Of ours only REPHASE writes 0x1e4 / 0x1e8, with MediaTek's receive
- * values and 0 ("A chain under software control" below). The guard keeps a host's raw program,
+ * no transmit calibration. Of ours only REPHASE and the DCOC write 0x1e4 / 0x1e8, with MediaTek's
+ * receive values and 0 ("A chain under software control" below). The guard keeps a host's raw program,
  * and every RF program, from 0x1d8 and from a transmit bit in the others (stream/guard.h
  * ctl_mt7975_denied).
  *

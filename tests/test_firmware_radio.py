@@ -907,13 +907,17 @@ class MT7975Stages(unittest.TestCase):
     def test_on_sets_band_0_up_with_mediateks_channel_set_and_synthesizer(self):
         """Stage ON: band 0 on (no RADIO_STATE_OFF), SETUP band 0 at 2442 MHz / 160 MHz writes the
         MT7975's channel-set A-die part and its synthesizer as MediaTek's (with our four health
-        reads after it) and the AdieSel-5 FCB words, RATE rewrites the A-die part alone; DCOC of
-        band 0 is refused (no MT7975 port) and SETUP leaves it out; bands 1 and 2 as before."""
+        reads after it) and the AdieSel-5 FCB words, RATE rewrites the A-die part alone; SETUP with
+        its DCOC (commands) and the DCOC step and command run band 0's DCOC (held to MediaTek's in
+        test_firmware_mt7975_dcoc); bands 1 and 2 as before."""
         for mode in ('steps', 'commands'):
             run = self.run_(mode, MT7975_ON)
             r = self.results(run)
             setup = self.segment(run, 'setup', 0)
-            self.assert_mediateks(setup, 'setup')
+            if mode == 'steps':                         # SETUP with RADIO_CHAN_NO_DCOC
+                self.assert_mediateks(setup, 'setup')
+            else:                                       # SETUP with its DCOC: test_firmware_mt7975_dcoc
+                self.assertEqual(die0(setup)[:len(die0(expected('setup')))], die0(expected('setup')))
             fcb = [tuple(int(x, 16) for x in line.split()[1:3]) for line in expected('fcb')]
             writes = [tuple(int(x, 16) for x in line.split()[1:3]) for line in setup if line.startswith('W ')]
             self.assertEqual([w for w in writes if w[0] in {a for a, _ in fcb}], fcb)
@@ -921,7 +925,7 @@ class MT7975Stages(unittest.TestCase):
             self.assertEqual([die0(lines) for lines in rates], [expected('rate-bw40'), expected('rate-bw160')])
             self.assertEqual(r[('setup', 0)]['res'], 0, mode)
             self.assertEqual(r[('capture', 0)]['res'], 0, mode)
-            self.assertEqual(r[('dcoc', 0)]['res'], RADIO_ERR_ARG, mode)
+            self.assertEqual((r[('dcoc', 0)]['res'], r[('dcoc', 0)]['fail']), (0, (0, 0, 0)), mode)
             self.assertFalse(r[('setup', 0)]['state'] & OFF(0))
             self.assertTrue(r[('setup', 0)]['state'] & STATE_MT7975)
             for band in (1, 2):
@@ -929,8 +933,8 @@ class MT7975Stages(unittest.TestCase):
 
     def test_nothing_of_the_stages_can_transmit_or_reach_a_hazard(self):
         """In every stage: the MAC's transmit stays disabled in every ARB_SCR word written; die 0's
-        chain-state words get only RF init's templates (MediaTek's table values) and never the
-        software pair 0x1e4 / 0x1e8; no die-0 index is unaligned or in a bank above k 3; of TOP
+        chain-state templates get only RF init's values (MediaTek's table values) and the software
+        pair 0x1e4 / 0x1e8 (the DCOC's) no transmit bit; no die-0 index is unaligned or in a bank above k 3; of TOP
         0x200..0x2ff only MediaTek's two writes, and no read; no ROM routine but the pool layout."""
         arb = {'820e3000', '820f3000', '830e3000'}
         for stage in (MT7975_TOP, MT7975_INIT, MT7975_ON):
@@ -949,7 +953,9 @@ class MT7975Stages(unittest.TestCase):
                     self.assertEqual(idx % 4, 0, line)
                     if k == 15 and 0x200 <= idx <= 0x2FF:
                         self.assertIn(line, ('AW 0 f 2c4 00000000', 'AW 0 f 2c8 00000072'))
-                    if f[0] == 'AW' and k <= 3 and (0x1D4 <= idx <= 0x1E8 or idx == 0x250):
+                    if f[0] == 'AW' and k <= 3 and idx in (0x1E4, 0x1E8):    # the DCOC's receive states, then 0
+                        self.assertFalse(value & (0x01F80004 | 3 << 28), line)
+                    elif f[0] == 'AW' and k <= 3 and (0x1D4 <= idx <= 0x1E8 or idx == 0x250):
                         self.assertIn((idx, value), ((0x1D8, 0x01F823C5), (0x1D4, 0x001023C5), (0x1DC, 0x0013FBCB)), line)
 
     def rfctl(self, *ops):

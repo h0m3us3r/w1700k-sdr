@@ -55,7 +55,7 @@
  *          tail's FEM and E90 words; band 0 stays off
  *   ON     band 0 on: SETUP (the receive-only channel set and the MT7975's synthesizer, then its
  *          DCOC unless RADIO_CHAN_NO_DCOC), DCOC, RATE, CAPTURE, SELECT, STREAM, and of the RF
- *          commands TUNE, GAIN and BAND
+ *          commands all of them (FILTER, HOLD and REPHASE in the MT7975's own forms)
  * The state word then has RADIO_STATE_MT7975, and RADIO_STATE_OFF(0) below ON. With 0, every board
  * is brought up as before. EXPERIMENTAL, not run on a unit.
  */
