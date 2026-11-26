@@ -12,13 +12,16 @@ reports the stream chunk numbers at its start and end.
 Raw ops (MMIO and A-die SPI reads and writes, delays, polls) stay available on the same mailbox
 for development and register discovery (wm.py read/write/read_rf); regular operation sends only
 RF commands. Band 0's die is an MT7976 (LO 2.08-2.74 GHz), bands 1 and 2 are MT7977
-(LO 4.65-7.41 GHz). On the W1701K band 0's die is an MT7975, which our firmware does not support
-yet: its band is off there, and the firmware refuses every RF command of it.
+(LO 4.65-7.41 GHz). On the W1701K band 0's die is an MT7975: its band is off there, and the
+firmware refuses every RF command of it, unless its bring-up was asked to stage on (BRINGUP's
+argument, wm.RADIO_MT7975). Then TUNE (2400..2500 MHz), GAIN, BAND and LOCKS take it, and HOLD,
+REPHASE, FILTER, TRIM and STATUS, which name MT7976 registers, refuse it; the functions here that
+read it differently take `mt7975` (band 0 is that die, up).
 """
 import json
 import time
 
-from .radio import LO_RANGE
+from .radio import LO_RANGE, lo_range  # noqa: F401 (LO_RANGE: rf.LO_RANGE for the firmware tests)
 from .unit import DEVICE
 
 CTL_BASE = 0x0090F400
@@ -46,6 +49,16 @@ HOLD_SETTLE = 0.25                # s a HOLD's loop is given to settle (30 ms af
 HOLD_POLL = 0.01
 RF_GAIN_AGC = 0xFFFFFFFF
 RF_UNLOCKED = 8                   # an RF op's result: the tune's VCO did not lock
+# Band 0's MT7975 (include/hw/adie/mt7975.h "Synthesizer"). TUNE judges nothing of it (it never
+# answers RF_UNLOCKED there) and its result words are four reads: k 0 0xd7c, 0xd70, 0xd74, 0xd78.
+# LOCKS reads 0xd7c where it reads the other bands' SX status and 0xd70 where it reads their tuning
+# voltage. MT7975_DONE (MT7975_SX_DONE_FLAG, 0xd7c [21]) is the flag MediaTek polls after every
+# tune and the only synthesizer indication its code reads: taken here for the lock. 0xd70 [31:16]
+# fell steadily with the LO on the unit (0x94e5 at 2400 MHz, 0x6559 at 2500) [measured]: reported as
+# its VCO band code, not as a tuning voltage [inferred].
+MT7975_DONE = 1 << 21
+MT7975_BAND_CODE_SHIFT = 16
+NOT_DONE = 3                      # synth_health's flag for band 0's MT7975 with its done flag clear
 RF_BLOCK = CTL_BASE + 0xA40       # LO Hz [31:0], LO Hz [63:32], ops, outs, then the result words
 RF_OUT_MAX = 16
 TOP = 15
@@ -302,15 +315,26 @@ def rf_command(session, command, band=0, b=0, c=0, timeout=2.0):
     return res, words[4:4 + min(words[3], RF_OUT_MAX)], words[0] | words[1] << 32
 
 
-def tune(session, band, f_hz):
+def _tunes(band, f_hz, mt7975):
+    lo, hi = lo_range(band, mt7975)
+    if not lo <= f_hz <= hi:
+        raise ValueError(f'band {band} tunes {lo / 1e9:.2f}-{hi / 1e9:.2f} GHz'
+                         + (' on its MT7975' if mt7975 and band == 0 else ''))
+
+
+def tune(session, band, f_hz, mt7975=False):
     """Retune band's LO to f_hz (the synthesizer presets of its frequency group, INT/FRAC, the VCO
     band search, the locks): the LO the words give, Hz. Raises SynthUnlocked when the VCO does not
-    lock."""
+    lock; on band 0's MT7975 (`mt7975`), where the firmware judges nothing, when the first of its
+    health words has the done flag clear."""
     f_hz = int(f_hz)
-    lo, hi = LO_RANGE[band]
-    if not lo <= f_hz <= hi:
-        raise ValueError(f'band {band} tunes {lo / 1e9:.2f}-{hi / 1e9:.2f} GHz')
+    _tunes(band, f_hz, mt7975)
     res, out, actual = rf_command(session, RF_TUNE, band, f_hz, f_hz >> 32)
+    if mt7975 and band == 0:
+        if not out or not out[0] & MT7975_DONE:
+            raise SynthUnlocked(band, f'its MT7975\'s done flag (0xd7c [21]) is clear after the tune to '
+                                      f'{f_hz / 1e6:.3f} MHz')
+        return actual
     if res == RF_UNLOCKED:
         vco = out[0] & 3
         raise SynthUnlocked(band, f'the VCO did not lock at {f_hz / 1e6:.3f} MHz '
@@ -333,7 +357,7 @@ class HoldLost(CtlError):
         super().__init__(f'band {band}: the lock did not follow to {hz / 1e6:.3f} MHz ({what})')
 
 
-def hold(session, band, f_hz, sleep=time.sleep, bands=BANDS):
+def hold(session, band, f_hz, sleep=time.sleep, bands=BANDS, mt7975=False):
     """Move band's LO to f_hz by its synthesizer's frequency words alone, the lock kept: the LO the
     words give, Hz. A tune locks the synthesizer again, and each lock leaves the band's chains at
     random in one of two phases half a turn apart from each other; this leaves them as they are.
@@ -341,11 +365,13 @@ def hold(session, band, f_hz, sleep=time.sleep, bands=BANDS):
     HoldRefused when the unit will not (f_hz farther than HOLD_REACH_HZ[band] from where it last
     locked, or across 5926 MHz from it, where the synthesizer changes ratio): nothing has changed.
     HoldLost when the loop does not settle, or settles with its tuning voltage outside the window.
-    `bands`: the bands that are up (synth_health)."""
+    `bands`: the bands that are up, and `mt7975` (synth_health). Band 0's MT7975 has no HOLD: it is
+    refused here, before anything is sent."""
     f_hz = int(f_hz)
-    lo, hi = LO_RANGE[band]
-    if not lo <= f_hz <= hi:
-        raise ValueError(f'band {band} tunes {lo / 1e9:.2f}-{hi / 1e9:.2f} GHz')
+    if mt7975 and band == 0:
+        raise HoldRefused("band 0: its MT7975 has no HOLD in our firmware (only the MT7976's and the "
+                          "MT7977's); a tune locks it again")
+    _tunes(band, f_hz, mt7975)
     try:
         _, _, actual = rf_command(session, RF_HOLD, band, f_hz, f_hz >> 32)
     except RFRefused as exc:
@@ -353,7 +379,7 @@ def hold(session, band, f_hz, sleep=time.sleep, bands=BANDS):
                           f'{HOLD_REACH_HZ[band] / 1e6:g} MHz of where it locked{"" if band == 0 else ", and not across 5926 MHz"})') from exc
     waited = 0.0
     while True:
-        flag, vtune = synth_health(session, bands)[band]
+        flag, vtune = synth_health(session, bands, mt7975)[band]
         if not flag or waited >= HOLD_SETTLE:
             break
         sleep(HOLD_POLL)
@@ -399,23 +425,54 @@ def status(session, band):
     return _status(band, rf_command(session, RF_STATUS, band)[1])
 
 
-def synth_health(session, bands=BANDS):
-    """Each band's synthesizer: (its status flag: 0 locked, 1 the VCO too low, 2 too high; its
-    tuning-voltage reading, VTUNE_WINDOW when the loop holds comfortably), by band; None for a band
-    not in `bands`, the bands that are up (LOCKS reads those alone, in band order)."""
+def locks_words(session, bands=BANDS):
+    """LOCKS' two words of each band, (the first, the second) by band; None for a band not in
+    `bands`, the bands that are up (LOCKS reads those alone, in band order: every band's first
+    word, then every band's second)."""
     out, bands = rf_command(session, RF_LOCKS)[1], sorted(bands)
     n = len(bands)
     if len(out) != 2 * n:
         raise CtlError(f'LOCKS read {len(out) // 2} synthesizers, and bands {", ".join(map(str, bands))} are up')
-    health = [None] * len(CHAINS)
+    words = [None] * len(CHAINS)
     for i, b in enumerate(bands):
-        health[b] = (out[i] & 3, out[n + i] >> 12 & 0x1f)
+        words[b] = (out[i], out[n + i])
+    return words
+
+
+def synth_health(session, bands=BANDS, mt7975=False):
+    """Each band's synthesizer: (its status flag: 0 locked, 1 the VCO too low, 2 too high; its
+    tuning-voltage reading, VTUNE_WINDOW when the loop holds comfortably), by band; None for a band
+    not in `bands`, the bands that are up. Band 0 where it is a W1701K's MT7975 (`mt7975`): (0 where
+    its done flag is set, NOT_DONE where not; its VCO band code), which LOCKS reads in those places."""
+    health = []
+    for b, words in enumerate(locks_words(session, bands)):
+        if words is None:
+            health.append(None)
+        elif mt7975 and b == 0:
+            health.append((0 if words[0] & MT7975_DONE else NOT_DONE, words[1] >> MT7975_BAND_CODE_SHIFT))
+        else:
+            health.append((words[0] & 3, words[1] >> 12 & 0x1f))
     return health
 
 
-def synth_locks(session, bands=BANDS):
-    """Whether each band's synthesizer reports lock; None for a band not in `bands`."""
-    return [None if h is None else h[0] == 0 for h in synth_health(session, bands)]
+def synth_locks(session, bands=BANDS, mt7975=False):
+    """Whether each band's synthesizer reports lock (band 0's MT7975: its done flag); None for a
+    band not in `bands`."""
+    return [None if h is None else h[0] == 0 for h in synth_health(session, bands, mt7975)]
+
+
+def mt7975_status(session, bands):
+    """What our firmware reads of band 0's MT7975 (a W1701K's, up; `bands`: the bands that are up):
+    STATUS names MT7976 registers and refuses it, so LOCKS' two words of it, the done word (k 0
+    0xd7c, [21] the done flag) and the VCO band code word (k 0 0xd70, [31:16]). Its filter codes and
+    gain words are not read."""
+    words = locks_words(session, bands)[0]
+    if words is None:
+        raise CtlError('LOCKS read nothing of band 0')
+    done, code = words
+    return {'band': 0, 'die': 'MT7975', 'vco': 'done' if done & MT7975_DONE else 'not done',
+            'done_word': f'{done:#010x}', 'vco_band_code': code >> MT7975_BAND_CODE_SHIFT,
+            'filter_codes': None, 'gain': None}
 
 
 def select_band(session, band):

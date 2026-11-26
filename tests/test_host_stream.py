@@ -3,6 +3,7 @@
 the pump's command line and the producer's result page (stream.py, against probe_page.h)."""
 import struct
 import unittest
+from fractions import Fraction
 
 import host_fake
 from host_fake import ROOT
@@ -42,6 +43,47 @@ class Bands(unittest.TestCase):
             self.assertLessEqual(abs(lo - hz), radio.lo_step(band, hz) / 2 + 1, (band, hz, lo))
         self.assertEqual(radio.actual_lo(0, 2_450_000_000), 2_450_000_000)   # N = 98 exactly
         self.assertEqual(radio.actual_lo(0, 2_442_000_000), 2_441_999_999)   # N = 97.68: the nearest grid point
+
+    def test_the_lo_of_a_w1701ks_mt7975(self):
+        """Band 0 on a W1701K's MT7975 (rfctl.c mt7975_tune): N.F = LO / 30 MHz in Q20, rounded half
+        up, and the LO those words give rounded to the nearest Hz, ties to even, as Python's round
+        rounds the exact quotient; steps of 28.6 Hz. Without `mt7975` band 0 is the MT7976."""
+        def reference(hz):
+            q = (hz * 2 ** 20 + 15_000_000) // 30_000_000
+            return q, round(Fraction(q * 30_000_000, 2 ** 20)), round(q * 30_000_000 / 2 ** 20)
+        for hz in (2_400_000_000, 2_412_000_000, 2_437_000_000, 2_441_000_123, 2_442_000_000, 2_462_000_000,
+                   2_484_000_000, 2_499_999_999, 2_500_000_000) + tuple(range(2_400_000_000, 2_500_000_001, 7_777_777)):
+            q, exact, by_float = reference(hz)
+            self.assertEqual(radio.actual_lo(0, hz, mt7975=True), exact, hz)
+            self.assertEqual(exact, by_float, hz)
+            self.assertLessEqual(abs(exact - hz), 30_000_000 / 2 ** 21 + 1, hz)
+        self.assertEqual(reference(2_437_000_000)[0], 0x513BBBC, "the INT word's N.F the firmware test holds TUNE to")
+        self.assertEqual([radio.actual_lo(0, hz, mt7975=True) for hz in (2_437_000_000, 2_442_000_000, 2_500_000_000)],
+                         [2_437_000_008, 2_441_999_989, 2_499_999_990])
+        # the LO falls half-way between two Hz: to the even one, up and down
+        self.assertEqual(Fraction(reference(2_439_960_924)[0] * 30_000_000, 2 ** 20), Fraction(4_879_921_875, 2))
+        self.assertEqual(radio.actual_lo(0, 2_439_960_924, mt7975=True), 2_439_960_938)
+        self.assertEqual(Fraction(reference(2_440_195_299)[0] * 30_000_000, 2 ** 20), Fraction(4_880_390_625, 2))
+        self.assertEqual(radio.actual_lo(0, 2_440_195_299, mt7975=True), 2_440_195_312)
+        self.assertAlmostEqual(radio.lo_step(0, 2.45e9, mt7975=True), 28.6102, places=4)
+        self.assertEqual(radio.actual_lo(0, 2_442_000_000), 2_441_999_999, 'band 0 is the MT7976 unless told')
+        self.assertEqual(radio.actual_lo(1, 5_530_000_007, mt7975=True), radio.actual_lo(1, 5_530_000_007),
+                         'bands 1 and 2 are not the MT7975')
+
+    def test_the_mt7975_tunes_2400_to_2500_mhz(self):
+        self.assertEqual(radio.lo_range(0, mt7975=True), (2_400_000_000, 2_500_000_000))
+        self.assertEqual([radio.lo_range(b) for b in (0, 1, 2)], [radio.LO_RANGE[b] for b in (0, 1, 2)])
+        self.assertEqual(radio.lo_range(1, mt7975=True), radio.LO_RANGE[1])
+        for hz in (2_400_000_000, 2_442_000_000, 2_500_000_000):
+            self.assertEqual(BandConfig(0, hz, 40_000_000).validate(mt7975=True).lo_hz, hz)
+        for hz in (2_399_999_999, 2_500_000_001, 2_100_000_000, 2_700_000_000):
+            with self.assertRaisesRegex(ValueError, 'band 0 tunes 2.40-2.50 GHz on its MT7975'):
+                BandConfig(0, hz, 40_000_000).validate(mt7975=True)
+        BandConfig(0, 2_100_000_000, 40_000_000).validate()                 # the MT7976 tunes it
+        with self.assertRaisesRegex(ValueError, '640/2 is band 2 only'):
+            BandConfig(0, 2_442_000_000, 320_000_000, 640_000_000).validate(mt7975=True)
+        self.assertEqual(BandConfig(0, 2_442_000_000, 320_000_000).validate(mt7975=True).rate_code, 3)
+        self.assertEqual(BandConfig(2, 6_105_000_000, 320_000_000).validate(mt7975=True).lo_hz, 6_105_000_000)
 
     def test_defaults_and_codes(self):
         self.assertEqual({b: (c.lo_hz, c.sample_rate) for b, c in radio.DEFAULT_BANDS.items()},

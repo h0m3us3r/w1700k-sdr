@@ -58,8 +58,26 @@ BROUGHT_UP = IDENTIFIED | PATCH_INIT | COMMON | POOL | POST | UP | sum(BAND_UP(b
 def brought_up(off=()):
     """BRINGUP's state word on a board whose bands `off` are off (the W1701K's: band 0)."""
     return BROUGHT_UP & ~sum(BAND_UP(b) | RF_UP(b) for b in off) | sum(OFF(b) for b in off)
+
+
+# The W1701K's MT7975 (radio_cmd.h RADIO_MT7975_*, radio.c, patch_init.c identify): a stage above
+# none is refused on a board without one (RADIO_ERR_HW, its failure record HAL_FAIL_ARG and the
+# stage, nothing written), and on the W1701K's adds die 0's steps; band 0 is up from ON.
+MT7975_TOP, MT7975_INIT, MT7975_ON = (wm.RADIO_MT7975[s] for s in ('top', 'init', 'on'))
+HAL_FAIL_ARG = 4                                          # hal.h
+# Its synthesizer's words as our TUNE's health reads and LOCKS read them (mt7975.h "Synthesizer"):
+# the done word k 0 0xd7c (POR 0x40150000, [21] the done flag set after a tune), the VCO band
+# code word 0xd70, [31:16] falling with the LO (0x94e5 at 2400 MHz and 0x6559 at 2500 on the unit).
+MT7975_DONE_WORD, MT7975_NOT_DONE_WORD = 0x40350002, 0x40150000
+
+
+def mt7975_band_code(lo_hz):
+    """The VCO band code 0xd70 [31:16] at an LO, between the two the unit read at the ends."""
+    return round(0x94E5 + (lo_hz / 1e6 - 2400) * (0x6559 - 0x94E5) / 100)
+
+
 RADIO_OP_NAMES = {code: name for name, code in wm.RADIO_OPS.items()}
-ARITY = {'selftest': 0, 'identify': 0, 'bringup': 0, 'setup': 4, 'step': 2, 'capture': 2, 'select': 1,
+ARITY = {'selftest': 0, 'identify': 0, 'bringup': 1, 'setup': 4, 'step': 2, 'capture': 2, 'select': 1,
          'stream': 1, 'rate': 2, 'dcoc': 1}
 EE_BUFFER = 0xE0100000            # where our WM's radio_ee lands in CRAM (any address will do)
 RF_BUILD = 0xE0050000             # its RF command builder
@@ -100,6 +118,7 @@ class FakeDevice:
         self.radio_commands = []          # (name, args) per radio command our WM took
         self.radio_failures = {}          # name -> (res, fail code, fail arg): its next command fails so
         self.bands_off = set()            # the board's bands its bring-up leaves off: {0} is the W1701K's 577
+        self.mt7975 = 0                   # the MT7975 stage our WM's identification took (a 577 board's; 0 until)
         self.channels = {}                # band -> (LO Hz, bw class) of its SETUP, the class after a RATE
         # where each band's VCO locks (unit A's dies, 2026-10-11): the controller's probe finds it
         self.lock_span = {0: (2_080_781_250, 2_748_046_875), 1: (4_646_562_500, 7_509_048_461),
@@ -178,13 +197,33 @@ class FakeDevice:
         self.mem, self.wm_up, self.wa_up = {}, False, False
         self.stream_packing, self.route_armed, self.icap_band = None, False, None
         self.dsp_loaded = False
+        self.mt7975 = 0
+
+    def off(self):
+        """The bands that are off as our WM has them now: the board's, but band 0 of a 577 board
+        whose MT7975 was brought up to ON."""
+        return self.bands_off - {0} if self.mt7975 >= MT7975_ON else set(self.bands_off)
+
+    def is_mt7975(self, band):
+        """Band 0 of a 577 board with its MT7975 on (radio.c / rfctl.c band_mt7975)."""
+        return band == 0 and 0 in self.bands_off and self.mt7975 >= MT7975_ON
+
+    def identified(self, stage):
+        """The identification's outcome for an MT7975 stage: None where it takes it, else the
+        failure (res, fail code, fail arg) of a stage asked of a board without an MT7975 or above
+        ON; the state bits it sets."""
+        if stage > MT7975_ON or stage and 0 not in self.bands_off:
+            return (RADIO_ERR_HW, HAL_FAIL_ARG, stage), 0
+        self.mt7975 = stage
+        return None, sum(OFF(b) for b in self.off()) | (wm.STATE_MT7975 if stage else 0)
 
     def ready(self, band=1):
         """The radio as a load leaves it: up, every band set up with its capture path, ICAP
         listening to `band`. What a STREAM wants to find."""
-        up = [b for b in range(3) if b not in self.bands_off]
-        self.set_st('radio_state', brought_up(self.bands_off) | sum(CHAN(b) | CAPTURE(b) for b in up) |
-                    wm.STATE_SELECTED[band])
+        off = self.off()
+        up = [b for b in range(3) if b not in off]
+        self.set_st('radio_state', brought_up(off) | sum(CHAN(b) | CAPTURE(b) for b in up) |
+                    (wm.STATE_MT7975 if self.mt7975 else 0) | wm.STATE_SELECTED[band])
         self.icap_band = band
 
     def boot_wm(self):
@@ -272,7 +311,8 @@ class FakeDevice:
             if res is not None:                           # else acknowledged when the stream ends
                 self._radio_ack(res)
         else:
-            self._radio_ack(self._command(name, args))
+            out = self._command(name, args)
+            self._radio_ack(*out) if isinstance(out, tuple) else self._radio_ack(out)
 
     def _radio_ack(self, res, fail_code=0, fail_arg=0):
         self.set_st('radio_res', res)
@@ -283,22 +323,37 @@ class FakeDevice:
         self.set_st('radio_ack', self.st('radio_req'))
 
     def _command(self, name, args):
-        """radio.c's radio_command: the result, the state word updated on success."""
+        """radio.c's radio_command: the result, the state word updated on success; a failure with
+        its record as (result, fail code, fail arg)."""
         state, a = self.st('radio_state'), args
         if name == 'selftest':
             return wm.RADIO_SELFTEST_MAGIC
-        off = sum(OFF(b) for b in self.bands_off)
-        if name in ('setup', 'rate', 'dcoc', 'capture', 'select') and a[0] in self.bands_off:
+        if name in ('setup', 'rate', 'dcoc', 'capture', 'select') and a[0] in self.off():
             return RADIO_ERR_ARG                      # a band that is off on this board
+        if name == 'dcoc' and self.is_mt7975(a[0]):
+            return RADIO_ERR_ARG                      # no DCOC of the MT7975
         if name == 'identify':
             state |= IDENTIFIED
         elif name == 'bringup':
-            state = brought_up(self.bands_off)
+            self.set_st('radio_state', 0)
+            failed, bits = self.identified(a[0])
+            if failed:
+                return failed
+            state = brought_up(self.off()) | bits
+            if 0 in self.bands_off and MT7975_INIT <= self.mt7975 < MT7975_ON:
+                state |= BAND_UP(0) | RF_UP(0)        # band 0's PHY and die 0's RF init, the band still off
         elif name == 'step':
             steps = {v: k for k, v in wm.RADIO_STEPS.items()}
             step, arg = steps.get(a[0]), a[1]
-            if step in ('band', 'rf_init', 'dcoc') and arg in self.bands_off:
+            initialised = arg == 0 and 0 in self.bands_off and self.mt7975 >= MT7975_INIT   # radio_band_init
+            if (step in ('band', 'rf_init') and arg in self.off() and not initialised
+                    or step == 'dcoc' and (arg in self.off() or self.is_mt7975(arg))):
                 return RADIO_ERR_ARG
+            off = sum(OFF(b) for b in self.off())
+            if step in ('patch_init', 'xo_id'):
+                failed, off = self.identified(arg)
+                if failed:
+                    return failed
             need, bits = {'patch_init': (0, IDENTIFIED | PATCH_INIT | off), 'xo_id': (0, IDENTIFIED | off), 'pool': (0, POOL),
                           'common': (PATCH_INIT, COMMON), 'band': (COMMON, BAND_UP(arg)),
                           'rf_init': (PATCH_INIT, RF_UP(arg)), 'post': (COMMON, POST),
@@ -311,14 +366,16 @@ class FakeDevice:
         elif name == 'setup':
             band, lo, hi, bwf = a
             hz = hi << 32 | lo
-            if band > 2 or bwf & 0xFF > (3 if band == 0 else 4) or not radio.LO_RANGE[band][0] <= hz <= radio.LO_RANGE[band][1]:
+            mt7975 = self.is_mt7975(band)
+            low, high = radio.lo_range(band, mt7975) if band <= 2 else (0, 0)
+            if band > 2 or bwf & 0xFF > (3 if band == 0 else 4) or not low <= hz <= high:
                 return RADIO_ERR_ARG
             if not state & UP:
                 return RADIO_ERR_ORDER
             state = state & ~(CHAN(band) | CAPTURE(band)) | CHAN(band)
             self.channels[band] = (hz, bwf & 0xFF)
-            self.lo[band] = radio.actual_lo(band, hz)
-            self.sx_status[band] = self.unlocking.get(band, self.sx_status[band])
+            self.lo[band] = radio.actual_lo(band, hz, mt7975)
+            self.sx_status[band] = self.unlocking.get(band, 0 if mt7975 else self.sx_status[band])
             self._locked(band)
         elif name == 'rate':                          # the sample rate alone: LO and filter stay
             band, bw = a[:2]
@@ -513,10 +570,21 @@ class FakeDevice:
         written (probe_page.h "RF commands")."""
         self.rf_ops.append((command, band, b, c))
         n = rf.CHAINS.get(band)
-        if (n is None or band in self.bands_off) and command != rf.RF_LOCKS:
+        if (n is None or band in self.off()) and command != rf.RF_LOCKS:
+            return CTL_BAD_ARG, CTL_BAD_ARG
+        # band 0's MT7975: TUNE, GAIN, BAND and LOCKS; the others name MT7976 registers (rfctl.c band_mt7975)
+        if self.is_mt7975(band) and command in (rf.RF_HOLD, rf.RF_REPHASE, rf.RF_FILTER, rf.RF_TRIM, rf.RF_STATUS):
             return CTL_BAD_ARG, CTL_BAD_ARG
         lo, res = 0, CTL_OK
-        if command == rf.RF_TUNE:
+        if command == rf.RF_TUNE and self.is_mt7975(band):
+            hz = c << 32 | b
+            if not radio.MT7975_LO_RANGE[0] <= hz <= radio.MT7975_LO_RANGE[1]:
+                return CTL_BAD_ARG, CTL_BAD_ARG
+            self.sx_status[band] = self.unlocking.get(band, 0)       # here: its done flag clear
+            self.lo[band] = lo = radio.actual_lo(band, hz, mt7975=True)
+            ops, outs = 70, self._mt7975_words() + [self._mt7975_words()[1], 0]   # 0xd7c, 0xd70, 0xd74, 0xd78
+            self._locked(band)                    # nothing judged: never RF_UNLOCKED
+        elif command == rf.RF_TUNE:
             hz = c << 32 | b
             if not rf.LO_RANGE[band][0] <= hz <= rf.LO_RANGE[band][1]:
                 return CTL_BAD_ARG, CTL_BAD_ARG
@@ -569,8 +637,12 @@ class FakeDevice:
             for b_, left in list(self.settling.items()):
                 if left > 0:
                     flags[b_], self.settling[b_] = 2, left - 1
-            up = [b_ for b_ in range(3) if b_ not in self.bands_off]       # the bands that are up, in order
-            outs = [flags[b_] for b_ in up] + [self.vtune[b_] << 12 for b_ in up]
+            up = [b_ for b_ in range(3) if b_ not in self.off()]           # the bands that are up, in order
+            # band 0's MT7975: its done word in the place of the SX status, its VCO band code word in
+            # the place of the tuning voltage
+            first = [self._mt7975_words()[0] if self.is_mt7975(b_) else flags[b_] for b_ in up]
+            second = [self._mt7975_words()[1] if self.is_mt7975(b_) else self.vtune[b_] << 12 for b_ in up]
+            outs = first + second
             ops = len(outs)
         elif command == rf.RF_BAND:
             before = self._cr9()
@@ -582,6 +654,11 @@ class FakeDevice:
         for i, w in enumerate(block):
             self.mem[rf.RF_BLOCK + 4 * i] = w & 0xFFFFFFFF
         return CTL_OK, res
+
+    def _mt7975_words(self):
+        """Band 0's MT7975 synthesizer as read now: its done word and its VCO band code word."""
+        done = MT7975_NOT_DONE_WORD if self.sx_status[0] & 3 else MT7975_DONE_WORD
+        return [done, mt7975_band_code(self.lo.get(0, 2_442_000_000)) << 16 | 0x0002]
 
     def _sx_words(self, band):
         """SX INT and FRAC for the band's LO (VCO = LO x 16/5 at 80 MHz on the MT7976, x 8/5 or 4/3
