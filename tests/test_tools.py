@@ -151,6 +151,21 @@ class SweepModes(unittest.TestCase):
                    if band == 1 and capture == rate}
         self.assertEqual((at_2500[40], at_2500[80], at_2500[160]), (None, None, None), 'the lower rates still run')
 
+    def test_with_a_second_path_the_modes_are_what_the_two_carry(self):
+        """Two 2.5 GbE paths (a W1701K's ports) carry 320 Msps split, which one does not, and 160
+        Msps full; the packings by hand are those the two carry, 160 Msps at 16 bits among them."""
+        import unit_sweep
+        one = unit_sweep.modes(2500, None)
+        two = unit_sweep.modes(2500, None, 2500)
+        self.assertIn(unit_sweep.REFUSED, [m[5] for m in one])
+        self.assertNotIn(unit_sweep.REFUSED, [m[5] for m in two])
+        self.assertEqual((unit_sweep.chosen_for(160_000_000, 2500, None), unit_sweep.chosen_for(160_000_000, 2500, None, 2500)),
+                         ('14', 'full'))
+        self.assertIn((160, '16'), {(m[3] // 10**6, m[5]) for m in two if m[5]})
+        self.assertNotIn((160, '16'), {(m[3] // 10**6, m[5]) for m in one if m[5]})
+        self.assertEqual({m[3]: m[5] for m in unit_sweep.two_channel_modes(2500, None, 2500) if m[2] == 1},
+                         {40_000_000: None, 80_000_000: None, 160_000_000: None}, '2 x 160 Msps by two ports')
+
 
 class HostBench(unittest.TestCase):
     """tools/host_bench.py: what it makes of the counters it reads each second."""

@@ -38,6 +38,7 @@ sys.path[:0] = [str(ROOT / 'host'), str(ROOT / 'tests'), str(ROOT / 'tools')]
 
 from w1700k import config as host_config  # noqa: E402
 from w1700k.controller import PACKINGS, REDUCED, SPLIT, Controller, Refused, packing_fits, packing_for  # noqa: E402
+from w1700k.stream import StreamError  # noqa: E402
 import stream_shm  # noqa: E402
 import test_report  # noqa: E402
 
@@ -58,19 +59,20 @@ REFUSED = 'refused'     # in place of a packing: a rate the link cannot carry, w
 TOO_MUCH = 'more than the link carries: to be refused'
 
 
-def chosen_for(rate, link_mbps, piece):
-    """The packing the controller picks, or None where it refuses the rate on this link."""
+def chosen_for(rate, link_mbps, piece, second=None, senders_second=True):
+    """The packing the controller picks, or None where it refuses the rate on this link (and a
+    second path's of `second` Mbit/s, controller.paths_for)."""
     try:
-        return packing_for(rate, link_mbps, piece)
+        return packing_for(rate, link_mbps, piece, second, senders_second)
     except Refused:
         return None
 
 
-def modes(link_mbps, piece):
+def modes(link_mbps, piece, second=None, senders_second=True):
     """(name, what, band, rate, capture rate, packing: None for the controller's choice, or REFUSED
-    for a rate that nothing fits on the link)."""
+    for a rate that nothing fits on the link, or on the two paths with a `second`)."""
     out = []
-    chosen = {rate: chosen_for(rate, link_mbps, piece) for rate in RATES}
+    chosen = {rate: chosen_for(rate, link_mbps, piece, second, senders_second) for rate in RATES}
     for band in (0, 1, 2):
         for rate in RATES:
             fits = chosen[rate] is not None
@@ -78,7 +80,7 @@ def modes(link_mbps, piece):
                         band, rate, rate, None if fits else REFUSED))
     for rate in RATES:
         for packing in PACKINGS:
-            if packing != chosen[rate] and packing_fits(packing, rate, link_mbps, piece):
+            if packing != chosen[rate] and packing_fits(packing, rate, link_mbps, piece, second, senders_second):
                 out.append((f'{BAND_NAME[0]} at {rate // 10**6} Msps, packing {packing}', 'set by hand',
                             0, rate, rate, packing))
     fits = chosen[320_000_000] is not None
@@ -87,14 +89,14 @@ def modes(link_mbps, piece):
     return out
 
 
-def two_channel_modes(link_mbps, piece):
+def two_channel_modes(link_mbps, piece, second=None, senders_second=True):
     """The same of two-channel streams (chains 0 and 1 of a band together), with a seventh field,
     the channels: every band at each rate two channels are streamed at. Two channels at a rate
     cost the link what one costs at twice it, and are refused where that does not fit."""
     out = []
     for band in (0, 1, 2):
         for rate in (40_000_000, 80_000_000, 160_000_000):
-            fits = chosen_for(2 * rate, link_mbps, piece) is not None
+            fits = chosen_for(2 * rate, link_mbps, piece, second, senders_second) is not None
             out.append((f'{BAND_NAME[band]}, two channels at {rate // 10**6} Msps',
                         'the packing the link gives twice the rate' if fits else TOO_MUCH, band, rate, rate,
                         None if fits else REFUSED, 2))
@@ -259,9 +261,21 @@ def main():
         ctl.load()
     speed, _ = ctl.stream.check_interface(cfg.export.interface)
     link = min(v for v in (speed, cfg.export.link_mbps, 10_000) if v)
-    todo = [m for m in modes(link, cfg.export.piece) + two_channel_modes(link, cfg.export.piece)
+    # With a second path the modes are those the two carry; where the controller cannot use it
+    # (a driver from before the export by two ports, say) the modes it needs fail, and say why.
+    second, by = None, cfg.export.second
+    if by and not cfg.export.piece:
+        try:
+            speed2, _ = ctl.stream.check_interface(by.interface)
+            second = min(v for v in (speed2, by.link_mbps, 10_000) if v)
+        except StreamError as error:
+            print(f'unit_sweep: export.second is not used: {error}')
+    senders_second = Controller._sender_second(cfg.export) is not None
+    todo = [m for m in modes(link, cfg.export.piece, second, senders_second) +
+            two_channel_modes(link, cfg.export.piece, second, senders_second)
             if not args.only or args.only in m[0]]
-    print(f'unit_sweep: {len(todo)} modes on a {link} Mbit/s link, {args.seconds:g} s each')
+    print(f'unit_sweep: {len(todo)} modes on a {link} Mbit/s link'
+          + (f' and a second of {second} Mbit/s ({by.interface})' if second else '') + f', {args.seconds:g} s each')
     results = []
     try:
         for number, mode in enumerate(todo, 1):
@@ -287,7 +301,8 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     sweep = {'when': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
-             'unit': units[0] if len(units) == 1 else cfg.unit.host, 'link_mbps': link, 'seconds': args.seconds,
+             'unit': units[0] if len(units) == 1 else cfg.unit.host, 'link_mbps': link, 'second_mbps': second,
+             'seconds': args.seconds,
              'commit': test_report.git('rev-parse', '--short', 'HEAD'), 'modes': results}
     (out / 'unit-sweep.json').write_text(json.dumps(sweep, indent=1) + '\n')
     if (out / 'report.json').is_file():             # the page beside it shows the sweep too
