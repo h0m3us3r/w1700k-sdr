@@ -183,12 +183,16 @@ on the unit reads it. To take up later:
 - **More of the radio understood.** Many A-die registers of the RF init tables
   have no known function yet; they carry offset names and MediaTek's values.
 - **The W1701K's 2.4 GHz die.** Its bring-up takes bands 1 and 2 and leaves
-  band 0's MT7975 alone (`firmware/README.md`, "Boards"); nothing of that has
-  run on the unit yet. A port of the MT7975 is the size of the MT7976's or
-  larger (its RF init tables in the unit's stock WM are about three times the
-  MT7976's), decoded from that WM and checked against a trace of MediaTek's
-  load on the unit, as the W1700K's was; only with its stock ROM patch, which
-  predates the ones that program eFuses on this strap.
+  band 0's MT7975 alone unless asked (`firmware/README.md`, "Boards"). The
+  receive-only port of the MT7975 is in the firmware behind that request, by
+  stages: the patch init's steps, the PHY and RF init, then band 0 on with the
+  MT7975's channel set and synthesizer. It is decoded from the unit's stock
+  patch and WM and checked on the host against those decodes from die 0's
+  measured power-on image; none of it has run on the unit. Still to come:
+  each stage on the bench, the MT7975's lock indication and LO range, DCOC,
+  the filter and the other RF commands. A trace of MediaTek's load on the
+  unit, if one is made, only with its stock ROM patch, which predates the
+  ones that program eFuses on this strap.
 
 ### Proving it
 
