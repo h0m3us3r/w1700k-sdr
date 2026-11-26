@@ -312,7 +312,9 @@ turn, so its batches leave by one path and the next, half each, whatever the
 links; nothing is held to a rate. A batch whose path answers that its far end
 is not to be reached (no route, the port down, the neighbour silent) goes by
 the other path instead and is counted in `rerouted`; with one path such a
-datagram is an error, as before. Not run on a unit.
+datagram is an error, as before. [measured on a W1700K: 320 Msps `split`, the
+senders' part by two ports of 5 Gbit/s for 60 s, none skipped and no send
+error; `rerouted` has not been seen to count on a unit.]
 
 ### Split streams
 

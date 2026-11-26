@@ -194,19 +194,20 @@ of the host (two adapters, each in a network of its own):
            "second": {"interface": "eth2", "src_ip": "10.77.0.1", "dst_ip": "10.77.0.10"}}
 ```
 
-- **Which streams.** A stream the first link carries leaves by it alone, exactly as without a
-  second path. One it does not carry leaves by both, and its packing is chosen for what the two
-  carry together: the driver's zero-copy export (`raw`, `half`, `full`, and the radio's chunks of
+- **Which streams.** Every one: with a second path a stream leaves by both ports. One that
+  either link carries alone is then whole when either cable goes (`stream.needs` in the state
+  is 1: it needs one of its two ports); one that neither carries alone takes both (`needs` 2),
+  and its packing is chosen for what the two carry together: the driver's zero-copy export (`raw`, `half`, `full`, and the radio's chunks of
   `split`) shares the stream by the two links, each given 97 % of its own (the less of its port's
   speed and its `link_mbps`), so the two links' sum; the unit's senders (`16`, `14`, `8`, `7`, the
   rest of `split`) take the two paths in turn, half each, so twice the lesser link, and only
   where the second's `dst_ip` is in the /24 of its `src_ip` (they go by the unit's routing
   table; the controller gives the port that address for the stream where it lacks it). By that
-  count (computed, not measured) two 10 GbE links carry 320 Msps raw; two 5 Gbit/s ones 160 Msps
-  raw; two 2.5 GbE ones (a W1701K) 160 Msps `full`, 80 Msps raw and 320 Msps `split`; two
-  1 Gbit/s ones 80 Msps at 16 bits.
-  `stream.interfaces` in the state names the ports a running stream leaves by,
-  `stream.second_mbps` the second's link as last read.
+  count two 10 GbE links carry 320 Msps raw; two 5 Gbit/s ones 160 Msps raw; two 2.5 GbE ones
+  (a W1701K) 160 Msps `full`, 80 Msps raw and 320 Msps `split`; two 1 Gbit/s ones 80 Msps at
+  16 bits [computed; of these only the 5 Gbit/s row has run, below].
+  `stream.interfaces` in the state names the ports a running stream leaves by, `stream.needs`
+  how many of them it needs, `stream.second_mbps` the second's link as last read.
 - **Before such a start** the second port must be up, with the MTU the packing needs, and so
   must its far end where that is this host; the unit's `mt7996-stream` must say what the driver
   can do (`--info`) and, for the driver's export, that it exports by two ports
@@ -217,11 +218,30 @@ of the host (two adapters, each in a network of its own):
   is asked who is at its far end (`arping -D` from the unit, which needs no address on the
   port), and where the two cables are the other way round each path takes the other's port,
   keeping its addresses and its `link_mbps`, and the log says so. A port that reaches neither
-  address's adapter is logged. The unit's senders go by its addresses rather than its ports and
-  do not follow such an exchange: a `split` stream then goes by one path.
+  address's adapter is logged. The unit's senders go through its network stack, by its routing
+  table: each path's far end is given a host route by the port it is cabled to, so they follow
+  too. A stream by one path (no second, or a second that cannot be used) is asked the same of
+  its port, and leaves by the unit's other stream port where its far end is there instead.
 - **A cable pulled** while such a stream runs: the driver passes that port over until its link
   is back, the other carries its share, and what neither carries is lost (`export_unsent`); the
-  stream does not end by itself.
+  stream does not end by itself. The status LED says which it is (`docs/led.md`): yellow over
+  the stream's look where it is whole without its spare, red breathing where it is short.
+- **Measured** on a W1700K, each 10 GbE port to a USB adapter linked at 5 Gbit/s, both behind
+  one hub, `link_mbps` 4500 on each path:
+  - 160 Msps raw (5.17 Gbit/s) by both: every slice of 20 s, 837,513 datagrams by each port;
+    320 Msps `split` by both: every slice of 60 s; `make sweep`: 40 of 40 modes.
+  - The cables the other way round: said, and 160 Msps raw arrived whole (30 s).
+  - 80 Msps raw (2.59 Gbit/s, either link carries it) with each port taken down for 10 s in
+    turn on the unit: no slice lost in 100 s. With a cable pulled by hand: about a second of
+    that port's share lost at the pull (18,000 to 26,000 slices), then none on one link for as
+    long as it stayed out (76 s); the unit reads a port's link once a second.
+  - 160 Msps raw with one cable out: about 135 Msps arrives (the one link's 4.37 Gbit/s), and
+    all of it again when the cable is back.
+  - 320 Msps `half` (9.70 Gbit/s) does not run on these links: it sent for 15 ms and stalled.
+    The two adapters share the hub's one USB link, and with no `link_mbps` the choice by the
+    links' speed alone would pick that packing: **set `link_mbps` for USB adapters**.
+  - Not run on a unit: a stream by one path finding its cable on the other port, and the
+    senders' host routes with the cables the other way round (both are in the tests).
 - **On the host**, `w1700k-stream --bind 0.0.0.0` takes both (and `--unit` once per unit
   address, to hear nobody else); each adapter needs its address and a jumbo MTU
   (`sudo init/host/link keep IFACE ADDRESS/24 9216` for each), and the unit's settings may give
