@@ -7,7 +7,8 @@ Linux driver and unit-side tools that run the W1700K's MediaTek MT7996
   containers) over the WFDMA download rings;
 - turns the WM event ring into a stream ring: 1536 RX descriptors cycling
   through a 1 GiB DRAM buffer of 8 KiB slices, mapped read-only by userspace;
-- optionally sends every slice to the network as one UDP datagram, zero copy;
+- optionally sends every slice to the network as one UDP datagram, zero copy,
+  by one port or by two at once;
 - relays small word writes/reads to the firmware's mailbox page, also while a
   stream runs.
 
@@ -21,7 +22,8 @@ Everything is polled; the driver requests no interrupt. It disables PCIe ASPM
 0.33 GB/s and the stream needs 1.28 GB/s.
 
 Files: `pci.c` (device, ioctls, mmap), `pump.c` (stream pump), `export.c`
-(UDP export), `fwdl.c` (download executor), `fwdl_wire.c` (download command
+(UDP export), `export-paths.c` (which port an export by two sends each
+datagram by), `fwdl.c` (download executor), `fwdl_wire.c` (download command
 wire format), `fwdl-image.c` (container parsing), `dma-ring.c` (rings),
 `wfdma.c` (WFDMA control), `mmio.c` (BAR translation), `ownership.c`, `led.c`
 (the status LED's four emitters). The
@@ -72,6 +74,7 @@ device, also during a stream:
 | `RESET_MT` | WiFi subsystem reset (`0x70028600` bit 0 pulsed, 20 ms per edge), then frees the rings and unpins the module. Refused while the stream ring is mapped or exported datagrams are queued |
 | `READ_MEM` | diagnostics: up to 4096 bytes through the BAR translation, only inside the host CSR page `0x000e0000-0x000e0fff` (LPCR `0xe0010`, FW_STATE `0xe00f0`), ROM `0x00800000-0x0080ffff` or patch SRAM `0x00900000-0x0090ffff` |
 | `STREAM_RX` | the stream pump, on the calling thread (below) |
+| `EXPORT_PLAN` | the export of the calling file's next stream by two ports ([below](#by-two-ports)). Announced by `W1700K_SDR_CAP_EXPORT_PLAN` |
 | `CTL` | up to 64 word writes then 64 word reads in `0x0090b000-0x0090fffc`; performed by the pump between sweeps while a stream runs |
 | `LED` | the front status LED's four emitters (red, green, blue, white), each 0..255; the SoC's waveform generators dim the pins at 250 Hz (`led.c`). Announced by `W1700K_SDR_CAP_LED`. It is the board's, not the radio's: it works whatever a stream or a reset is doing, and the LED keeps its levels when the module is replaced |
 
@@ -214,6 +217,38 @@ completions behind. With `W1700K_SDR_EXPORT_SHORT` (beside the client's own
 senders, which carry on whatever the export does) it does not end there: it
 passes over what the device may be rewriting, resumes 256 completions behind the
 newest, and counts what it passed over in `export_unsent`.
+
+### By two ports
+
+`EXPORT_PLAN` gives the next stream of the open file that calls it a second
+path: `struct w1700k_sdr_export_plan`, whose `second` is another port's
+`struct w1700k_sdr_stream_export` (its own addresses, ports and MAC; the
+thread's CPU, the flags and the drain time stay path 0's, the stream's own
+`export`). The plan is used once: that file's next `STREAM_RX` with a timeout
+takes it, and closing the file forgets it, so a client that gives none
+streams as it always did.
+
+Each datagram then leaves by the path that has used the least of its link's
+time (`export-paths.c`), of those whose port is up with its link and whose
+transmit queue is not full. A path is given 97 %
+(`W1700K_SDR_EXPORT_LINK_PERCENT`) of the less of its port's speed, read at the
+start, and `link_mbps` (what its far end takes, such as a USB adapter that
+passes less than the port links at), and runs at most 200 us ahead of that
+rate. Equal links take turns, a link of twice the rate takes twice the
+datagrams, and a path that stood still makes up at most a millisecond of its
+link's time afterwards rather than burst. A port that loses its link gets
+nothing until it has it again (a port without one frees whatever it is given);
+the other carries what its share allows, and since such an export does not end
+when it falls behind but passes over what the device may be rewriting, as a
+`SHORT` one does, the slices it cannot carry are lost and the stream goes on.
+`queue` puts a path's datagrams in another of its port's transmit queues (0, as
+without a plan). The results are the stream's `export_*` totals; the kernel log
+has a line per path at the end (datagrams, Mbit/s on the wire, the rate it was
+given, the sends its port refused).
+
+On the AN7581 the two 10 GbE (or 2.5 GbE) ports are on different QDMA engines:
+`eth1` (GDM2) on QDMA1 and `eth2` (GDM4) on QDMA0, read in the Ethernet
+driver's source. None of this has been run on a unit yet.
 
 ### The client's own senders
 

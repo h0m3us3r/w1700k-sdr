@@ -14,9 +14,10 @@ CLIENTS = {'probe': 'mt7996-probe', 'download': 'mt7996-download',
 
 # The ABI the clients are built against (W1700K_SDR_ABI_VERSION 5). A change
 # here is an ABI change: bump the version and rebuild module and clients.
-# Additions a module announces by a capability (LED: W1700K_SDR_CAP_LED) or
-# refuses by -EINVAL where it does not know them (a stream export's flags) leave
-# the version: a client that needs them asks, and says so when they are missing.
+# Additions a module announces by a capability (LED: W1700K_SDR_CAP_LED; the
+# export by two ports: W1700K_SDR_CAP_EXPORT_PLAN) or refuses by -EINVAL where it
+# does not know them (a stream export's flags) leave the version: a client that
+# needs them asks, and says so when they are missing.
 LAYOUT = {
     'w1700k_sdr_info': 32, 'w1700k_sdr_download': 64, 'w1700k_sdr_reset': 32,
     'w1700k_sdr_mem_read': 24,
@@ -29,10 +30,13 @@ LAYOUT = {
     'w1700k_sdr_stream_export.flags': 26, 'w1700k_sdr_led.white': 3,
     'w1700k_sdr_export_header.seq': 8, 'w1700k_sdr_ctl.read': 528,
     'w1700k_sdr_ctl.result': 784,
+    'w1700k_sdr_export_plan': 48, 'w1700k_sdr_export_plan.link_mbps': 4,
+    'w1700k_sdr_export_plan.queue': 12, 'w1700k_sdr_export_plan.second': 16,
     'W1700K_SDR_GET_INFO': 0x80205100, 'W1700K_SDR_ACQUIRE_HOST': 0x5111,
     'W1700K_SDR_DOWNLOAD': 0xc0405115, 'W1700K_SDR_RESET_MT': 0x80205116,
     'W1700K_SDR_READ_MEM': 0x40185117, 'W1700K_SDR_STREAM_RX': 0xc0d0511f,
-    'W1700K_SDR_CTL': 0xc3205120, 'W1700K_SDR_LED': 0x40045121, 'abi': 5,
+    'W1700K_SDR_CTL': 0xc3205120, 'W1700K_SDR_LED': 0x40045121,
+    'W1700K_SDR_EXPORT_PLAN': 0x40305123, 'abi': 5,
 }
 
 
