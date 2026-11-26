@@ -87,7 +87,7 @@ class Load(ControllerTest):
         self.assertEqual(state['radio']['bands_ready'], [0, 1, 2])
         self.assertEqual(state['radio']['synth_locked'], [True, True, True])
         self.assertEqual(state['stream'], {'running': False, 'packing': None, 'packing_manual': False,
-                                           'link_mbps': None, 'second_mbps': None, 'interfaces': [],
+                                           'link_mbps': None, 'second_mbps': None, 'interfaces': [], 'needs': 1,
                                            'sample_rate': 320_000_000, 'center_hz': 5_250_000_000,
                                            'channels': 1})
         progress = [e['fraction'] for e in self.events if e.get('event') == 'progress']
@@ -713,19 +713,51 @@ class TwoPorts(ControllerTest):
     def asked(self, word):
         return [c for c in self.unit.log if isinstance(c, str) and word in c]
 
-    def test_a_stream_the_first_link_carries_leaves_by_it_alone(self):
-        """As it always did: the same command, and neither the far ends nor the driver are asked."""
+    def test_a_stream_either_link_carries_leaves_by_both_and_needs_one(self):
+        """With a second path a stream leaves by both ports also where one link carries it: either
+        cable may then go and the stream is whole. The record says it needs one of the two."""
         self.loaded(0, narrow0=True)
         self.ctl.start()
-        alone = list(self.dev.pump_argv)
+        alone = self.argv()
+        self.assertNotIn('eth2', alone)
+        self.assertEqual((self.ctl.state()['stream']['interfaces'], self.ctl.state()['stream']['needs']), (['eth1'], 1))
         self.ctl.stop()
+        self.events.clear()
         self.two()
+        self.dev.far_macs = {'eth1': '02:00:00:00:00:01', 'eth2': '02:00:00:00:00:02'}
         self.ctl.start()
-        self.assertEqual(self.dev.pump_argv, alone)
-        self.assertEqual((self.asked('arping'), self.asked('--info')), ([], []))
+        self.assertIn(self.BOTH, self.argv())
         stream_state = self.ctl.state()['stream']
-        self.assertEqual((stream_state['interfaces'], stream_state['link_mbps'], stream_state['second_mbps']),
-                         (['eth1'], 10000, 10000))
+        self.assertEqual((stream_state['interfaces'], stream_state['needs'], stream_state['link_mbps'],
+                          stream_state['second_mbps']), (['eth1', 'eth2'], 1, 10000, 10000))
+        self.assertTrue(any('leaves by eth1 and eth2' in text and 'which either carries alone' in text
+                            for text in self.logs()), self.logs())
+        self.assertEqual(json.loads(self.unit.files['/tmp/w1700k-state.json'])['needs'], 1)
+
+    def test_a_stream_by_one_path_leaves_by_the_port_its_cable_is_on(self):
+        """With one path, the port is the one whose far end is the host's: the one the configuration
+        names where that answers or nothing can be told, else the unit's other stream port. The
+        driver's export goes by that port, and the unit's senders by a host route to it."""
+        first = '02:00:00:00:00:01'
+        self.loaded(0, narrow0=True)
+        for what, far, port in (('as configured', {'eth1': first}, 'eth1'), ('on the other port', {'eth2': first}, 'eth2'),
+                                ('nothing answers', {}, 'eth1'), ('another machine there', {'eth2': '02:00:00:00:00:99'}, 'eth1')):
+            with self.subTest(what):
+                self.dev.far_macs = far
+                self.ctl.start()
+                self.assertIn(f'--export {port} 10.77.0.1 10.77.0.10 {first} 7700', self.argv())
+                self.assertEqual(self.ctl.state()['stream']['interfaces'], [port])
+                said = any('is at the far end of eth2, not of eth1' in text for text in self.logs())
+                self.assertEqual(said, port == 'eth2')
+                self.ctl.stop()
+                self.events.clear()
+        # A stream the unit's senders carry: by a route to the port.
+        self.ctl.configure(0, sample_rate=80_000_000)
+        self.dev.link_mbps = 1000
+        self.dev.ports['eth2'].speed = 1000
+        self.dev.far_macs = {'eth2': first}
+        self.ctl.start()
+        self.assertEqual((self.ctl.state()['stream']['interfaces'], self.dev.routes), (['eth2'], {'10.77.0.10': 'eth2'}))
 
     def test_raw_by_two_ports_where_one_link_does_not_carry_it(self):
         """160 Msps raw is 5.17 Gbit/s: by one 5 Gbit/s link it would be packed (full); by two,
@@ -865,15 +897,15 @@ class TwoPorts(ControllerTest):
                     self.assertNotIn('reaches', log)
                 self.ctl.stop()
                 self.events.clear()
-        # A split stream's senders go by the unit's addresses, which the exchange does not move:
-        # by one path, which does not carry 320 Msps on 2.5 Gbit/s.
+        # A split stream's senders go through the unit's network stack: each path's far end gets a
+        # route by the port it is cabled to, and the stream leaves by both as the export does.
         self.ctl.configure(1, sample_rate=320_000_000)
         self.links(2500, 2500)
         self.dev.far_macs = {'eth1': second, 'eth2': first}
-        with self.assertRaisesRegex(ControlError, r'320 Msps needs 4\.59 Gbit/s'):
-            self.ctl.start()
-        self.assertIn("the unit's senders go by its addresses", ' '.join(self.logs()))
-        self.assertFalse(self.dev.streaming)
+        self.ctl.start()
+        self.assertIn(self.CROSSED, self.argv())
+        self.assertEqual(self.dev.routes, {'10.77.0.10': 'eth2', '10.77.1.10': 'eth1'})
+        self.assertEqual(self.ctl.state()['stream']['interfaces'], ['eth2', 'eth1'])
 
     def test_the_senders_by_two_paths(self):
         """80 Msps on two 1 Gbit/s links: 16 bits, half of it by each path; the second port is
@@ -888,7 +920,8 @@ class TwoPorts(ControllerTest):
                       '--format 16 --datagram 9188 --cpu 3', self.argv())
         self.assertNotIn('--export', self.argv())
         self.assertEqual(self.dev.sender_addresses, [('eth2', '10.77.1.1/24')])
-        self.assertEqual(self.asked('arping'), [], 'the senders go by the routing table, not by MAC')
+        self.assertEqual(self.dev.routes, {'10.77.0.10': 'eth1', '10.77.1.10': 'eth2'},
+                         'the senders go by the routing table: a route for each path, by its port')
         self.ctl.stop()
         self.two(dst_ip='10.77.2.10')
         self.ctl.start()
@@ -925,13 +958,15 @@ class TwoPorts(ControllerTest):
         self.ctl.configure(2)                          # 40 Msps: one path carries it, the two still do
         self.assertEqual(self.commands(), [])
         self.ctl.stop()
-        self.ctl.start()                               # started at 40 Msps: by one
-        self.assertEqual(self.ctl.state()['stream']['interfaces'], ['eth1'])
-        self.dev.radio_commands.clear()
-        self.ctl.configure(0)                          # 160 Msps raw needs both: started again
-        self.assertEqual(self.commands(), ['select', 'stream'])
+        self.ctl.start()                               # started at 40 Msps: by both, and needs one
         stream_state = self.ctl.state()['stream']
-        self.assertEqual((stream_state['packing'], stream_state['interfaces']), ('raw', ['eth1', 'eth2']))
+        self.assertEqual((stream_state['interfaces'], stream_state['needs']), (['eth1', 'eth2'], 1))
+        self.dev.radio_commands.clear()
+        self.ctl.configure(0)                          # 160 Msps raw takes both: switched under way
+        self.assertEqual(self.commands(), [])
+        stream_state = self.ctl.state()['stream']
+        self.assertEqual((stream_state['packing'], stream_state['interfaces'], stream_state['needs']),
+                         ('raw', ['eth1', 'eth2'], 2))
 
 
 class RfControl(ControllerTest):

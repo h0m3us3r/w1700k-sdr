@@ -311,6 +311,12 @@ class Stream:
         found = re.search(r'reply from \S+ \[([0-9A-Fa-f:]{17})\]', result.stdout.decode(errors='replace'))
         return found.group(1).lower() if found else None
 
+    def route_by(self, interface, dst_ip):
+        """What the unit sends to `dst_ip` through its network stack leaves by `interface`: a host
+        route there. The unit's senders go by the routing table, which follows the unit's
+        addresses and not its cables; the driver's export, addressed by port, needs none."""
+        self.unit.check(f'ip route replace {shlex.quote(dst_ip)}/32 dev {shlex.quote(interface)}')
+
     def sender_address(self, interface, src_ip):
         """The unit's port has the address its senders send from, in a /24 (the unit's network
         script gives one to a second export port only where its settings name one; the driver's

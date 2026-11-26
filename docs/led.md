@@ -74,8 +74,11 @@ Every quarter of a second `w1700k-led` looks at what the unit knows of itself:
 
 - the stream ports' carrier, and whether bytes are leaving them (`/sys/class/net/eth1`, and
   the unit's second stream port where it has one). With no stream the link is there when any
-  of them has its carrier; while a stream runs, when every port that stream leaves by has,
-  since a stream leaves by two ports only when one does not carry it;
+  of them has its carrier. While a stream runs it is there when as many of the ports the
+  stream leaves by have as it needs: both where it takes the two links together, one of the
+  two where either carries it alone. Such a stream that has lost the other's link is whole
+  with nothing left to lose, and says so without stopping what it shows: its own look goes
+  on, and yellow blinks over it, a third of every 1.2 s;
 - the controller's state record, which `w1700k` writes to the unit whenever it changes something
   (`/tmp/w1700k-state.json`): whether the radio is loaded, the band, its sample rate, the
   stream's packing, and the synthesizers' lock;

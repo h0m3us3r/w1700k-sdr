@@ -174,6 +174,28 @@ class Led(unittest.TestCase):
             f.write(text)
         return path
 
+    def test_a_stream_that_has_lost_its_spare_port_says_so(self):
+        """A stream by two ports that needs one of them, with the other's link gone: it is whole.
+        Its own look goes on, and the warning's yellow blinks over it: caution, and still running.
+        One that needs both and has lost one has no link."""
+        record = {'loaded': True, 'band': 1, 'packing': 'raw', 'bands': {'1': {'sample_rate': 80e6}},
+                  'synth_locked': [True, True, True]}
+        path = os.path.join(self.tmp.name, 'spare.json')
+
+        def looks(link, spare, **change):
+            with open(path, 'w') as f:
+                json.dump(dict(record, **change), f)
+            return self.run_tool('look', path, link, 1, 0, spare).split(' | ')[0]
+        whole, spare, short = looks(1, 0), looks(1, 1), looks(0, 0)
+        self.assertEqual(whole, 'steady 240 1.00 0.90 0.00 0.00 turn 0')
+        self.assertEqual(spare, whole + ' caution 1.2 on 50 off 240', 'the same look, yellow over it a third of the time')
+        self.assertTrue(short.startswith('breathe 50 '), short)
+        # Over whatever the stream shows: the breath of a reduced one, the rainbow of 320 Msps.
+        reduced = looks(1, 1, packing='split', bands={'1': {'sample_rate': 320e6}})
+        self.assertTrue(reduced.startswith('breathe 0 ') and ' turn ' in reduced and ' caution 1.2 on 50 ' in reduced, reduced)
+        # Not over anything that is not a stream.
+        self.assertNotIn('caution', looks(1, 1, packing=None))
+
     def test_the_ports_a_stream_leaves_by_are_read_from_the_record(self):
         """The record names them in `interfaces`: one, or two for a stream by two ports. The LED
         goes by all of them while the stream runs (ledd.c ports_link)."""
@@ -185,15 +207,20 @@ class Led(unittest.TestCase):
         for indent in (None, 1, 4):
             with self.subTest(indent=indent):
                 record = {'loaded': True, 'packing': 'raw', 'interfaces': ['eth2', 'eth1'], 'band': 1}
-                self.assertEqual(ports(json.dumps(record, indent=indent)), ['2', 'eth2', 'eth1'])
+                self.assertEqual(ports(json.dumps(record, indent=indent)), ['2/2', 'eth2', 'eth1'])
                 record['interfaces'] = ['eth1']
-                self.assertEqual(ports(json.dumps(record, indent=indent)), ['1', 'eth1'])
+                self.assertEqual(ports(json.dumps(record, indent=indent)), ['1/1', 'eth1'])
                 record['interfaces'] = []
-                self.assertEqual(ports(json.dumps(record, indent=indent)), ['0'])
-        self.assertEqual(ports(json.dumps({'loaded': True, 'packing': 'raw'})), ['0'], 'a record from before')
-        self.assertEqual(ports(json.dumps({'interfaces': ['a', 'b', 'c']})), ['2', 'a', 'b'], 'no more than two')
-        self.assertEqual(ports('{"interfaces": ["' + 'x' * 40 + '", "eth1"]}'), ['1', 'eth1'], 'a name too long is no port')
-        self.assertEqual(subprocess.run([self.tool, 'ports', '/nonexistent'], capture_output=True, text=True).stdout.split(), ['0'])
+                self.assertEqual(ports(json.dumps(record, indent=indent)), ['0/0'])
+        self.assertEqual(ports(json.dumps({'loaded': True, 'packing': 'raw'})), ['0/0'], 'a record from before')
+        for needs, said in ((1, '1/2'), (2, '2/2'), (0, '2/2'), (3, '2/2')):
+            with self.subTest(needs=needs):     # one of two only where the record says so
+                record = {'packing': 'raw', 'interfaces': ['eth1', 'eth2'], 'needs': needs}
+                self.assertEqual(ports(json.dumps(record))[0], said)
+        self.assertEqual(ports(json.dumps({'interfaces': ['eth1'], 'needs': 1}))[0], '1/1')
+        self.assertEqual(ports(json.dumps({'interfaces': ['a', 'b', 'c']})), ['2/2', 'a', 'b'], 'no more than two')
+        self.assertEqual(ports('{"interfaces": ["' + 'x' * 40 + '", "eth1"]}'), ['1/1', 'eth1'], 'a name too long is no port')
+        self.assertEqual(subprocess.run([self.tool, 'ports', '/nonexistent'], capture_output=True, text=True).stdout.split(), ['0/0'])
 
     def test_the_engine_greets_fades_and_acknowledges(self):
         rows = [tuple(float(v) for v in line.split()) for line in self.run_tool('engine').splitlines()]

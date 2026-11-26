@@ -90,7 +90,7 @@ struct watch {
 	unsigned long long last_tx[LED_PORTS];
 	int given, ports;
 	char stream[LED_STREAM_PORTS][LED_PORT_NAME];	/* what the running stream leaves by */
-	int stream_ports;
+	int stream_ports, stream_needs;			/* and how many of them it needs */
 	const char *state, *done, *key;
 	time_t state_mtime, key_mtime;
 	long state_nsec, key_nsec;
@@ -154,19 +154,22 @@ static unsigned long long ports_sent(struct watch *w)
 }
 
 /* The link, as the unit's stream needs it. With no stream: any of the unit's stream ports has
- * its carrier, so there is a way out. With a stream: every port it leaves by has, since one
- * that leaves by two does so because one does not carry it; a record that names no port (one
+ * its carrier, so there is a way out. With a stream: as many of the ports it leaves by as it
+ * needs have: both where the two links together carry it, one of the two where either carries
+ * it alone. *spare_down: such a stream has the one it needs and has lost the other, which was
+ * there in case one went: it is whole, and its owner is told. A record that names no port (one
  * written before streams left by two) is judged as before, by the first port given.
  */
-static int ports_link(struct watch *w, const struct led_status *s)
+static int ports_link(struct watch *w, const struct led_status *s, int *spare_down)
 {
-	int i;
+	int i, up = 0;
 
+	*spare_down = 0;
 	if (s->streaming && w->stream_ports) {
 		for (i = 0; i < w->stream_ports; i++)
-			if (!port_carrier(w->stream[i]))
-				return 0;
-		return 1;
+			up += port_carrier(w->stream[i]);
+		*spare_down = up >= w->stream_needs && up < w->stream_ports;
+		return up >= w->stream_needs;
 	}
 	if (s->streaming)
 		return port_carrier(w->port[0]);
@@ -190,7 +193,7 @@ static int look(struct watch *w, struct led_status *s)
 	} else if (!w->seen_state || st.st_mtime != w->state_mtime || st.st_mtim.tv_nsec != w->state_nsec) {
 		if (!read_text(w->state, text, sizeof(text))) {
 			led_parse_state(text, s);
-			w->stream_ports = led_parse_interfaces(text, w->stream);
+			w->stream_ports = led_parse_interfaces(text, w->stream, &w->stream_needs);
 			for (i = 0; i < w->stream_ports; i++)
 				port_index(w, w->stream[i]);
 		}
@@ -199,7 +202,7 @@ static int look(struct watch *w, struct led_status *s)
 		w->state_mtime = st.st_mtime;
 		w->state_nsec = st.st_mtim.tv_nsec;
 	}
-	s->link = ports_link(w, s);
+	s->link = ports_link(w, s, &s->spare_down);
 	s->flowing = ports_sent(w) >= FLOWING_BYTES;
 	s->ended = s->streaming && !access(w->done, F_OK);
 	return spoke;
@@ -217,11 +220,11 @@ static int report(struct watch *w)
 	w->seen_state = 0;
 	look(w, &s);
 	l = led_look_for(&s);
-	printf("{\"at\":\"led\",\"link\":%d,\"loaded\":%d,\"streaming\":%d,\"ended\":%d,\"unlocked\":%d"
+	printf("{\"at\":\"led\",\"link\":%d,\"spare_down\":%d,\"loaded\":%d,\"streaming\":%d,\"ended\":%d,\"unlocked\":%d"
 	       ",\"flowing\":%d,\"reduced\":%d,\"rate_msps\":%d,\"look\":\"%s\",\"hue\":%.0f"
-	       ",\"saturation\":%.2f,\"brightness\":%.2f,\"rainbow_seconds\":%.0f}\n",
-	       s.link, s.loaded, s.streaming, s.ended, s.unlocked, s.flowing, s.reduced, s.rate_msps,
-	       patterns[l.pattern], l.colour.h, l.colour.s, l.colour.b, l.turn);
+	       ",\"saturation\":%.2f,\"brightness\":%.2f,\"rainbow_seconds\":%.0f,\"caution_seconds\":%.1f}\n",
+	       s.link, s.spare_down, s.loaded, s.streaming, s.ended, s.unlocked, s.flowing, s.reduced, s.rate_msps,
+	       patterns[l.pattern], l.colour.h, l.colour.s, l.colour.b, l.turn, l.caution);
 	return 0;
 }
 

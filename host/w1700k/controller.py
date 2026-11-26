@@ -111,6 +111,12 @@ def two_paths_carry(packing, link_mbps, second_mbps):
     return (link_mbps + second_mbps) * 1e6 * EXPORT_LINK
 
 
+def paths_needed(packing, rate, link_mbps, second_mbps):
+    """Of a stream's two paths, how many it needs: 1 where either link carries it alone (the
+    other is there in case one goes), 2 where it takes both."""
+    return 1 if wire_rate(packing, rate) <= min(link_mbps, second_mbps) * 1e6 * EXPORT_LINK else 2
+
+
 def paths_for(packing, rate, link_mbps, piece=None, second_mbps=None, senders_second=True):
     """How many paths a stream at `rate` under `packing` needs: 1 where the link carries it, 2 where
     it needs a second path as well (`second_mbps`, that path's link; `senders_second` False where
@@ -223,6 +229,7 @@ class Controller:
         self.link_mbps = None             # the export link's capacity, read at a stream start; None: not yet
         self.second_mbps = None           # the second path's (export.second), read so; None: none to use
         self.interfaces = []              # the unit's ports the running stream leaves by
+        self.needs = 1                    # how many of them it needs: 1 of two is a stream either carries
         self.packing_manual = None        # the running stream's packing as set by hand; None: chosen automatically
         self.filter_follows_rate = True   # each band's analog filter is filter_for() its sample rate
         self.rf = {b: default_rf(cfg, filter_for(cfg)) for b, cfg in self.bands.items()}
@@ -246,6 +253,7 @@ class Controller:
             'stream': {'running': self.packing is not None, 'packing': self.packing,
                        'packing_manual': self.packing_manual is not None, 'link_mbps': self.link_mbps,
                        'second_mbps': self.second_mbps, 'interfaces': list(self.interfaces),
+                       'needs': self.needs,
                        'sample_rate': cfg.sample_rate, 'center_hz': rfs['lo_hz'], 'channels': self.channels},
             'rf': dict(rfs, lo_range_hz=list(self.lo_lock.get(self.band, LO_RANGE[self.band])),
                        filter_follows_rate=self.filter_follows_rate, relocks=self.relocks[self.band]),
@@ -267,7 +275,7 @@ class Controller:
                   'lo_lock': {str(b): list(v) for b, v in self.lo_lock.items()},
                   'bands': {str(b): c.as_dict() for b, c in self.bands.items()},
                   'bands_ready': self.bands_ready, 'packing': self.packing, 'link_mbps': self.link_mbps,
-                  'second_mbps': self.second_mbps, 'interfaces': self.interfaces,
+                  'second_mbps': self.second_mbps, 'interfaces': self.interfaces, 'needs': self.needs,
                   'channels': self.channels, 'gain_was_agc': self.gain_was_agc,
                   'packing_manual': self.packing_manual, 'filter_follows_rate': self.filter_follows_rate,
                   'rf': {str(b): v for b, v in self.rf.items()}, 'synth_locked': self.synth_locked,
@@ -346,6 +354,7 @@ class Controller:
         ports = record.get('interfaces')
         self.interfaces = list(ports) if self.packing and isinstance(ports, list) and len(ports) <= 2 and \
             all(isinstance(p, str) for p in ports) else []
+        self.needs = 1 if record.get('needs') == 1 else max(1, len(self.interfaces))
         manual = record.get('packing_manual')
         self.packing_manual = manual if manual in PACKINGS and self.packing else None
         self.filter_follows_rate = bool(record.get('filter_follows_rate', True))
@@ -896,6 +905,9 @@ class Controller:
     def _switch_mid_stream(self, band):
         before, after = rf.select_band(self._session(), band)
         self.band = band
+        if len(self.interfaces) > 1:      # the band's rate may take both paths where the last took one
+            self.needs = paths_needed(self.packing, self._stream_rate(self.bands[band], self.channels),
+                                      self._link(), self.second_mbps)
         self._save()
         self._log('info', f'capturing band {band} from ICAP0 write pointer {before:#x}..{after:#x}')
         self._check_locks()
@@ -945,23 +957,37 @@ class Controller:
         rate = self._stream_rate(self.bands[self.band], channels)
         route = self._route(export, rate, manual)
         exchanged = False
-        if route.second and uses_export(route.packing):
+        if route.second:
             cabled = self._as_cabled(export)
             if cabled is not export:          # the ports' links as they are cabled
                 export, route, exchanged = cabled, self._route(cabled, rate, manual), True
         if route.second:
-            problem = self._second_problem(route, exchanged)
+            problem = self._second_problem(route)
             if problem:
                 self._log('warn', f'{problem}: the stream leaves by {export.interface} alone')
                 route = self._route(export, rate, manual, alone=True)
+        if not route.second and not exchanged:
+            reached = self._as_reached(export)
+            if reached is not export:         # by the port its far end is on, at that port's link
+                export, route = reached, self._route(reached, rate, manual, alone=True)
         packing, second = route.packing, route.second
         self.stream.check_mtu(export.interface, route.mtu, packing, export.piece)
         mtu = min(route.mtu, route.second_mtu) if second else route.mtu    # a datagram of the senders fits both
         if route.here:
             check_host_mtu(route.here[0], route.here[2], export.dst_ip, packing, export.piece, mtu)
-        if second:
-            if uses_sender(packing):
+        if uses_sender(packing, export.piece):
+            # The senders go through the unit's network stack: by the port of each path, whichever
+            # way round the cables are.
+            if second:
                 self.stream.sender_address(second.interface, second.src_ip)
+            for path in (export, second) if second else (export,):
+                self.stream.route_by(path.interface, path.dst_ip)
+        needs = paths_needed(packing, rate, self._link(), self.second_mbps) if second else 1
+        if second and needs == 1:
+            self._log('info', f'packing {packing} leaves by {export.interface} and {second.interface}: '
+                              f'{wire_rate(packing, rate) / 1e9:.2f} Gbit/s, which either carries alone if '
+                              'the other\'s link goes')
+        elif second:
             self._log('info', f'packing {packing} leaves by {export.interface} and {second.interface}: '
                               f'{wire_rate(packing, rate) / 1e9:.2f} Gbit/s of the '
                               f'{two_paths_carry(packing, self._link(), self.second_mbps) / 1e9:.2f} the two carry')
@@ -972,6 +998,7 @@ class Controller:
         self.stream.launch(export, route.dst_mac, packing, mtu, second)
         self.packing, self.packing_manual, self.channels = packing, manual, channels
         self.interfaces = [export.interface] + ([second.interface] if second else [])
+        self.needs = needs if second else 1
         self._save()
         try:
             self._wait_producer()
@@ -992,8 +1019,7 @@ class Controller:
         port = None if alone else self._second_port(export)
         self.second_mbps = port[2] if port else None
         packing = self._packing_at(rate, manual)
-        if not port or wire_rate(packing, rate) <= self._link() * 1e6 * LINK_FILL or \
-                uses_sender(packing) and not self._senders_second():
+        if not port or uses_sender(packing) and not self._senders_second():
             return Route(packing, here, dst_mac, mtu)
         path, there, _, second_mtu = port
         return Route(packing, here, dst_mac, mtu, path, there, second_mtu)
@@ -1014,16 +1040,12 @@ class Controller:
         link = min((v for v in (speed, second.link_mbps) if v), default=DEFAULT_LINK_MBPS)
         return replace(second, dst_mac=(second.dst_mac or there[1]).lower()), there, link, mtu
 
-    def _second_problem(self, route, exchanged=False):
+    def _second_problem(self, route):
         """Why the second path cannot take its part of this stream, or None: its port's MTU and its
         far end's (where that is this host), the unit's mt7996-stream (which must say what the
         driver can do), and the driver's export by two ports (W1700K_SDR_CAP_EXPORT_PLAN) where the
-        export carries the stream. With the cables found the other way round, the unit's senders
-        cannot follow: they go by the unit's addresses, not by the ports."""
+        export carries the stream."""
         second, packing = route.second, route.packing
-        if exchanged and uses_sender(packing):
-            return ("the unit's senders go by its addresses, which do not follow cables the other way round "
-                    '(exchange the cables, or export.interface and export.second.interface)')
         try:
             self.stream.check_mtu(second.interface, route.second_mtu, packing)
             if route.there:
@@ -1039,6 +1061,36 @@ class Controller:
             return ("the unit's driver does not export by two ports (W1700K_SDR_CAP_EXPORT_PLAN): install the "
                     'module of this build')
         return None
+
+    # The unit's two fast ports: a stream by one of them may be cabled to the other.
+    OTHER_PORT = {'eth1': 'eth2', 'eth2': 'eth1'}
+
+    def _as_reached(self, export):
+        """The export leaving by the port its far end is on, for a stream by one path: the port the
+        configuration names where that reaches the host's end (or where nothing can be told), else
+        the unit's other stream port (export.second's, or the other of eth1 and eth2) where that
+        one is up and does. Asked of each port as _as_cabled asks (stream.far_mac). A second path
+        in the configuration takes the port the first leaves."""
+        second = export.second
+        other = second.interface if second else self.OTHER_PORT.get(export.interface)
+        if not other or other == export.interface:
+            return export
+        try:
+            wanted = (export.dst_mac or local_link_for(export.dst_ip)[1]).lower()
+        except config.ConfigError:
+            return export
+        if self.stream.far_mac(export.interface, export.dst_ip) == wanted:
+            return export
+        try:
+            self.stream.check_interface(other)
+        except StreamError:
+            return export
+        if self.stream.far_mac(other, export.dst_ip) != wanted:
+            return export
+        self._log('info', f'{export.dst_ip} is at the far end of {other}, not of {export.interface}: the stream '
+                          f'leaves by {other}')
+        return replace(export, interface=other,
+                       second=replace(second, interface=export.interface) if second else None)
 
     def _as_cabled(self, export):
         """The export with its two paths' ports exchanged where the cables are the other way round:
@@ -1094,7 +1146,7 @@ class Controller:
         except StreamError as exc:
             self._log('error', str(exc))
             self.packing = self.packing_manual = None
-            self.interfaces = []
+            self.interfaces, self.needs = [], 1
             self._save()
 
     def _stop(self):
@@ -1141,7 +1193,7 @@ class Controller:
             self._log('warn', f'stream clean-up: {exc}')
             result = Result(0, 0, 0.0, False, None)
         self.packing = self.packing_manual = None
-        self.interfaces = []
+        self.interfaces, self.needs = [], 1
         self._save()
         return result
 
