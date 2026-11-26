@@ -9,7 +9,7 @@
      "raw_access": false,
      "export": {"interface": "eth1", "src_ip": "10.77.0.1", "dst_ip": "10.77.0.10",
                 "dst_mac": null, "port": 7700, "ports": 8, "link_mbps": null, "packing": null,
-                "piece": null, "service": "/w1700k-stream"}}
+                "piece": null, "second": null, "service": "/w1700k-stream"}}
 
 unit.bin_dir and unit.module point at the installed clients and driver (production rootfs);
 after `w1700k push` set them to /tmp/w1700k and /tmp/w1700k/w1700k_sdr.ko. export.dst_mac null
@@ -19,8 +19,14 @@ than its Ethernet side links at); null: the negotiated speed. export.packing ("r
 "full", "split", or "16", "14", "8", "7" bits per I/Q pair) sets every stream's packing by hand; null:
 chosen from the sample rate and the link. export.piece sends each slice as datagrams of at most
 that many of its bytes (1456 fits a 1500-byte MTU) for a path without jumbo frames; null: one
-datagram per slice. export.service names w1700k-stream's shared memory on this host, which is told
-how many channels a stream has before it starts; null where the stream goes to another host. unknown_rom true loads our firmware onto a radio whose boot ROM is not the one
+datagram per slice. export.second is a second path, another port of the unit and another address
+of the host, {"interface", "src_ip", "dst_ip"} and optionally "dst_mac" and "link_mbps" as above
+(the port numbers are export's): a stream that one path does not carry leaves by both, the driver's
+export sharing it by the two links and the unit's senders taking the paths in turn (they only where
+the second dst_ip is in the /24 of its src_ip, since they go by the unit's routing table); not with
+export.piece. null: one path. export.service names w1700k-stream's shared memory on this host, which
+is told how many channels a stream has before it starts; null where the stream goes to another
+host. unknown_rom true loads our firmware onto a radio whose boot ROM is not the one
 it is written for (radio.py: a load reads the ROM first and refuses any other): for studying a new
 hardware revision, and at that radio's risk. raw_access true unlocks our WM after every load
 (wm.py): its guard then no longer keeps raw programs and calls from the registers that could make
@@ -60,6 +66,17 @@ class UnitConfig:
 
 
 @dataclass(frozen=True)
+class ExportPath:
+    """A second path for a stream that one does not carry: another port of the unit, another
+    address of the host. interface, src_ip and dst_ip are needed."""
+    interface: str = ''
+    src_ip: str = ''
+    dst_ip: str = ''
+    dst_mac: str | None = None        # None: the MAC of the local interface that holds dst_ip
+    link_mbps: int | None = None      # None: the unit port's negotiated speed
+
+
+@dataclass(frozen=True)
 class ExportConfig:
     interface: str = 'eth1'
     src_ip: str = '10.77.0.1'
@@ -70,7 +87,13 @@ class ExportConfig:
     link_mbps: int | None = None      # None: the unit port's negotiated speed
     packing: str | None = None        # None: chosen from the sample rate and the link
     piece: int | None = None          # None: a slice per datagram; else at most this many of its bytes
+    second: ExportPath | None = None  # None: every stream leaves by this path alone
     service: str | None = '/w1700k-stream'   # w1700k-stream's shared memory on this host; None: none here
+
+    def paths(self):
+        """This path as an ExportPath, and the second if there is one."""
+        first = ExportPath(self.interface, self.src_ip, self.dst_ip, self.dst_mac, self.link_mbps)
+        return [first] + ([self.second] if self.second else [])
 
 
 @dataclass(frozen=True)
@@ -110,7 +133,10 @@ def parse(data):
     if 'unit' in data:
         config = replace(config, unit=_section(UnitConfig, data['unit'], 'unit'))
     if 'export' in data:
-        config = replace(config, export=_section(ExportConfig, data['export'], 'export'))
+        export = _section(ExportConfig, data['export'], 'export')
+        if export.second is not None:
+            export = replace(export, second=_section(ExportPath, export.second, 'export.second'))
+        config = replace(config, export=export)
     for key in ('unknown_rom', 'raw_access'):
         if key in data:
             if not isinstance(data[key], bool):
@@ -125,20 +151,34 @@ def parse(data):
     return config
 
 
-def _validate(config):
-    export = config.export
+def _validate_path(path, name):
+    """A path's addresses, MAC and link cap (`name`: where it stands in the configuration)."""
     for key in ('src_ip', 'dst_ip'):
         try:
-            ipaddress.IPv4Address(getattr(export, key))
+            ipaddress.IPv4Address(getattr(path, key))
         except ValueError:
-            raise ConfigError(f'export.{key}: not an IPv4 address')
-    if export.dst_mac is not None and not re.fullmatch(r'([0-9a-f]{2}:){5}[0-9a-f]{2}', export.dst_mac.lower()):
-        raise ConfigError('export.dst_mac: expected xx:xx:xx:xx:xx:xx')
+            raise ConfigError(f'{name}.{key}: not an IPv4 address')
+    if path.dst_mac is not None and (not isinstance(path.dst_mac, str) or
+                                     not re.fullmatch(r'([0-9a-f]{2}:){5}[0-9a-f]{2}', path.dst_mac.lower())):
+        raise ConfigError(f'{name}.dst_mac: expected xx:xx:xx:xx:xx:xx')
+    if path.link_mbps is not None and (isinstance(path.link_mbps, bool) or not isinstance(path.link_mbps, int)
+                                       or path.link_mbps < 1):
+        raise ConfigError(f'{name}.link_mbps: expected Mbit/s, a positive integer')
+
+
+def _validate(config):
+    export = config.export
+    _validate_path(export, 'export')
+    if export.second is not None:
+        second = export.second
+        if not (second.interface and second.src_ip and second.dst_ip):
+            raise ConfigError('export.second: interface, src_ip and dst_ip are needed')
+        if second.interface == export.interface:
+            raise ConfigError(f'export.second.interface: another port of the unit than export.interface '
+                              f'({export.interface})')
+        _validate_path(second, 'export.second')
     if not 1 <= export.port <= 65535 - export.ports or not 1 <= export.ports <= 256:
         raise ConfigError('export.port/ports out of range')
-    if export.link_mbps is not None and (isinstance(export.link_mbps, bool) or not isinstance(export.link_mbps, int)
-                                         or export.link_mbps < 1):
-        raise ConfigError('export.link_mbps: expected Mbit/s, a positive integer')
     if export.packing is not None and export.packing not in PACKINGS:
         raise ConfigError(f'export.packing: one of {", ".join(PACKINGS)}, or null for automatic')
     if export.piece is not None and (isinstance(export.piece, bool) or not isinstance(export.piece, int)

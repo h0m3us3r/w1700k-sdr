@@ -32,6 +32,7 @@ Build the firmware first (`make -C firmware`); the host reads `firmware/build/fi
 | `export.link_mbps` | the unit port's negotiated speed | what a stream may put on the link, Mbit/s, where that is less (a USB adapter that carries less than its Ethernet side links at) |
 | `export.packing` | automatic | `raw`, `half`, `full`, `split`, or `16`, `14`, `8`, `7` (bits per I/Q pair): every stream's packing set by hand, where the automatic choice is wrong for a link |
 | `export.piece` | whole slices | bytes of a slice per datagram, 256..8192, for a path without jumbo frames (`1456` fits a 1500-byte MTU) |
+| `export.second` | none | a second path, another port of the unit and another address of the host: `{"interface", "src_ip", "dst_ip"}`, and `dst_mac` and `link_mbps` as above; the port numbers are the first path's. A stream that the first link does not carry leaves by both ([Two ports](#two-ports)). Not with `export.piece` |
 | `export.service` | `/w1700k-stream` | the shared memory of `w1700k-stream` on this host, which is told how many channels a stream has before it starts; `null` where the stream goes to another host |
 
 All ssh traffic shares one ControlMaster connection (socket in `$XDG_RUNTIME_DIR`).
@@ -182,6 +183,52 @@ analog filter. Defaults, all set by every load:
   1500). `sudo init/host/link keep IFACE 10.77.0.10/24 9216` sets it for good.
 - Nothing transmits: our firmware runs no transmit calibration and keeps the MAC's transmit
   path disabled.
+
+## Two ports
+
+With `export.second` the unit may send a stream by two of its ports at once, to two addresses
+of the host (two adapters, each in a network of its own):
+
+```json
+"export": {"interface": "eth1", "src_ip": "10.41.0.1", "dst_ip": "10.41.0.10",
+           "second": {"interface": "eth2", "src_ip": "10.77.0.1", "dst_ip": "10.77.0.10"}}
+```
+
+- **Which streams.** A stream the first link carries leaves by it alone, exactly as without a
+  second path. One it does not carry leaves by both, and its packing is chosen for what the two
+  carry together: the driver's zero-copy export (`raw`, `half`, `full`, and the radio's chunks of
+  `split`) shares the stream by the two links, each given 97 % of its own (the less of its port's
+  speed and its `link_mbps`), so the two links' sum; the unit's senders (`16`, `14`, `8`, `7`, the
+  rest of `split`) take the two paths in turn, half each, so twice the lesser link, and only
+  where the second's `dst_ip` is in the /24 of its `src_ip` (they go by the unit's routing
+  table; the controller gives the port that address for the stream where it lacks it). By that
+  count (computed, not measured) two 10 GbE links carry 320 Msps raw; two 5 Gbit/s ones 160 Msps
+  raw; two 2.5 GbE ones (a W1701K) 160 Msps `full`, 80 Msps raw and 320 Msps `split`; two
+  1 Gbit/s ones 80 Msps at 16 bits.
+  `stream.interfaces` in the state names the ports a running stream leaves by,
+  `stream.second_mbps` the second's link as last read.
+- **Before such a start** the second port must be up, with the MTU the packing needs, and so
+  must its far end where that is this host; the unit's `mt7996-stream` must say what the driver
+  can do (`--info`) and, for the driver's export, that it exports by two ports
+  (`W1700K_SDR_CAP_EXPORT_PLAN`). Where any of that is missing the stream starts by the first
+  path alone, packed for that one, and the reason is logged.
+- **The cables.** The driver's export is addressed by MAC, port by port: sent by the wrong port
+  it arrives nowhere, with nothing said. So before a start that exports by two ports each port
+  is asked who is at its far end (`arping -D` from the unit, which needs no address on the
+  port), and where the two cables are the other way round each path takes the other's port,
+  keeping its addresses and its `link_mbps`, and the log says so. A port that reaches neither
+  address's adapter is logged. The unit's senders go by its addresses rather than its ports and
+  do not follow such an exchange: a `split` stream then goes by one path.
+- **A cable pulled** while such a stream runs: the driver passes that port over until its link
+  is back, the other carries its share, and what neither carries is lost (`export_unsent`); the
+  stream does not end by itself.
+- **On the host**, `w1700k-stream --bind 0.0.0.0` takes both (and `--unit` once per unit
+  address, to hear nobody else); each adapter needs its address and a jumbo MTU
+  (`sudo init/host/link keep IFACE ADDRESS/24 9216` for each), and the unit's settings may give
+  the second port its MTU at boot (`EXPORT2_IF`, `init/README.md`).
+
+None of this has been run on a unit yet: what each path really carries, and what happens when a
+USB adapter overruns or a cable is pulled, is still to be measured.
 
 ## Occupancy
 
@@ -444,7 +491,8 @@ stream that ends on its own (overrun, lost source) is reported as an error in ST
            "capture_rate": 320000000,
            "bands_ready": [0, 1, 2], "synth_locked": [true, true, true]},
  "stream": {"running": true, "packing": "half", "packing_manual": false, "link_mbps": 10000,
-            "sample_rate": 320000000, "center_hz": 5250000000},
+            "second_mbps": null, "interfaces": ["eth1"], "sample_rate": 320000000,
+            "center_hz": 5250000000, "channels": 1},
  "rf": {"lo_hz": 5250000000, "agc": true, "lna": null, "lpf": null, "filter_mhz": 320,
         "lo_range_hz": [4647562500, 7508048460], "filter_follows_rate": true, "relocks": 21},
  "error": null}

@@ -34,11 +34,18 @@ Rules the hardware imposes:
   link is refused. Where that choice is wrong for a link, export.packing (or
   `start --packing`, `serve --packing`) sets the packing by hand: the link is then not consulted,
   only what the packers can do.
+- With a second path (export.second), a stream that the first link does not carry leaves by both
+  ports: the driver's export shares it by the two links (each given EXPORT_LINK of its own), the
+  unit's senders take the two in turn (so twice the lesser link). The packing is chosen for what
+  the two carry together, and the second path is used only where the first does not carry that
+  packing. The driver's export is addressed by MAC, port by port, so each port is asked who is at
+  its far end before such a start (_as_cabled).
 - The analog filter is the receiver's only anti-alias filter: the converter samples at 320 MHz, and
   what the filter passes 320 MHz from the LO folds onto the band (18..20 dB down with the 320 MHz
   filter, 32 at 160, 45 at 80: include/hw/adie/mt7976.h). So each band's filter follows its sample
   rate (filter_for) unless one is set by hand, which holds until it is told to follow again.
 """
+import ipaddress
 import json
 import queue
 import secrets
@@ -48,12 +55,13 @@ import time
 
 from . import config, firmware, occupancy, rf, wm
 from .config import local_link_for
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from .radio import (DEFAULT_BANDS, DEFAULT_FILTER_MHZ, LO_RANGE, BandConfig, Radio, actual_lo, eeprom_image,
                     unit_eeprom)
-from .stream import (GO_ADDR, PACKED_SHARE, REDUCED, REDUCED_MAX_RATE, SENDER_MAX_DATAGRAMS, SPLIT, Result,
-                     Stream, StreamError, check_host_mtu, datagram_rate, wire_rate)
+from .stream import (CAP_EXPORT_PLAN, EXPORT_LINK, GO_ADDR, PACKED_SHARE, REDUCED, REDUCED_MAX_RATE,
+                     SENDER_MAX_DATAGRAMS, SPLIT, Result, Stream, StreamError, check_host_mtu, datagram_rate,
+                     uses_export, uses_sender, wire_rate)
 from .service import announce_channels
 from .unit import Unit
 
@@ -93,23 +101,55 @@ LOCK_NEAR_HZ = 20_000_000               # the edges lie this close to TUNE's rea
 LOCK_MARGIN_HZ = 1_000_000              # the span kept inside the edges found (they wander ~0.1 MHz)
 
 
-def packing_fits(packing, rate, link_mbps, piece=None):
-    """Whether a stream at `rate` under `packing` fits the link, the packers and the unit's senders."""
+def two_paths_carry(packing, link_mbps, second_mbps):
+    """Bits/s a stream under `packing` may put on two paths of these links (Mbit/s): the driver's
+    export gives each path EXPORT_LINK of its link and shares the datagrams by them, so the two
+    links together; the unit's senders take the paths in turn, half each, so twice the lesser link
+    (a split stream has both, and is held to that)."""
+    if uses_sender(packing):
+        return 2 * min(link_mbps, second_mbps) * 1e6 * LINK_FILL
+    return (link_mbps + second_mbps) * 1e6 * EXPORT_LINK
+
+
+def paths_for(packing, rate, link_mbps, piece=None, second_mbps=None, senders_second=True):
+    """How many paths a stream at `rate` under `packing` needs: 1 where the link carries it, 2 where
+    it needs a second path as well (`second_mbps`, that path's link; `senders_second` False where
+    the unit's senders cannot use it), 0 where it does not fit, or the packers or the unit's senders
+    cannot make it. A stream in pieces has one path."""
     if packing == 'full' and rate > FULL_MAX_RATE or packing in REDUCED and rate > REDUCED_MAX_RATE:
-        return False
-    if packing == SPLIT:               # whole slices only, and only where the unit cannot do it alone
-        return not piece and rate > REDUCED_MAX_RATE and wire_rate(packing, rate) <= link_mbps * 1e6 * LINK_FILL
+        return 0
+    if packing == SPLIT and (piece or rate <= REDUCED_MAX_RATE):
+        return 0                       # whole slices only, and only where the unit cannot do it alone
     if piece and datagram_rate(packing, rate, piece) > SENDER_MAX_DATAGRAMS:
-        return False
-    return wire_rate(packing, rate, piece) <= link_mbps * 1e6 * LINK_FILL
+        return 0
+    need = wire_rate(packing, rate, piece)
+    if need <= link_mbps * 1e6 * LINK_FILL:
+        return 1
+    if second_mbps and not piece and (senders_second or not uses_sender(packing)) and \
+            need <= two_paths_carry(packing, link_mbps, second_mbps):
+        return 2
+    return 0
 
 
-def packing_for(rate, link_mbps=DEFAULT_LINK_MBPS, piece=None):
-    """The packing of a stream at `rate` on a link of `link_mbps`: raw where it fits, else every
-    chunk packed (the most room on the link, lossless), else every other chunk, else reduced to the
-    most bits that fit."""
+def packing_fits(packing, rate, link_mbps, piece=None, second_mbps=None, senders_second=True):
+    """Whether a stream at `rate` under `packing` fits the link (or with a second path the two),
+    the packers and the unit's senders."""
+    return paths_for(packing, rate, link_mbps, piece, second_mbps, senders_second) > 0
+
+
+def _links_carry(link_mbps, second_mbps=None):
+    if not second_mbps:
+        return f'the link carries {link_mbps / 1e3:g} (at most {LINK_FILL:.1%} of it)'
+    return (f'the two paths carry {link_mbps / 1e3:g} and {second_mbps / 1e3:g} (the driver gives each '
+            f"{EXPORT_LINK:.0%} of its link, the unit's senders half the stream each)")
+
+
+def packing_for(rate, link_mbps=DEFAULT_LINK_MBPS, piece=None, second_mbps=None, senders_second=True):
+    """The packing of a stream at `rate` on a link of `link_mbps` (and a second path's link of
+    `second_mbps`, paths_for): raw where it fits, else every chunk packed (the most room on the
+    link, lossless), else every other chunk, else reduced to the most bits that fit."""
     for packing in AUTOMATIC:
-        if packing_fits(packing, rate, link_mbps, piece):
+        if packing_fits(packing, rate, link_mbps, piece, second_mbps, senders_second):
             return packing
     if piece and not any(datagram_rate(p, rate, piece) <= SENDER_MAX_DATAGRAMS for p in AUTOMATIC if p != SPLIT):
         raise Refused(f'{rate / 1e6:g} Msps in datagrams of {piece} bytes (export.piece) is more than the '
@@ -119,11 +159,24 @@ def packing_for(rate, link_mbps=DEFAULT_LINK_MBPS, piece=None):
         need = wire_rate(SPLIT, rate)
         raise Refused(f'{rate / 1e6:g} Msps needs {need / 1e9:.2f} Gbit/s on the link even reduced to 14 bits '
                       f'(split between the radio and the unit, which is all they manage at that rate), '
-                      f'and the link carries {link_mbps / 1e3:g} (at most {LINK_FILL:.1%} of it)')
+                      f'and {_links_carry(link_mbps, second_mbps)}')
     need = wire_rate(AUTOMATIC[-1], rate, piece)
     raise Refused(f'{rate / 1e6:g} Msps needs {need / 1e9:.2f} Gbit/s on the link even at '
-                  f'{AUTOMATIC[-1]} bits per sample, and the link carries {link_mbps / 1e3:g} '
-                  f'(at most {LINK_FILL:.1%} of it)')
+                  f'{AUTOMATIC[-1]} bits per sample, and {_links_carry(link_mbps, second_mbps)}')
+
+
+@dataclass(frozen=True)
+class Route:
+    """How a stream is to leave: its packing; the first path's end on this host (local_link_for,
+    or None), its MAC and its port's MTU; and where it takes a second path, that path
+    (config.ExportPath, its dst_mac known), its end on this host and its port's MTU."""
+    packing: str
+    here: tuple | None
+    dst_mac: str
+    mtu: int
+    second: config.ExportPath | None = None
+    there: tuple | None = None
+    second_mtu: int | None = None
 
 
 def filter_for(cfg):
@@ -168,6 +221,8 @@ class Controller:
         self.channels = 1                 # a stream's channels: 1, or 2 (two chains of the band, sampled together)
         self.gain_was_agc = False         # a two-channel stream fixed the gain itself; a stop gives the AGC back
         self.link_mbps = None             # the export link's capacity, read at a stream start; None: not yet
+        self.second_mbps = None           # the second path's (export.second), read so; None: none to use
+        self.interfaces = []              # the unit's ports the running stream leaves by
         self.packing_manual = None        # the running stream's packing as set by hand; None: chosen automatically
         self.filter_follows_rate = True   # each band's analog filter is filter_for() its sample rate
         self.rf = {b: default_rf(cfg, filter_for(cfg)) for b, cfg in self.bands.items()}
@@ -190,6 +245,7 @@ class Controller:
                       'synth_locked': list(self.synth_locked)},
             'stream': {'running': self.packing is not None, 'packing': self.packing,
                        'packing_manual': self.packing_manual is not None, 'link_mbps': self.link_mbps,
+                       'second_mbps': self.second_mbps, 'interfaces': list(self.interfaces),
                        'sample_rate': cfg.sample_rate, 'center_hz': rfs['lo_hz'], 'channels': self.channels},
             'rf': dict(rfs, lo_range_hz=list(self.lo_lock.get(self.band, LO_RANGE[self.band])),
                        filter_follows_rate=self.filter_follows_rate, relocks=self.relocks[self.band]),
@@ -211,6 +267,7 @@ class Controller:
                   'lo_lock': {str(b): list(v) for b, v in self.lo_lock.items()},
                   'bands': {str(b): c.as_dict() for b, c in self.bands.items()},
                   'bands_ready': self.bands_ready, 'packing': self.packing, 'link_mbps': self.link_mbps,
+                  'second_mbps': self.second_mbps, 'interfaces': self.interfaces,
                   'channels': self.channels, 'gain_was_agc': self.gain_was_agc,
                   'packing_manual': self.packing_manual, 'filter_follows_rate': self.filter_follows_rate,
                   'rf': {str(b): v for b, v in self.rf.items()}, 'synth_locked': self.synth_locked,
@@ -283,8 +340,12 @@ class Controller:
         self.packing = record['packing']
         self.channels = 2 if record.get('channels') == 2 and self.packing else 1
         self.gain_was_agc = bool(record.get('gain_was_agc')) and self.channels == 2
-        link = record.get('link_mbps')
+        link, second = record.get('link_mbps'), record.get('second_mbps')
         self.link_mbps = link if isinstance(link, int) and not isinstance(link, bool) and link > 0 else None
+        self.second_mbps = second if isinstance(second, int) and not isinstance(second, bool) and second > 0 else None
+        ports = record.get('interfaces')
+        self.interfaces = list(ports) if self.packing and isinstance(ports, list) and len(ports) <= 2 and \
+            all(isinstance(p, str) for p in ports) else []
         manual = record.get('packing_manual')
         self.packing_manual = manual if manual in PACKINGS and self.packing else None
         self.filter_follows_rate = bool(record.get('filter_follows_rate', True))
@@ -468,12 +529,40 @@ class Controller:
     def _link(self):
         return self.link_mbps or DEFAULT_LINK_MBPS
 
+    def _second_link(self):
+        """The second path's link as the last start read it, where a stream may take that path."""
+        export = self.config.export
+        return self.second_mbps if export.second and not export.piece else None
+
+    def _senders_second(self):
+        return self._sender_second(self.config.export) is not None
+
+    @staticmethod
+    def _sender_second(export):
+        """export.second as a path for the unit's senders, which go through its network stack: the
+        far end has to be in the network of the address they send from."""
+        second = export.second
+        if not second:
+            return None
+        try:
+            near = ipaddress.ip_interface(f'{second.src_ip}/24').network
+            return second if ipaddress.ip_address(second.dst_ip) in near else None
+        except ValueError:
+            return None
+
+    def _carried(self, packing, rate):
+        """Whether the running stream's paths carry `packing` at `rate`."""
+        second = self._second_link() if len(self.interfaces) > 1 else None
+        return packing_fits(packing, rate, self._link(), self.config.export.piece, second, self._senders_second())
+
     def _packing_at(self, rate, manual=None):
         """The packing of a stream at `rate`: the one set by hand (this stream's, else the
-        configuration's) where the packers can do it, else the one the rate and the link give."""
+        configuration's) where the packers can do it, else the one the rate and the link (and a
+        second path's) give."""
         manual = manual or self.config.export.packing
         if not manual:
-            return packing_for(rate, self._link(), self.config.export.piece)
+            return packing_for(rate, self._link(), self.config.export.piece, self._second_link(),
+                               self._senders_second())
         if manual == 'full' and rate > FULL_MAX_RATE:
             raise Refused(f'packing full is set by hand, and the radio packs every chunk only up to '
                           f'{FULL_MAX_RATE / 1e6:g} Msps, not {rate / 1e6:g}')
@@ -767,12 +856,13 @@ class Controller:
             # carries that rate, else restarted with the packing it needs), then the LO alone if it
             # moved
             if b != self.band:
-                # a stream chosen automatically keeps a packing that still fits; one set by hand is that one.
-                # Two channels are started again on the other band (the switch on a running ring is
-                # tried with one capture path only), and stay two.
+                # a stream chosen automatically keeps a packing that its paths still carry; one set
+                # by hand is that one. Two channels are started again on the other band (the switch
+                # on a running ring is tried with one capture path only), and stay two.
                 if running and self.channels == 1 and (
-                        running == needed or not manual and running not in REDUCED and running != SPLIT
-                        and packing_fits(running, cfg.sample_rate, self._link(), self.config.export.piece)):
+                        running == needed and (manual or self._carried(running, cfg.sample_rate))
+                        or not manual and running not in REDUCED and running != SPLIT
+                        and self._carried(running, cfg.sample_rate)):
                     self._switch_mid_stream(b)
                 else:
                     if running:
@@ -851,22 +941,37 @@ class Controller:
         if not self.loaded:
             self._load()
         export = self.config.export
-        # Without a destination MAC in the configuration, the stream goes to this host.
-        here = None if export.dst_mac else local_link_for(export.dst_ip)
-        dst_mac = export.dst_mac or here[1]
-        speed, mtu = self.stream.check_interface(export.interface)
-        self.link_mbps = min((v for v in (speed, export.link_mbps) if v), default=None)
         manual = packing or export.packing
-        packing = self._packing_at(self._stream_rate(self.bands[self.band], channels), manual)
-        self.stream.check_mtu(export.interface, mtu, packing, export.piece)
-        if here:
-            check_host_mtu(here[0], here[2], export.dst_ip, packing, export.piece, mtu)
+        rate = self._stream_rate(self.bands[self.band], channels)
+        route = self._route(export, rate, manual)
+        exchanged = False
+        if route.second and uses_export(route.packing):
+            cabled = self._as_cabled(export)
+            if cabled is not export:          # the ports' links as they are cabled
+                export, route, exchanged = cabled, self._route(cabled, rate, manual), True
+        if route.second:
+            problem = self._second_problem(route, exchanged)
+            if problem:
+                self._log('warn', f'{problem}: the stream leaves by {export.interface} alone')
+                route = self._route(export, rate, manual, alone=True)
+        packing, second = route.packing, route.second
+        self.stream.check_mtu(export.interface, route.mtu, packing, export.piece)
+        mtu = min(route.mtu, route.second_mtu) if second else route.mtu    # a datagram of the senders fits both
+        if route.here:
+            check_host_mtu(route.here[0], route.here[2], export.dst_ip, packing, export.piece, mtu)
+        if second:
+            if uses_sender(packing):
+                self.stream.sender_address(second.interface, second.src_ip)
+            self._log('info', f'packing {packing} leaves by {export.interface} and {second.interface}: '
+                              f'{wire_rate(packing, rate) / 1e9:.2f} Gbit/s of the '
+                              f'{two_paths_carry(packing, self._link(), self.second_mbps) / 1e9:.2f} the two carry')
         if channels == 2:
             self._equal_gain()
         self._announce(channels)
         self.stream.install_own(self._wm(), packing, channels)
-        self.stream.launch(export, dst_mac, packing, mtu)
+        self.stream.launch(export, route.dst_mac, packing, mtu, second)
         self.packing, self.packing_manual, self.channels = packing, manual, channels
+        self.interfaces = [export.interface] + ([second.interface] if second else [])
         self._save()
         try:
             self._wait_producer()
@@ -874,6 +979,95 @@ class Controller:
             self._abort_start()
             raise
         self._check_locks()
+
+    def _route(self, export, rate, manual, alone=False):
+        """The packing of a stream at `rate` (`manual`: set by hand) and the paths it leaves by, each
+        port's link read now (link_mbps, second_mbps): by the first alone where its link carries
+        that packing, else also by the second (export.second) where it is usable, unless `alone`."""
+        # Without a destination MAC in the configuration, the stream goes to this host.
+        here = None if export.dst_mac else local_link_for(export.dst_ip)
+        dst_mac = export.dst_mac or here[1]
+        speed, mtu = self.stream.check_interface(export.interface)
+        self.link_mbps = min((v for v in (speed, export.link_mbps) if v), default=None)
+        port = None if alone else self._second_port(export)
+        self.second_mbps = port[2] if port else None
+        packing = self._packing_at(rate, manual)
+        if not port or wire_rate(packing, rate) <= self._link() * 1e6 * LINK_FILL or \
+                uses_sender(packing) and not self._senders_second():
+            return Route(packing, here, dst_mac, mtu)
+        path, there, _, second_mtu = port
+        return Route(packing, here, dst_mac, mtu, path, there, second_mtu)
+
+    def _second_port(self, export):
+        """export.second as a stream may use it: (the path with its dst_mac, its end on this host
+        or None, its link in Mbit/s, its port's MTU). None where there is none, where the stream is
+        sent in pieces, and where its port or its far end cannot be used, which is said."""
+        second = export.second
+        if not second or export.piece:
+            return None
+        try:
+            speed, mtu = self.stream.check_interface(second.interface)
+            there = None if second.dst_mac else local_link_for(second.dst_ip)
+        except (StreamError, config.ConfigError) as exc:
+            self._log('warn', f'export.second: {exc}; the stream leaves by {export.interface} alone')
+            return None
+        link = min((v for v in (speed, second.link_mbps) if v), default=DEFAULT_LINK_MBPS)
+        return replace(second, dst_mac=(second.dst_mac or there[1]).lower()), there, link, mtu
+
+    def _second_problem(self, route, exchanged=False):
+        """Why the second path cannot take its part of this stream, or None: its port's MTU and its
+        far end's (where that is this host), the unit's mt7996-stream (which must say what the
+        driver can do), and the driver's export by two ports (W1700K_SDR_CAP_EXPORT_PLAN) where the
+        export carries the stream. With the cables found the other way round, the unit's senders
+        cannot follow: they go by the unit's addresses, not by the ports."""
+        second, packing = route.second, route.packing
+        if exchanged and uses_sender(packing):
+            return ("the unit's senders go by its addresses, which do not follow cables the other way round "
+                    '(exchange the cables, or export.interface and export.second.interface)')
+        try:
+            self.stream.check_mtu(second.interface, route.second_mtu, packing)
+            if route.there:
+                check_host_mtu(route.there[0], route.there[2], second.dst_ip, packing, None,
+                               min(route.mtu, route.second_mtu))
+        except StreamError as exc:
+            return f'export.second: {exc}'
+        caps = self.stream.capabilities()
+        if caps is None:
+            return ("the unit's mt7996-stream does not say what its driver can do (--info): it is from before the "
+                    'stream by two ports; install the clients of this build')
+        if uses_export(packing) and not caps & CAP_EXPORT_PLAN:
+            return ("the unit's driver does not export by two ports (W1700K_SDR_CAP_EXPORT_PLAN): install the "
+                    'module of this build')
+        return None
+
+    def _as_cabled(self, export):
+        """The export with its two paths' ports exchanged where the cables are the other way round:
+        each port is asked which MAC answers at its far end (stream.far_mac), and where each reaches
+        the other path's host end, each path takes the other's port and keeps its addresses and
+        its link_mbps (what its far end takes). The driver's export is addressed by MAC, port by
+        port, and sent by the wrong port it arrives nowhere, with nothing said. Anything but a
+        clean exchange (a port that does not answer, a far end that is neither) is left as the
+        configuration has it, and said where it is known to be wrong."""
+        second = export.second
+        paths, wanted = export.paths(), []
+        for path in paths:
+            try:
+                host = None if path.dst_mac else local_link_for(path.dst_ip)
+            except config.ConfigError:
+                return export
+            wanted.append((path.dst_mac or host[1]).lower())
+        if wanted[0] == wanted[1]:
+            return export
+        found = [self.stream.far_mac(path.interface, path.dst_ip) for path in paths]
+        if found == wanted[::-1]:
+            self._log('info', f'the cables are the other way round: {second.interface} reaches {export.dst_ip} and '
+                              f'{export.interface} reaches {second.dst_ip}; the stream\'s paths take the ports so')
+            return replace(export, interface=second.interface, second=replace(second, interface=export.interface))
+        for path, want, got in zip(paths, wanted, found):
+            if got and got != want:
+                self._log('warn', f'{path.interface} reaches {got}, not {want} ({path.dst_ip}): what is sent by it '
+                                  'for that address does not arrive')
+        return export
 
     def _wait_producer(self):
         """Running once the pump serves the mailbox and the producer has taken the go word."""
@@ -900,6 +1094,7 @@ class Controller:
         except StreamError as exc:
             self._log('error', str(exc))
             self.packing = self.packing_manual = None
+            self.interfaces = []
             self._save()
 
     def _stop(self):
@@ -913,11 +1108,14 @@ class Controller:
         sent = (result.reader or {}).get('send') or {}
         if sent.get('senders'):
             # the unit's own senders (a reduced packing, or small datagrams): what they could not carry
-            short = sent.get('lapped', 0) or sent.get('errors', 0)
+            short = sent.get('lapped', 0) or sent.get('errors', 0) or sent.get('rerouted', 0)
+            other = sent.get('rerouted', 0)
             self._log('warn' if short else 'info',
                       f'the unit sent {sent.get("slices", 0)} slices in {sent.get("datagrams", 0)} datagrams; '
                       f'{sent.get("lapped", 0)} skipped (the senders fell behind), {sent.get("errors", 0)} send '
-                      f'errors, {sent.get("busy", 0)} waits for the link')
+                      f'errors, {sent.get("busy", 0)} waits for the link'
+                      + (f', {other} batches sent by the other path (their own did not reach its far end)'
+                         if other else ''))
         exported = (result.reader or {}).get('export') or {}
         if exported.get('result'):
             self._log('warn', f'the driver\'s export ended with {exported.get("result")}: '
@@ -943,6 +1141,7 @@ class Controller:
             self._log('warn', f'stream clean-up: {exc}')
             result = Result(0, 0, 0.0, False, None)
         self.packing = self.packing_manual = None
+        self.interfaces = []
         self._save()
         return result
 

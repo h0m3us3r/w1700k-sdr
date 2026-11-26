@@ -7,7 +7,7 @@ import unittest
 import host_fake
 from host_fake import ROOT
 from w1700k import radio, stream
-from w1700k.config import ExportConfig
+from w1700k.config import ExportConfig, ExportPath
 from w1700k.radio import BandConfig
 
 
@@ -87,6 +87,32 @@ class Pump(unittest.TestCase):
         # with the port's MTU known, a datagram carries as many whole slices as fit
         argv = stream.stream_argv('/usr/sbin/mt7996-stream', ExportConfig(), '02:00:00:00:00:02', '14', 9216)
         self.assertIn('--format 14 --datagram 9188 --cpu 3', ' '.join(argv))
+
+    def test_command_line_by_two_ports(self):
+        """With a second path the driver's export goes by both ports (--link where a path's far end
+        takes less than its port), and the senders by both addresses in turn."""
+        second = ExportPath('eth2', '10.77.1.1', '10.77.1.10', '02:00:00:00:00:03', 2500)
+        one = stream.stream_argv('/usr/sbin/mt7996-stream', ExportConfig(), '02:00:00:00:00:02')
+        two = stream.stream_argv('/usr/sbin/mt7996-stream', ExportConfig(), '02:00:00:00:00:02', second=second)
+        self.assertIn('--export eth1 10.77.0.1 10.77.0.10 02:00:00:00:00:02 7700 '
+                      '--export eth2 10.77.1.1 10.77.1.10 02:00:00:00:00:03 7700 --link 2500 '
+                      '--ports 8 --drain-ms 3000 --export-cpu 2 --cpu 3', ' '.join(two))
+        self.assertEqual([a for a in two if a not in one], ['eth2', '10.77.1.1', '10.77.1.10', '02:00:00:00:00:03',
+                                                            '--link', '2500'])
+        capped = stream.stream_argv('/usr/sbin/mt7996-stream', ExportConfig(link_mbps=200_000), '02:00:00:00:00:02',
+                                    second=second)
+        self.assertIn('02:00:00:00:00:02 7700 --link 100000 --export eth2', ' '.join(capped), 'the most the tool takes')
+        text = ' '.join(stream.stream_argv('/usr/sbin/mt7996-stream', ExportConfig(), '02:00:00:00:00:02', '16', 9216,
+                                           second))
+        self.assertIn('--send 10.77.0.1 10.77.0.10 7700 --send 10.77.1.1 10.77.1.10 7700 --ports 8 --senders 2 '
+                      '--format 16 --datagram 9188 --cpu 3', text)
+        self.assertNotIn('--export', text)
+        text = ' '.join(stream.stream_argv('/usr/sbin/mt7996-stream', ExportConfig(), '02:00:00:00:00:02', 'split',
+                                           9216, second))
+        self.assertIn('--export eth2 10.77.1.1 10.77.1.10 02:00:00:00:00:03 7700 --link 2500 --ports 8 --drain-ms 3000 '
+                      '--send 10.77.0.1 10.77.0.10 7700 --send 10.77.1.1 10.77.1.10 7700 --ports 8', text)
+        self.assertEqual((stream.uses_export('raw'), stream.uses_export('split'), stream.uses_export('14'),
+                          stream.uses_export('raw', 1456)), (True, True, False, False))
 
     def test_datagram_rate(self):
         self.assertAlmostEqual(stream.datagram_rate('raw', 80_000_000, 1456), 234375)
@@ -191,6 +217,16 @@ class ResultPage(unittest.TestCase):
         self.assertEqual(sorted(stream.STATUS), [-1] + sorted(set(codes) - {1}), '1 (the full duration): not ours')
         self.assertEqual(stream.STATUS[7], 'stopped')
         self.assertEqual(stream.MIN_MTU, 8192 + 44)                       # a slice and its headers
+
+    def test_the_export_by_two_ports_mirrors_the_driver(self):
+        """What the controller plans two paths by is what the driver gives each (the uapi header)."""
+        h = host_fake.header_defines(ROOT / 'include' / 'uapi' / 'w1700k_sdr.h')
+        self.assertEqual(stream.CAP_EXPORT_PLAN, h['W1700K_SDR_CAP_EXPORT_PLAN'])
+        self.assertEqual(round(stream.EXPORT_LINK * 100), h['W1700K_SDR_EXPORT_LINK_PERCENT'])
+        self.assertEqual(stream.LINK_MBPS_MAX, h['W1700K_SDR_EXPORT_LINK_MAX'])
+        paths = host_fake.header_defines(ROOT / 'kernel' / 'w1700k_sdr' / 'export-paths.h')
+        self.assertEqual(stream.WIRE_OVERHEAD - 16, paths['SDR_PATHS_WIRE'],
+                         "the driver's choice of path counts a datagram's wire bytes as the host does")
 
 
 if __name__ == '__main__':

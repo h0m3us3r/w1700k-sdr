@@ -144,6 +144,30 @@ class Configuration(unittest.TestCase):
             with self.assertRaises(config.ConfigError):
                 config.parse({'export': {'piece': bad}})
 
+    def test_second_path(self):
+        """export.second: another port of the unit and another address of the host, the port numbers
+        the first path's; absent or null: one path."""
+        self.assertIsNone(config.parse({}).export.second)
+        self.assertIsNone(config.parse({'export': {'second': None}}).export.second)
+        export = config.parse({'export': {'second': {'interface': 'eth2', 'src_ip': '10.77.1.1',
+                                                     'dst_ip': '10.77.1.10', 'link_mbps': 4500}}}).export
+        self.assertEqual(export.second, config.ExportPath('eth2', '10.77.1.1', '10.77.1.10', None, 4500))
+        self.assertEqual(export.paths(), [config.ExportPath('eth1', '10.77.0.1', '10.77.0.10', None, None),
+                                          export.second])
+        self.assertEqual(config.parse({}).export.paths(), [config.ExportPath('eth1', '10.77.0.1', '10.77.0.10')])
+        good = {'interface': 'eth2', 'src_ip': '10.77.1.1', 'dst_ip': '10.77.1.10'}
+        for bad, said in ((dict(good, interface='eth1'), 'another port'),
+                          ({'interface': 'eth2', 'src_ip': '10.77.1.1'}, 'interface, src_ip and dst_ip are needed'),
+                          (dict(good, dst_ip='host'), r'export\.second\.dst_ip: not an IPv4 address'),
+                          (dict(good, dst_mac='02:00:00:00:00'), r'export\.second\.dst_mac'),
+                          (dict(good, link_mbps=0), r'export\.second\.link_mbps'),
+                          (dict(good, link_mbps=True), r'export\.second\.link_mbps'),
+                          (dict(good, port=7701), 'unknown keys'),
+                          ('eth2', 'expected an object')):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(config.ConfigError, said):
+                    config.parse({'export': {'second': bad}})
+
 
 if __name__ == '__main__':
     unittest.main()
