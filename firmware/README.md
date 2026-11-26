@@ -83,7 +83,8 @@ such a revision and at that radio's risk.
   checked access for access against that trace on the host (`radio/tests/mock.c`):
   - `patch_init.c`: what MediaTek's ROM patch does at download (CBTOP and XO, pin mux, the
     CONN AFE calibration pulse of every band, the A-die TOP init by chip ID, pads and CONN
-    switch, the A-die eFuse trims, read through the ROM's read-only reader);
+    switch, the A-die eFuse trims, read through the ROM's read-only reader), after it has
+    identified the board (`radio.h` `radio_bands`, see "Boards" below);
   - `bandinit.c`: the common PHY init (FEM and antenna-switch pin mux), the per-band PHY init,
     and the tail (FEM outputs, crystal trim);
   - `rfinit.c`: calibration item 0 (the A-die RF init tables) with R-cal and the RC
@@ -194,6 +195,33 @@ status block is at `0x0090f3e0`.
 empty release envelope, the outer CRC32). The WM container holds three regions (ULM1 entry, the
 producer, CRAM), the WA container two (entry, packer).
 
+## Boards
+
+The bring-up identifies the board once the XO is up and the A-dies' chip IDs are read, from the
+strap's A-die combination (`include/hw/mt7996/conn.h`), and brings up its bands
+(`radio/radio.h` `radio_bands`):
+
+- **677**, an MT7976 and two MT7977 (the W1700K, the XR1710G): all three bands, every step as
+  decoded from MediaTek's traced cold load. Pinned: the host test holds the SHA-256 of
+  everything such a board is sent (`tests/test_firmware_radio.py` `PINNED_677`).
+- **577**, an MT7975 and the same two MT7977 (the W1701K): bands 1 and 2 only, and only with die
+  0 the MT7975 `0x79758a02`, dies 1 and 2 MT7977s the bring-up knows, SKU 1 and an E2 D-die.
+  Dies 1 and 2 get every step a 677 board's get. Die 0 is left as the ROM leaves it: of it only
+  the chip ID is read, nothing is written and no eFuse byte of it read, since our firmware has
+  no MT7975 port (MediaTek's own patch and WM treat 577 differently from 677 on die 0 alone:
+  the W1701K's stock firmware, disassembled [static]). Band 0 takes no command: SETUP, RATE,
+  DCOC, CAPTURE, SELECT, the steps of it and every RF command are refused as a bad argument,
+  and so are the channel set's background-receiver and MAC flags, which write band 0's words.
+  The state word has `RADIO_STATE_OFF(0)`. Of band 0's D-die blocks only the words every band's
+  own steps write are written, as MediaTek's are: the band-0 / band-1 PLL clock-gate pulse of
+  each band's PHY init and the gain-step mirror words of each channel set. Not run on a unit
+  yet; `docs/boards/w1701k.md` has the first session's procedure.
+- Anything else is refused before any A-die write, with the strap or the word not taken in the
+  failure record.
+
+The development step `XO_ID` runs the identification alone (CBTOP, the XO, the chip IDs), with
+no A-die written.
+
 ## Hazards
 
 - The ROM's download writes its command packets into 2 KiB buffers in CRAM below `0xe0040000`;
@@ -213,7 +241,11 @@ every load, and locked it does not run a raw op of a host's program that reaches
   transmit blocks or transmit detectors, and the external front end's pins;
 - the eFuse controller, read or written;
 - the CONN semaphores, read or written (a read takes one), a capture route grant, a raw
-  chip-select, and the A-die reads and writes that the headers mark as wedging a die.
+  chip-select, and the A-die reads and writes that the headers mark as wedging a die;
+- a die that is off on this board (the W1701K's die 0, an MT7975): only its TOP sentinel and
+  chip ID are read, nothing else reaches it. This one is judged as each A-die transaction starts
+  (`stream/ctl.h` `ctl_adie`), from our WM's radio state word, so it holds once a bring-up has
+  identified the board, and an RF command's program is judged by it too.
 
 Such an op ends its program with status 9, "denied". A call (`WM_CALL`) goes into our own
 image and nowhere else; a refused one is counted in the status block. The firmware's own

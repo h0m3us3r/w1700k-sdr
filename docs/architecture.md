@@ -35,7 +35,10 @@ EEPROM into our WM, and sends commands; our WM does the rest:
    by chip ID, pads and CONN switch, the A-dies' eFuse trims); the UMAC pool
    layout; the common and per-band PHY initialisation; on each A-die the RF
    init tables, the resistor calibration and the RC filter calibration; the
-   FEM outputs and the crystal trim.
+   FEM outputs and the crystal trim. The board is identified first, from the
+   strap and the chip IDs: on the W1701K, whose 2.4 GHz die is an MT7975 that
+   our firmware does not support yet, only bands 1 and 2 are brought up, and
+   band 0 takes no command (`firmware/README.md`, "Boards").
 2. **FILTER** and **SETUP** per band: the analog filter, then everything
    MediaTek's receive-only channel set wrote, computed from the band's LO (Hz)
    and bandwidth class (the sample rate) alone (per-frequency-group A-die
