@@ -16,7 +16,7 @@ import host_fake
 from host_fake import RADIO_ERR_HW, RADIO_ERR_ORDER
 from w1700k import cli
 from w1700k import config as host_config
-from w1700k import radio, rf, stream
+from w1700k import radio, rf, stream, wm
 from w1700k.stream import StreamError
 from w1700k.controller import (LOCK_MARGIN_HZ, LOCK_RESOLUTION_HZ, ControlError, Controller, Refused, handle,
                                packing_fits, packing_for, paths_for, serve)
@@ -1665,18 +1665,21 @@ class W1701KWithItsMT7975(ControllerTest):
         return [op[0] for op in self.dev.rf_ops]
 
     def test_a_load_brings_band_0_up_on_it(self):
-        """BRINGUP's argument the stage; every band set up as on a W1700K, but band 0's FILTER after
-        its SETUP (which writes MediaTek's filter of the class) and before its CAPTURE, at most 160
-        MHz, and its lock span not probed: it is TUNE's range there. LOCKS reads three bands."""
+        """BRINGUP's argument the stage; every band set up as on a W1700K, but band 0's SETUP without
+        its DCOC, then its FILTER (SETUP writes MediaTek's filter of the class), then its DCOC at
+        that filter, before its CAPTURE; the filter at most 160 MHz, and its lock span not probed: it
+        is TUNE's range there. LOCKS reads three bands."""
         self.ctl.load()
-        self.assertEqual(self.dev.radio_commands, [('bringup', (3,))] + STOCK_LOAD[1:])
+        band0 = [setup(0, 2_442_000_000, 3 | wm.RADIO_CHAN_NO_DCOC), ('dcoc', (0,))]
+        self.assertEqual(self.dev.radio_commands, [('bringup', (3,))] + band0 + STOCK_LOAD[2:])
         self.assertEqual([o for o in self.dev.rf_ops if o[0] == rf.RF_FILTER],
                          [(rf.RF_FILTER, 0, 160, 0)] + [(rf.RF_FILTER, b, 320, 0) for b in (2, 1)])
         self.assertEqual([o for o in self.dev.rf_ops if o[1] == 0 and o[0] != rf.RF_LOCKS], [(rf.RF_FILTER, 0, 160, 0)],
                          'no probe')
         at = self.dev.sequence.index(('rf', rf.RF_FILTER, 0, 160, 0))
-        self.assertEqual(self.dev.sequence[at - 1:at + 2], [('radio', 'setup') + setup(0, 2_442_000_000, 3)[1],
-                                                            ('rf', rf.RF_FILTER, 0, 160, 0), ('radio', 'capture', 0, 3)])
+        self.assertEqual(self.dev.sequence[at - 1:at + 3],
+                         [('radio', 'setup') + setup(0, 2_442_000_000, 3 | wm.RADIO_CHAN_NO_DCOC)[1],
+                          ('rf', rf.RF_FILTER, 0, 160, 0), ('radio', 'dcoc', 0), ('radio', 'capture', 0, 3)])
         self.assertEqual(self.dev.filter[0], 3)
         self.assertEqual(self.dev.rf_ops[-1], (rf.RF_LOCKS, 0, 0, 0))
         state = self.ctl.state()
@@ -1958,7 +1961,7 @@ class W1701KWithItsMT7975(ControllerTest):
         SETUP at the default 2442 MHz instead, and said."""
         self.ctl.bands[0] = radio.BandConfig(0, 2_300_000_000, 40_000_000).validate()
         self.ctl.load()
-        self.assertIn(setup(0, 2_442_000_000, 0), self.dev.radio_commands)
+        self.assertIn(setup(0, 2_442_000_000, 0 | wm.RADIO_CHAN_NO_DCOC), self.dev.radio_commands)
         self.assertEqual(self.ctl.state()['radio']['bands_ready'], [0, 1, 2])
         self.assertTrue(any('band 0 was at 2300.000 MHz, which its MT7975 is not tuned to' in line
                             for line in self.logs()), self.logs())

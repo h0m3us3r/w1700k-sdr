@@ -73,6 +73,8 @@ STATE_OFF = {band: 1 << (17 + band) for band in range(3)}
 # EXPERIMENTAL: the firmware's stages have run on one unit by a development script, the host's
 # load with one has not.
 RADIO_MT7975 = {'none': 0, 'top': 1, 'init': 2, 'on': 3}
+# SETUP's argument 3 flag (radio_cmd.h RADIO_CHAN_NO_DCOC): the channel set without its DC-offset calibration.
+RADIO_CHAN_NO_DCOC = 0x00010000
 STATE_MT7975 = 1 << 23
 EEPROM_BYTES = 7680
 

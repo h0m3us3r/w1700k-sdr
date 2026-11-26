@@ -70,6 +70,7 @@ class Mirrors(unittest.TestCase):
         h = self.h
         self.assertEqual(wm.RADIO_MT7975, {name: h[f'RADIO_MT7975_{name.upper()}'] for name in wm.RADIO_MT7975})
         self.assertEqual(wm.STATE_MT7975, h['RADIO_STATE_MT7975'])
+        self.assertEqual(wm.RADIO_CHAN_NO_DCOC, h['RADIO_CHAN_NO_DCOC'])
         self.assertEqual(wm.bands_up(host_fake.BROUGHT_UP | wm.STATE_MT7975), (0, 1, 2))
         self.assertEqual(wm.bands_up(host_fake.brought_up({0}) | wm.STATE_MT7975), (1, 2))
         # a stage refused (a board without an MT7975): the result and the failure record's code
