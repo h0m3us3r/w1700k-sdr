@@ -69,6 +69,19 @@ HAL_FAIL_ARG = 4                                          # hal.h
 # the done word k 0 0xd7c (POR 0x40150000, [21] the done flag set after a tune), the VCO band
 # code word 0xd70, [31:16] falling with the LO (0x94e5 at 2400 MHz and 0x6559 at 2500 on the unit).
 MT7975_DONE_WORD, MT7975_NOT_DONE_WORD = 0x40350002, 0x40150000
+# Its filter rows (mt7975.h MT7975_RXF_ROWS, MediaTek's bandwidth classes): 0x160 [31:30], 0xb04
+# [7:6], 0xb00 [29:24], 0xe2c = 0xe30; its SETUP and RATE write the class's, FILTER its code's (320
+# MHz the 160 MHz row). The words' other bits as at power-on (tests/data/mt7975/die0-por.txt).
+MT7975_RXF = {0: (0, 0, 0x08, 0x10001000), 1: (1, 1, 0x10, 0x10001000), 2: (2, 2, 0x20, 0x10001000),
+              3: (3, 2, 0x20, 0x10141014)}
+MT7975_B04_REST, MT7975_B00_REST, MT7975_RCCAL_REST = 0x1F0F8700, 0x0F402000, 0x0CE01000
+
+
+def mt7975_filter_words(row):
+    """Every chain's 0x160, 0xb04, 0xb00 and 0xe2c with that row, as FILTER reads them back."""
+    f160, fb04, fb00, e2c = MT7975_RXF[row]
+    return ([f160 << 30] * 4 + [MT7975_B04_REST & ~0xC0 | fb04 << 6] * 4 +
+            [MT7975_B00_REST & ~0x3F000000 | fb00 << 24] * 4 + [e2c] * 4)
 
 
 def mt7975_band_code(lo_hz):
@@ -132,6 +145,7 @@ class FakeDevice:
         self.wa_stuck = False             # the WA does not leave the packer at the stream's end
         self.programs = []                # every control program run (lists of ops)
         self.rf_ops = []                  # (command, band, b, c) per RF op
+        self.sequence = []                # both in the order they came: ('radio', name, *args), ('rf', command, band, b, c)
         self.sx_status = [0, 0, 0]        # each band's SX status [1:0] (0 locked); a reload keeps it
         self.unlocking = {}               # band -> the SX status its tunes leave (1 too low, 2 too high)
         self.lo, self.gain, self.filter, self.trim = {}, {}, {}, {}
@@ -303,6 +317,7 @@ class FakeDevice:
         name = RADIO_OP_NAMES.get(self.st('radio_op'), self.st('radio_op'))
         args = [self.st(f'radio_arg{i}') for i in range(4)]
         self.radio_commands.append((name, tuple(args[:ARITY.get(name, 4)])))
+        self.sequence.append(('radio', name) + tuple(args[:ARITY.get(name, 4)]))
         if name in self.radio_failures:
             res, code, arg = self.radio_failures.pop(name)
             self._radio_ack(res, code, arg)
@@ -377,6 +392,8 @@ class FakeDevice:
             self.lo[band] = radio.actual_lo(band, hz, mt7975)
             self.sx_status[band] = self.unlocking.get(band, 0 if mt7975 else self.sx_status[band])
             self._locked(band)
+            if mt7975:                                # its class words are its filter: the class's row
+                self.filter[band] = min(bwf & 0xFF, 3)
         elif name == 'rate':                          # the sample rate alone: LO and filter stay
             band, bw = a[:2]
             if band > 2 or bw > (3 if band == 0 else 4):
@@ -385,6 +402,8 @@ class FakeDevice:
                 return RADIO_ERR_ORDER
             state &= ~CAPTURE(band)
             self.channels[band] = (self.channels[band][0], bw)
+            if self.is_mt7975(band):                  # but the MT7975's filter: the class's row again
+                self.filter[band] = min(bw, 3)
         elif name == 'dcoc':
             if a[0] > 2:
                 return RADIO_ERR_ARG
@@ -569,11 +588,15 @@ class FakeDevice:
         """An RF op as our WM's builder and interpreter run it: (status, result), the RF block
         written (probe_page.h "RF commands")."""
         self.rf_ops.append((command, band, b, c))
+        self.sequence.append(('rf', command, band, b, c))
         n = rf.CHAINS.get(band)
         if (n is None or band in self.off()) and command != rf.RF_LOCKS:
             return CTL_BAD_ARG, CTL_BAD_ARG
-        # band 0's MT7975: TUNE, GAIN, BAND and LOCKS; the others name MT7976 registers (rfctl.c band_mt7975)
-        if self.is_mt7975(band) and command in (rf.RF_HOLD, rf.RF_REPHASE, rf.RF_FILTER, rf.RF_TRIM, rf.RF_STATUS):
+        # band 0's MT7975: the commands our firmware has an MT7975 form of in it, the others refused
+        # (rfctl.c band_mt7975)
+        if self.is_mt7975(band) and command in self.MT7975_FORMS:
+            return self.MT7975_FORMS[command](self, b, c)
+        if self.is_mt7975(band) and command in (rf.RF_HOLD, rf.RF_REPHASE, rf.RF_TRIM, rf.RF_STATUS):
             return CTL_BAD_ARG, CTL_BAD_ARG
         lo, res = 0, CTL_OK
         if command == rf.RF_TUNE and self.is_mt7975(band):
@@ -654,6 +677,24 @@ class FakeDevice:
         for i, w in enumerate(block):
             self.mem[rf.RF_BLOCK + 4 * i] = w & 0xFFFFFFFF
         return CTL_OK, res
+
+    def _rf_block(self, lo, ops, outs):
+        """The RF block of an RF op that was built: (status, result) OK."""
+        block = [lo & 0xFFFFFFFF, lo >> 32, ops, len(outs)] + outs + [0] * (rf.RF_OUT_MAX - len(outs))
+        for i, w in enumerate(block):
+            self.mem[rf.RF_BLOCK + 4 * i] = w & 0xFFFFFFFF
+        return CTL_OK, CTL_OK
+
+    # --- band 0's MT7975 (firmware/radio/rfctl.c: the mt7975_* programs) ---
+
+    def _mt7975_filter(self, b, c):
+        """FILTER: its code's row (320 MHz the 160 MHz one), every chain's four words read back."""
+        if b not in rf.FILTER_CODE:
+            return CTL_BAD_ARG, CTL_BAD_ARG
+        self.filter[0] = min(rf.FILTER_CODE[b], 3)
+        return self._rf_block(0, 36, mt7975_filter_words(self.filter[0]))
+
+    MT7975_FORMS = {rf.RF_FILTER: _mt7975_filter}
 
     def _mt7975_words(self):
         """Band 0's MT7975 synthesizer as read now: its done word and its VCO band code word."""

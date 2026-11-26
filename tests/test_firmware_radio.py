@@ -958,11 +958,11 @@ class MT7975Stages(unittest.TestCase):
                              env=dict(os.environ, RADIO_SMOKE_BANDS='7', RADIO_SMOKE_RFCTL_MT7975='1')).stdout
         return [json.loads(line) for line in out.splitlines()]
 
-    def test_of_the_rf_commands_band_0_takes_tune_locks_gain_and_band(self):
+    def test_of_the_rf_commands_band_0_takes_each_in_its_own_form(self):
         """On the MT7975: TUNE within 2400..2500 MHz (nothing judged of its health words), GAIN and
-        BAND as on any band; HOLD, REPHASE, FILTER, TRIM and STATUS, which name MT7976 registers,
-        refused; LOCKS reads band 0 by its done word k 0 0xd7c and its VCO band code k 0 0xd70, in
-        the places of the other bands' status and tuning voltage. Bands 1 and 2 as on a 677 board."""
+        BAND as on any band, the others in its own forms where it has one (the tests below); LOCKS
+        reads band 0 by its done word k 0 0xd7c and its VCO band code k 0 0xd70, in the places of
+        the other bands' status and tuning voltage. Bands 1 and 2 as on a 677 board."""
         m = 1_000_000
         tune, low, high, gain, band, hold, rephase, filt, trim, status, locks = self.rfctl(
             (rf.RF_TUNE, 2437 * m, 0), (rf.RF_TUNE, 2399 * m, 0), (rf.RF_TUNE, 2501 * m, 0), (rf.RF_GAIN, 2, 9),
@@ -982,13 +982,64 @@ class MT7975Stages(unittest.TestCase):
                           (o[1] & 3 or o[1] >> 12 & 15 not in (0, 1, 2, 3, 15) or o[1] >> 16)],
                          'die 0 alone, aligned, k 0..3 and TOP only')
         self.assertEqual(len([o for o in ops if o[0] & 0xFF == rf.APOLL]), 12, 'three rounds of the done poll on each chain')
-        for p in (gain, band):
+        for p in (gain, band, filt):
             self.assertEqual(p['res'], 0)
-        for p in (hold, rephase, filt, trim, status):
+        for p in (hold, rephase, trim, status):              # no MT7975 form yet: refused
             self.assertEqual(p['res'], CTL_BAD_ARG)
         self.assertEqual([tuple(o) for o in locks['ops']],
                          [rf.ar(rf.reg(0, 0, 0xD7C)), rf.ar(rf.reg(1, 4, 0xCA4)), rf.ar(rf.reg(2, 4, 0xCA4)),
                           rf.ar(rf.reg(0, 0, 0xD70)), rf.ar(rf.reg(1, 4, 0xCD1)), rf.ar(rf.reg(2, 4, 0xCD1))])
+        on, plain = self.rfctl(*pinned_rf_ops()), RadioCode.rfctl(self, *pinned_rf_ops())
+        for op, a, b in zip(pinned_rf_ops(), plain, on):
+            if op[0] >> 8 & 0xFF in (1, 2) and op[0] & 0xFF != rf.RF_LOCKS:
+                self.assertEqual(b, a, op)
+
+    # --- the MT7975's own forms of the RF commands ---
+
+    # MediaTek's rows (WM 0xe00b8f8e, mt7975.h MT7975_RXF_ROWS) by the class: 0x160 [31:30], 0xb04
+    # [7:6], 0xb00 [29:24], 0xe2c = 0xe30.
+    RXF_ROWS = {0: (0, 0, 0x08, 0x10001000), 1: (1, 1, 0x10, 0x10001000), 2: (2, 2, 0x20, 0x10001000),
+                3: (3, 2, 0x20, 0x10141014)}
+
+    def test_filter_writes_mediateks_class_words_of_its_code(self):
+        """FILTER on the MT7975: per chain the channel set's five class words, in its order, from
+        MediaTek's row of the code (20 << code MHz; 320 MHz takes the 160 MHz row, the widest
+        there is), then every chain's 0x160, 0xb04, 0xb00 and 0xe2c read back; nothing judged.
+        Widths that are no code refused."""
+        ops = lambda p: [tuple(o) for o in p['ops']]    # noqa: E731
+        progs = self.rfctl(*((rf.RF_FILTER, mhz, 0) for mhz in (20, 40, 80, 160, 320)))
+        for code, p in enumerate(progs):
+            f160, fb04, fb00, e2c = self.RXF_ROWS[min(code, 3)]
+            writes = []
+            for k in range(4):
+                writes += [rf.armw(rf.reg(0, k, 0x160), 0xC0000000, f160 << 30), rf.armw(rf.reg(0, k, 0xB04), 0xC0, fb04 << 6),
+                           rf.armw(rf.reg(0, k, 0xB00), 0x3F000000, fb00 << 24), rf.aw(rf.reg(0, k, 0xE2C), e2c),
+                           rf.aw(rf.reg(0, k, 0xE30), e2c)]
+            reads = [rf.ar(rf.reg(0, k, r)) for r in (0x160, 0xB04, 0xB00, 0xE2C) for k in range(4)]
+            self.assertEqual(ops(p), writes + reads, code)
+            self.assertEqual((p['res'], p['out'], p['check'], p['lo']), (0, 20, 0xFFFFFFFF, 0))
+            self.assertEqual(p['count'] - p['out'], rf.RF_OUT_MAX)
+        self.assertEqual(ops(progs[4]), ops(progs[3]), '320 MHz is the 160 MHz row')
+        self.assertEqual([p['res'] for p in self.rfctl((rf.RF_FILTER, 10, 0), (rf.RF_FILTER, 640, 0), (rf.RF_FILTER, 0, 0),
+                                                       (rf.RF_FILTER, 30, 0))], [CTL_BAD_ARG] * 4)
+
+    def test_filter_writes_what_mediateks_channel_set_writes_for_that_class(self):
+        """Applied where MediaTek's own RATE found the words (tests/data/mt7975 rate-*.expect, from
+        its code, not ours), FILTER of the class's width leaves every chain's class words as that
+        RATE does: 40 MHz the BW40 words, 160 and 320 MHz the BW160 words."""
+        for name, mhz in (('rate-bw40', 40), ('rate-bw160', 160), ('rate-bw160', 320)):
+            read, wrote = {}, {}
+            for line in expected(name):
+                f = line.split()
+                if f[0] in ('AR', 'AW') and f[2] != 'f' and int(f[3], 16) in (0x160, 0xB04, 0xB00, 0xE2C, 0xE30):
+                    (read if f[0] == 'AR' else wrote).setdefault((int(f[2]), int(f[3], 16)), int(f[4], 16))
+            p = self.rfctl((rf.RF_FILTER, mhz, 0))[0]
+            mine = {}
+            for o in p['ops'][:p['out']]:
+                key = (o[1] >> 12 & 15, o[1] & 0xFFF)
+                mine[key] = (read[key] & ~o[2]) | o[3] if o[0] == rf.ARMW else o[2]
+            self.assertEqual(mine, wrote, (name, mhz))
+            self.assertEqual(len(mine), 20)
 
 
 if __name__ == '__main__':

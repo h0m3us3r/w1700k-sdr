@@ -14,9 +14,10 @@ for development and register discovery (wm.py read/write/read_rf); regular opera
 RF commands. Band 0's die is an MT7976 (LO 2.08-2.74 GHz), bands 1 and 2 are MT7977
 (LO 4.65-7.41 GHz). On the W1701K band 0's die is an MT7975: its band is off there, and the
 firmware refuses every RF command of it, unless its bring-up was asked to stage on (BRINGUP's
-argument, wm.RADIO_MT7975). Then TUNE (2400..2500 MHz), GAIN, BAND and LOCKS take it, and HOLD,
-REPHASE, FILTER, TRIM and STATUS, which name MT7976 registers, refuse it; the functions here that
-read it differently take `mt7975` (band 0 is that die, up).
+argument, wm.RADIO_MT7975). Then TUNE (2400..2500 MHz), GAIN, BAND and LOCKS take it, and so
+do the commands our firmware has an MT7975 form of (firmware/radio/rfctl.h,
+include/hw/adie/mt7975.h), each in that die's own; the others refuse it. The functions here that
+send or read it differently take `mt7975` (band 0 is that die, up).
 """
 import json
 import time
@@ -59,6 +60,9 @@ RF_UNLOCKED = 8                   # an RF op's result: the tune's VCO did not lo
 MT7975_DONE = 1 << 21
 MT7975_BAND_CODE_SHIFT = 16
 NOT_DONE = 3                      # synth_health's flag for band 0's MT7975 with its done flag clear
+# Its filter (mt7975.h "The analog RX filter"): MediaTek's rows of the bandwidth classes, the
+# widest the 160 MHz one, which FILTER 320 gives too (MT7975_FILTER_MAX_MHZ).
+MT7975_FILTER_MAX_MHZ = 160
 RF_BLOCK = CTL_BASE + 0xA40       # LO Hz [31:0], LO Hz [63:32], ops, outs, then the result words
 RF_OUT_MAX = 16
 TOP = 15
@@ -407,7 +411,10 @@ def set_gain(session, band, lna=None, lpf=None):
 
 def set_filter(session, band, mhz):
     """Every chain's analog RX filter; returns every chain's filter status word (the code: band 0's
-    320 MHz is the MT7976's code 3 widened, so it reads 3). Band 0's 320 needs the bring-up."""
+    320 MHz is the MT7976's code 3 widened, so it reads 3). Band 0's 320 needs the bring-up.
+    Band 0's MT7975: every chain's 0x160, then 0xb04, 0xb00 and 0xe2c (16 words; 0x160 [31:30] is
+    the row, 3 at 160 and 320 MHz); its SETUP and RATE put the class's row back, so it is sent
+    after each (controller.py)."""
     if mhz not in FILTER_CODE:
         raise ValueError(f'filter: one of {", ".join(map(str, FILTER_CODE))} MHz')
     return rf_command(session, RF_FILTER, band, mhz)[1]
