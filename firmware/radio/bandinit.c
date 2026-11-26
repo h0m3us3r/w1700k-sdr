@@ -248,10 +248,15 @@ static void fem_pin_mux(uint32_t band, uint32_t sku)
 void phy_common_init(void)
 {
 	struct phy_cfg c;
-	uint32_t band;
+	uint32_t band, k;
 
 	if (phy_config(&c))
 		return;
+	/* MediaTek's boot-time E90 pass on the W1701K's MT7975 (mt7975.h "E90"): mode 2 with no EEPROM
+	 * and the MT7976's index, chain 0xe90 [30] = 1 on k 0..3. [not run on a unit] */
+	if (radio_band_init(MT7975_DIE) && radio_is_mt7975(MT7975_DIE))
+		for (k = 0; k < MT7975_NUM_CHAINS; k++)
+			hal_armw(MT7975_DIE, ADIE_K_WF(k), ADIE_CHAIN_E90, ADIE_CHAIN_E90_B30, ADIE_CHAIN_E90_B30);
 	for (band = 0; band < RADIO_BANDS; band++)
 		if (radio_band_init(band))
 			fem_pin_mux(band, c.sku);

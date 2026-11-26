@@ -132,7 +132,10 @@ static void rf_tables_mt7976(uint32_t die)
 
 /* The W1701K's MT7975 (WM 0xe00411d8; mt7975.h "RF init", mt7975_rfinit.h): RF_INIT on k 0..3,
  * then per chain RF_COMMON with its key record (the chain number). The two reads of +0xd414 before
- * each RF_COMMON (a log gate, WM 0xe00410c2) are left out, as on the MT7976. [not run on a unit] */
+ * each RF_COMMON are left out, as on the MT7976: they skip RF_COMMON when the word holds the
+ * debug key ([27:16] = 0xbb1 and [0], WM 0xe00410e6..0xe00410f8), which RF_INIT's write of
+ * MT7996_PHY_RFIF_D414_MT7975 just before rules out [static, Ghidra]. Run on the unit (stage INIT,
+ * 2026-11-26): every register read back as these tables say [measured]. */
 static void rf_tables_mt7975(uint32_t die)
 {
 	uint32_t wf;

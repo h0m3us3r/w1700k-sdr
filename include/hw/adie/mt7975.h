@@ -12,7 +12,10 @@
  * [not run on a unit].
  *
  * ADDRESS SPACE. Like the MT7976 and MT7977 a 12-bit register index per bank (adie.h), but byte
- * addressed: every index MediaTek's MT7975 code and tables name (about 250) is a multiple of 4,
+ * addressed: every index MediaTek's MT7975 receive code and tables name (about 250) is a multiple
+ * of 4 (the exception: the type-5 save / restore lists of calibration items 8 and 9, WM 0xe006ca68
+ * and 0xe006cb00, read and rewrite 0xa0f, 0x041, 0x042, 0x477 and 0x479 of die 0's chain banks,
+ * MT7976 word indices [static, Ghidra]; our port never touches them and the guard refuses them),
  * and the census found dense runs of non-zero words at a stride of 4 (97 in a row at
  * 0x380..0x500 of k 0) and an ID word, 0x00007975, at 0xffc of every chain bank [static][measured].
  * So the same number means another register here than on the MT7976: an MT7976 program, table or
@@ -55,7 +58,9 @@
 
 #define MT7975_DIE                      0u
 #define MT7975_NUM_CHAINS               4u	/* k 0..3; no k 4 */
-#define MT7975_K_SX                     0u	/* the master synthesizer's bank [inferred] */
+/* The synthesizer MediaTek's channel set tunes; its DC calibrations use k 3 as a second
+ * synthesizer path's bank (their P[2], "SX" in the log format at WM 0xe005998c) [static, Ghidra]. */
+#define MT7975_K_SX                     0u
 #define MT7975_INDEX_ALIGN              4u	/* every register index is a multiple of 4 */
 #define MT7975_CHAIN_ID                 0xffcu	/* every chain bank: 0x00007975 [measured] */
 #define   MT7975_CHAIN_ID_VAL           0x00007975u
@@ -93,11 +98,19 @@
 #define MT7975_TOP_XO_CTRL6             0xaa4u
 #define   MT7975_TOP_XO_CTRL6_INIT      0x01001fc0u
 #define   MT7975_TOP_XO_CTRL6_FEM       HW_BIT(6)	/* the PHY-init tail's FEM word (below) */
+/* Reads 1 after the TOP init although nothing writes it: 0x01041fc0 after 0x01001fc0, 0x01041f80
+ * after the FEM word (stages TOP and INIT, 2026-11-26) [measured]; 0 at power-on. No code in the
+ * patch or the WM reads or tests it (every read of 0xaa4 is a read-modify-write's or a whole-word
+ * save of items 8 / 9 put back later) [static, Ghidra]. A bit the hardware sets, a status or a side
+ * effect of another TOP-init write [inferred]; role unknown. A read-modify-write keeps it, as
+ * MediaTek's does. */
+#define   MT7975_TOP_XO_CTRL6_B18       HW_BIT(18)
 #define   MT7975_TOP_CHAIN_IF_INIT      0x00000005u	/* ADIE_TOP_CHAIN_IF, as after the AFE pulse */
 #define MT7975_TOP_A80                  0xa80u
 #define   MT7975_TOP_A80_INIT           0x44d07000u
-/* HAZARD: in TOP 0x200..0x2ff, whose reads wedge dies: written here and nowhere else, with these
- * values only, and never read. */
+/* HAZARD: in TOP 0x200..0x2ff, whose reads wedge dies: written by the TOP init with these values
+ * and never read. MediaTek writes 0x2c4 = 0 (and 0x2c0) once more on a path our port does not
+ * have, the on-demand TTG crystal calibration WM 0xe00af9bc [static, Ghidra]. */
 #define MT7975_TOP_2C4                  0x2c4u
 #define   MT7975_TOP_2C4_INIT           0x00000000u
 #define MT7975_TOP_2C8                  0x2c8u
@@ -257,6 +270,14 @@
  * 0xe50..0xe8c [static: the PHY-init tail runs after item 0, as the W1700K's trace measured for the
  * MT7976's E90 word]. Roles unknown.
  * ------------------------------------------------------------------------ */
+/* MediaTek's WM runs the E90 path once per band at boot too, before the host's EEPROM arrives (WM
+ * 0xe0092204 -> 0xe009b8aa -> 0xe009b790 -> 0xe01208bc), with an empty buffer and the AdieSel row
+ * byte still 0: on band 0 that takes the MT7976 form, chain ADIE_CHAIN_E90 (0xe90) [30] = 1 on k
+ * 0..3 of die 0, a register of unknown role on this die (0 at power-on) that nothing later rewrites
+ * [static, Ghidra]; our stage INIT writes it as that pass does, first in the common init. Item 0
+ * runs before the tail's E90 and FEM words on a cold load (the EEPROM command's handler WM
+ * 0xe010fe18: the PHY init with item 0, then the tail table 0xe014f968 per band), and nothing writes
+ * the EEPROM buffer's E90 bytes between the host's load and the tail [static, Ghidra]. */
 #define MT7975_CHAIN_ED0                0xed0u
 #define   MT7975_ED0_B30                HW_BIT(30)
 #define   MT7975_ED0_A                  HW_GENMASK(14, 8)
@@ -331,8 +352,13 @@
  * then three rounds of reading MT7975_SX_DONE until [21] is set, 1 us after each, under one
  * deadline of 1 ms. Its outcome is recorded in WM RAM and nothing reads it in the channel set;
  * the tune goes on either way. No status word is read after the tune: the MT7975's lock or VCO
- * state indication is [unknown] (candidates [inferred]: k 0 0xd7c [20:16], 0xd70 [1:0], 0xd74,
- * 0xd78; POR 0xd7c = 0x40150000 / 0x40000000 / 0x40000000 / 0x401d0000).
+ * state indication beyond the done flag is [unknown]: nothing in the patch or the WM reads 0xd7c
+ * but this poll, nor 0xd70..0xd78, nor 0xc6c [static, Ghidra]. On the unit (stage ON, 2026-11-26)
+ * [measured]: the done flag set after every TUNE at 2400..2500 MHz in 10 MHz steps and at 2412,
+ * 2437, 2462, 2484; 0xd70 = 0xd74, [31:16] falling steadily with the LO (0x94e5 at 2400 MHz,
+ * 0x84e1 at 2437, 0x6559 at 2500: a VCO band code [inferred]), 0xd78 = 0, 0xd7c [4:0] 0..4; the
+ * LO received where asked (a 20 MHz Wi-Fi channel at channel 6). POR 0xd7c = 0x40150000 /
+ * 0x40000000 / 0x40000000 / 0x401d0000.
  * Words: N.F = f_LO / 30 MHz in Q20 (N [29:20], F [19:0]), VT = 8 floor(f_LO / MHz) + 1, which is
  * an 80 MHz PFD and LO = 3/8 VCO with the MT7976's VT unit (sx.h ADIE_SX_INT_VT) [inferred]; the
  * VCO then runs 6432..6624 MHz over channels 1..14. MediaTek floors the LO to 500 kHz first; the
@@ -365,6 +391,8 @@
 #define MT7975_SX_D0C                   0xd0cu
 #define   MT7975_SX_D0C_2G4             0x55666777u
 #define MT7975_SX_INT                   0xc6cu
+/* [31] is written 1 at every tune and reads back 0 (0x0513bbbc after 0x8513bbbc, stage ON) [measured]:
+ * a load strobe that clears itself, as the MT7976's ADIE_SX_FRAC_LOAD [inferred]. */
 #define   MT7975_SX_INT_EN              HW_BIT(31)
 #define   MT7975_SX_INT_N               HW_GENMASK(29, 20)
 #define   MT7975_SX_INT_F               HW_GENMASK(19, 0)

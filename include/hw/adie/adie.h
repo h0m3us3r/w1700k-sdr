@@ -602,7 +602,14 @@
  * [6:3] into MT7976 TOP 0x034 [15:12] (eFuse 0xba6) or MT7977 TOP 0x220
  * [23:20] (eFuse 0x1e7a for die 1, 0x127a for die 2; secure.h); unit A
  * reads 0xc4 / 0xd4 / 0xcc, so 8 / 0xa / 9. Every value MediaTek's init
- * leaves equals the immediate here on a power-cycled unit (2026-10-09).
+ * leaves equals the immediate here on a power-cycled unit (2026-10-09),
+ * but for TOP 0xa00, which reads 0 after its write on every die read so
+ * far (the W1701K's MT7975 and both MT7977, 2026-11-26) [measured] and is
+ * never read by MediaTek's patch or WM [static, Ghidra]: write-only, or a
+ * trigger that clears itself [inferred]. MediaTek's trim routine (the
+ * W1701K's patch 0x901838) also read-modify-writes TOP 0x038 [25:23] and
+ * [27:26] from the next eFuse bytes on every die type; our port does that
+ * on the MT7975 alone (mt7975.h) [static, Ghidra].
  * Names ours [guess], roles unknown except the trims (bias trim
  * [inferred]). [static][measured]
  */
