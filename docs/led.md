@@ -78,7 +78,7 @@ Every quarter of a second `w1700k-led` looks at what the unit knows of itself:
   stream leaves by have as it needs: both where it takes the two links together, one of the
   two where either carries it alone. Such a stream that has lost the other's link is whole
   with nothing left to lose, and says so without stopping what it shows: its own look goes
-  on, and yellow blinks over it, a third of every 1.2 s;
+  on, and yellow blinks over it, 200 ms of every second;
 - the controller's state record, which `w1700k` writes to the unit whenever it changes something
   (`/tmp/w1700k-state.json`): whether the radio is loaded, the band, its sample rate, the
   stream's packing, and the synthesizers' lock;
