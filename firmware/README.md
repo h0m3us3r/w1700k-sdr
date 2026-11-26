@@ -216,6 +216,14 @@ strap's A-die combination (`include/hw/mt7996/conn.h`), and brings up its bands
   own steps write are written, as MediaTek's are: the band-0 / band-1 PLL clock-gate pulse of
   each band's PHY init and the gain-step mirror words of each channel set. Not run on a unit
   yet; `docs/boards/w1701k.md` has the first session's procedure.
+  **Die 0 by stages, when asked** (EXPERIMENTAL, not run on a unit): BRINGUP's argument (and
+  PATCH_INIT's and XO_ID's) asks for the MT7975's bring-up up to a stage (`radio_cmd.h`
+  `RADIO_MT7975_*`): TOP (the patch init's AFE pulse, TOP init and trims), INIT (band 0's PHY init
+  with the MT7975 TOP-init branch, its RF init and RC calibration, the tail's FEM and E90 words),
+  ON (band 0 on: SETUP with the MT7975's channel-set A-die part and synthesizer, no DCOC; TUNE,
+  GAIN and BAND of the RF commands). Each is MediaTek's, decoded from the unit's stock firmware
+  (`include/hw/adie/mt7975.h`), and the host test holds it access for access to the decodes from
+  die 0's measured power-on image (`tests/data/mt7975`). Without the argument nothing changes.
 - Anything else is refused before any A-die write, with the strap or the word not taken in the
   failure record.
 
@@ -245,7 +253,10 @@ every load, and locked it does not run a raw op of a host's program that reaches
 - a die that is off on this board (the W1701K's die 0, an MT7975): only its TOP sentinel and
   chip ID are read, nothing else reaches it. This one is judged as each A-die transaction starts
   (`stream/ctl.h` `ctl_adie`), from our WM's radio state word, so it holds once a bring-up has
-  identified the board, and an RF command's program is judged by it too.
+  identified the board, and an RF command's program is judged by it too. Once a stage of that
+  MT7975 is asked, its own map rules instead: no unaligned index, no bank above k 3, no TOP
+  0x200..0x2ff; while band 0 is off, reads only; with it on, no write to the transmit template,
+  none that sets a transmit block in a chain-state word, none to TOP 0x070.
 
 Such an op ends its program with status 9, "denied". A call (`WM_CALL`) goes into our own
 image and nowhere else; a refused one is counted in the status block. The firmware's own
