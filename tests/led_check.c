@@ -43,8 +43,9 @@ int main(int argc, char **argv)
 		struct hsb c = hsb_blend(colour(argv + 2), colour(argv + 5), (float)atof(argv[8]));
 
 		printf("%.3f %.4f %.4f\n", c.h, c.s, c.b);
-	} else if (argc == 6 && !strcmp(argv[1], "look")) {
-		struct led_status s = { .link = atoi(argv[3]), .flowing = atoi(argv[4]) };
+	} else if ((argc == 6 || argc == 7) && !strcmp(argv[1], "look")) {
+		struct led_status s = { .link = atoi(argv[3]), .flowing = atoi(argv[4]),
+					.spare_down = argc == 7 ? atoi(argv[6]) : 0 };
 		struct led_look look;
 		FILE *f = strcmp(argv[2], "-") ? fopen(argv[2], "r") : NULL;
 
@@ -55,27 +56,32 @@ int main(int argc, char **argv)
 		led_parse_state(f ? text : NULL, &s);
 		s.ended = s.streaming && atoi(argv[5]);
 		look = led_look_for(&s);
-		printf("%s %.0f %.2f %.2f %.2f %.2f turn %.0f | loaded %d streaming %d reduced %d rate %d unlocked %d\n",
-		       patterns[look.pattern], look.colour.h, look.colour.s, look.colour.b, look.period, look.depth,
-		       look.turn,
+		printf("%s %.0f %.2f %.2f %.2f %.2f turn %.0f", patterns[look.pattern], look.colour.h, look.colour.s,
+		       look.colour.b, look.period, look.depth, look.turn);
+		if (look.caution > 0) {		/* and what shows at a quarter and at three quarters of its period */
+			struct hsb on = led_look_at(&look, 0.1 * look.caution), off = led_look_at(&look, 0.75 * look.caution);
+
+			printf(" caution %.1f on %.0f off %.0f", look.caution, on.h, off.h);
+		}
+		printf(" | loaded %d streaming %d reduced %d rate %d unlocked %d\n",
 		       s.loaded, s.streaming, s.reduced, s.rate_msps, s.unlocked);
 	} else if (argc == 3 && !strcmp(argv[1], "ports")) {
 		char names[LED_STREAM_PORTS][LED_PORT_NAME], text[8192];
 		FILE *f = fopen(argv[2], "r");
 		size_t n = f ? fread(text, 1, sizeof(text) - 1, f) : 0;
-		int k, count;
+		int k, count, needs;
 
 		text[n] = 0;
 		if (f)
 			fclose(f);
-		count = led_parse_interfaces(f ? text : NULL, names);
-		printf("%d", count);
+		count = led_parse_interfaces(f ? text : NULL, names, &needs);
+		printf("%d/%d", needs, count);
 		for (k = 0; k < count; k++)
 			printf(" %s", names[k]);
 		printf("\n");
 	} else if (argc == 2 && !strcmp(argv[1], "engine")) {
-		const struct led_look green = { LED_STEADY, { 120, 1, 0.7f }, 0, 0, 0 };
-		const struct led_look blue = { LED_STEADY, { 225, 1, 0.9f }, 0, 0, 0 };
+		const struct led_look green = { LED_STEADY, { 120, 1, 0.7f }, 0, 0, 0, 0 };
+		const struct led_look blue = { LED_STEADY, { 225, 1, 0.9f }, 0, 0, 0, 0 };
 		struct led_engine e;
 		struct hsb c;
 		int k;

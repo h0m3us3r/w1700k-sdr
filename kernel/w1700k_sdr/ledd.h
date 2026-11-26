@@ -92,7 +92,13 @@ struct led_look {
 	struct hsb colour;
 	float period, depth;
 	float turn;	/* seconds for the hue to go once round the circle from `colour`; 0: it stays */
+	float caution;	/* seconds between the yellow blinks laid over the look; 0: none */
 };
+
+/* The caution laid over a look that goes on underneath: the warning's yellow for its share of
+ * each period, the look's own colour for the rest. */
+#define LED_CAUTION_HUE 50.0f
+#define LED_CAUTION_SHARE 0.35f
 
 static inline struct hsb led_look_at(const struct led_look *l, double t)
 {
@@ -115,6 +121,8 @@ static inline struct hsb led_look_at(const struct led_look *l, double t)
 	}
 	if (l->turn > 0)
 		c.h = fmodf(c.h + 360.0f * (float)(fmod(t, l->turn) / l->turn), 360.0f);
+	if (l->caution > 0 && fmod(t, l->caution) / l->caution < LED_CAUTION_SHARE)
+		c = (struct hsb){ LED_CAUTION_HUE, 1.0f, 0.9f };
 	return c;
 }
 
@@ -122,7 +130,7 @@ static inline int led_look_same(const struct led_look *a, const struct led_look 
 {
 	return a->pattern == b->pattern && a->colour.h == b->colour.h && a->colour.s == b->colour.s &&
 	       a->colour.b == b->colour.b && a->period == b->period && a->depth == b->depth &&
-	       a->turn == b->turn;
+	       a->turn == b->turn && a->caution == b->caution;
 }
 
 /* ---- the vocabulary ----
@@ -160,7 +168,9 @@ static inline int led_look_same(const struct led_look *a, const struct led_look 
 #define LED_ACK_QUIET		1.5	/* one lift for all the host writes within this long */
 
 struct led_status {
-	int link;	/* the stream port has carrier */
+	int link;	/* the stream has the links it needs (with no stream: a stream port has carrier) */
+	int spare_down;	/* a stream by two ports that needs one of them has lost the other's link:
+			 * yellow blinks over its look */
 	int loaded;	/* the radio runs our firmware */
 	int streaming;	/* a stream was started (the state record has its packing) */
 	int ended;	/* ... and its pump has ended by itself */
@@ -172,12 +182,12 @@ struct led_status {
 
 static inline struct led_look led_look_for(const struct led_status *s)
 {
-	static const struct led_look fault = { LED_BLINK, { 0, 1, 1 }, 1.0f, 0.5f, 0 };
-	static const struct led_look no_link = { LED_BREATHE, { 50, 1, 0.9f }, 3.0f, 0.85f, 0 };
-	static const struct led_look warning = { LED_BLINK, { 50, 1, 0.9f }, 1.2f, 0.35f, 0 };
-	static const struct led_look idle = { LED_RISE, { 0, 0, 1.0f }, LED_RISE_SECONDS, 0.65f, 0 };
-	static const struct led_look ready = { LED_STEADY, { 120, 1, 0.7f }, 0, 0, 0 };
-	struct led_look stream = { LED_STEADY, { 180, 1, 0.9f }, 0, 0, 0 };
+	static const struct led_look fault = { LED_BLINK, { 0, 1, 1 }, 1.0f, 0.5f, 0, 0 };
+	static const struct led_look no_link = { LED_BREATHE, { 50, 1, 0.9f }, 3.0f, 0.85f, 0, 0 };
+	static const struct led_look warning = { LED_BLINK, { 50, 1, 0.9f }, 1.2f, 0.35f, 0, 0 };
+	static const struct led_look idle = { LED_RISE, { 0, 0, 1.0f }, LED_RISE_SECONDS, 0.65f, 0, 0 };
+	static const struct led_look ready = { LED_STEADY, { 120, 1, 0.7f }, 0, 0, 0, 0 };
+	struct led_look stream = { LED_STEADY, { 180, 1, 0.9f }, 0, 0, 0, 0 };
 
 	if (s->streaming && s->ended)
 		return fault;
@@ -206,6 +216,10 @@ static inline struct led_look led_look_for(const struct led_status *s)
 		stream.period = stream.turn > 0 ? 2.5f : 3.0f;
 		stream.depth = 0.65f;
 	}
+	/* Whole, with nothing left to lose: the stream's own look goes on, and the warning's
+	 * yellow blinks over it. */
+	if (s->spare_down)
+		stream.caution = warning.period;
 	return stream;
 }
 
@@ -253,13 +267,15 @@ static inline void led_parse_state(const char *json, struct led_status *s)
 
 /* The ports the running stream leaves by, from the record's "interfaces" list (one, or two
  * for a stream by two ports): their names into `names`, and how many. 0 with no record, no
- * list or an empty one, as of a record written before streams left by two ports.
+ * list or an empty one, as of a record written before streams left by two ports. *needs: how
+ * many of them the stream needs with their link ("needs": 1 of two where either link carries
+ * it alone); all of them where the record does not say.
  */
 #define LED_STREAM_PORTS 2
 #define LED_PORT_NAME 24
-static inline int led_parse_interfaces(const char *json, char names[LED_STREAM_PORTS][LED_PORT_NAME])
+static inline int led_parse_interfaces(const char *json, char names[LED_STREAM_PORTS][LED_PORT_NAME], int *needs)
 {
-	const char *v = led_json_value(json, "\"interfaces\": [");
+	const char *v = led_json_value(json, "\"interfaces\": ["), *need = led_json_value(json, "\"needs\": ");
 	int n = 0;
 
 	while (v && *v && *v != ']' && n < LED_STREAM_PORTS) {
@@ -279,6 +295,7 @@ static inline int led_parse_interfaces(const char *json, char names[LED_STREAM_P
 		}
 		v = end + 1;
 	}
+	*needs = need && atoi(need) >= 1 && atoi(need) < n ? atoi(need) : n;
 	return n;
 }
 
@@ -300,7 +317,7 @@ static inline double led_engine_time(const struct led_look *look, double climbed
 
 static inline void led_engine_start(struct led_engine *e, double t)
 {
-	static const struct led_look boot = { LED_STEADY, { 0, 1, 1 }, 0, 0, (float)LED_BOOT_SECONDS };
+	static const struct led_look boot = { LED_STEADY, { 0, 1, 1 }, 0, 0, (float)LED_BOOT_SECONDS, 0 };
 
 	e->from = e->to = boot;
 	e->changed = e->started = t;

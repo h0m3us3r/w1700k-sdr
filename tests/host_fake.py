@@ -124,6 +124,7 @@ class FakeDevice:
         self.stream_tool = 'current'      # mt7996-stream: 'current', or 'old' (no --info)
         self.far_macs = {}                # port: the MAC that answers an ARP probe from it (none: nothing answers)
         self.sender_addresses = []        # (port, address) given by stream.sender_address
+        self.routes = {}                  # address: the port a host route sends it by (stream.route_by)
         self.dsp_loaded = False           # the set's DSP image was downloaded: core 0 runs the occupancy program
         self.occupancy_failure = None     # the state occupancy ends in when turned on (occupancy.FAILURES)
         self.occupancy_report = None      # a report's words; None: one made up from its number
@@ -704,6 +705,10 @@ class FakeUnit:
                              command)
         if match:                                 # stream.sender_address
             d.sender_addresses.append((match.group(1), match.group(3)))
+            return self._done()
+        match = re.fullmatch(r'ip route replace (\S+)/32 dev (\S+)', command)
+        if match:                                 # stream.route_by
+            d.routes[match.group(1)] = match.group(2)
             return self._done()
         if command.startswith('rm -f'):
             for path in command.split()[2:]:
