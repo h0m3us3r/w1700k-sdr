@@ -2,8 +2,8 @@
 /* The guard: which raw ops of a host's program the control interpreter does not run on a locked
  * WM (ctl.h). What they would reach lets the radio transmit, programs an eFuse, or is an access
  * the headers mark HAZARD because it wedges a die or the MCU until a power cycle; or it is a die
- * this board's bring-up leaves alone (the W1701K's MT7975, which our firmware has no port of),
- * of which only the two reads that identify it are made.
+ * this board's bring-up leaves alone (the W1701K's MT7975), of which only the two reads that
+ * identify it are made, or that MT7975 under the bring-up asked for it, judged by its own map.
  *
  * It is a list of what is known to be dangerous, not of everything that could be: a register
  * nobody has understood yet is not on it. Nothing here touches hardware, so the list is tested
@@ -15,6 +15,7 @@
 #include <stdint.h>
 
 #include "hw/adie/adie.h"
+#include "hw/adie/mt7975.h"
 #include "hw/adie/mt7976.h"
 #include "hw/adie/rfmodes.h"
 #include "hw/mt7996/cap_route.h"
@@ -68,19 +69,55 @@ static int ctl_adie_denied(uint32_t reg, int write, uint32_t set, int whole, uin
 	return whole && !value && (index == 0x060u || index == 0x664u);
 }
 
-/* An A-die transaction (register reg, a read or a write) on a die that is off on this board: our
- * WM's radio state word `state` has the die's RADIO_STATE_OFF (radio_cmd.h; never on a 677 board,
- * and on no board before its bring-up has identified it). Of such a die only the TOP sentinel and
- * the chip ID are read: nothing written to it is known to be harmless, and the MT7976's and
- * MT7977's registers are not its. Judged as each transaction starts (ctl.h ctl_adie), so every
- * raw op that reaches the die is (SAR included); the firmware's own programs never name it
- * (radio/rfctl.c). */
-static int ctl_die_off_denied(uint32_t reg, int read, uint32_t state)
+/* The W1701K's MT7975 (die 0) once a bring-up of it was asked (radio_cmd.h RADIO_STATE_MT7975),
+ * judged by its own map (hw/adie/mt7975.h), and `off` while band 0 is still off (stages TOP and
+ * INIT, RADIO_STATE_OFF(0)):
+ *   - no bank above k 3 (the die has none) and no index that is not a multiple of 4 (not a
+ *     register on its byte-addressed map), read or written;
+ *   - TOP 0x200..0x2ff neither read (adie.h HAZARDS) nor written (its TOP init's 0x2c4 / 0x2c8 are
+ *     MediaTek's values, the firmware's alone);
+ *   - while off, only reads: the census read every other register at power-on with no harm
+ *     [measured], so the stages' results can be read back on a locked WM;
+ *   - on: no write to the analog-interface nibbles TOP 0x070 (on the MT7976 a chain's transmit
+ *     test mode, rfmodes.h), none to the transmit template 0x1d8, and none that sets a transmit
+ *     block or detector in another chain-state word (MT7975_IS_CHAIN_STATE).
+ * `value` is what a write writes (an ARMW's write: the word it computed). */
+static int ctl_mt7975_denied(uint32_t k, uint32_t index, int read, uint32_t value, int off)
+{
+	if ((k >= MT7975_NUM_CHAINS && k != ADIE_K_TOP) || index % MT7975_INDEX_ALIGN)
+		return 1;
+	if (k == ADIE_K_TOP && index - ADIE_TOP_NOREAD_FIRST <= ADIE_TOP_NOREAD_LAST - ADIE_TOP_NOREAD_FIRST)
+		return 1;
+	if (read)
+		return 0;
+	if (off)
+		return 1;
+	if (k == ADIE_K_TOP)
+		return index == ADIE_TOP_CHAIN_IF;
+	if (index == MT7975_CHAIN_STATE_TX)
+		return 1;
+	return MT7975_IS_CHAIN_STATE(index) && (value & MT7975_CHAIN_STATE_TX_BITS) != 0;
+}
+
+/* An A-die transaction (register reg, a read or a write of `value`) on a die that is off on this
+ * board: our WM's radio state word `state` has the die's RADIO_STATE_OFF (radio_cmd.h; never on a
+ * 677 board, and on no board before its bring-up has identified it). Of such a die only the TOP
+ * sentinel and the chip ID are read: nothing written to it is known to be harmless, and the
+ * MT7976's and MT7977's registers are not its. Where a bring-up of the W1701K's MT7975 was asked
+ * (RADIO_STATE_MT7975) die 0 is judged by ctl_mt7975_denied instead, off or on. Judged as each
+ * transaction starts (ctl.h ctl_adie), so every raw op that reaches the die is (SAR included), and
+ * so is every RF program: the firmware's own never name a die that is off (radio/rfctl.c), and the
+ * MT7975's TUNE reaches none of what ctl_mt7975_denied keeps. */
+static int ctl_die_off_denied(uint32_t reg, int read, uint32_t value, uint32_t state)
 {
 	uint32_t die = HW_GET(MT7996_PROBE_CTL_AREG_DIE, reg), k = HW_GET(MT7996_PROBE_CTL_AREG_K, reg);
 	uint32_t index = HW_GET(MT7996_PROBE_CTL_AREG_INDEX, reg);
 
-	if (die >= ADIE_NUM_DIES || !(state & RADIO_STATE_OFF(die)))
+	if (die >= ADIE_NUM_DIES)
+		return 0;
+	if (die == MT7975_DIE && (state & RADIO_STATE_MT7975))
+		return ctl_mt7975_denied(k, index, read, value, !!(state & RADIO_STATE_OFF(die)));
+	if (!(state & RADIO_STATE_OFF(die)))
 		return 0;
 	return !read || k != ADIE_K_TOP || (index != ADIE_TOP_SENTINEL && index != ADIE_TOP_CHIP_ID);
 }

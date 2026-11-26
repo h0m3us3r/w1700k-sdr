@@ -37,7 +37,8 @@
  * programs, an RF op's, are not judged: they are ours. One rule is applied at each A-die
  * transaction instead, to every program, an RF op's too: a die that is off on this board (our
  * WM's radio state word, radio_cmd.h RADIO_STATE_OFF: the W1701K's MT7975) is only read for what
- * it is (ctl_adie, guard.h ctl_die_off_denied; the RF builder never names such a die). It is
+ * it is, and that MT7975 under the bring-up asked for it is judged by its own map (ctl_adie,
+ * guard.h ctl_die_off_denied; the RF builder never names a die that is off). It is
  * there because ctl_adie is not inlined into the producer's loop, whose code it leaves as it was.
  * This keeps a mistake out; it is no wall against the host, which loads the firmware and can
  * unlock it.
@@ -120,7 +121,8 @@ static uint32_t ctl_adie(struct ctl *c, uint32_t reg, int read, uint32_t *val)
 		if (!c->spi) {
 			/* The guard's die rule (guard.h) here, as the transaction starts, and not with
 			 * ctl_denied: this function is not inlined into the producer's loop. */
-			if (ctl_die_off_denied(reg, read, R32(MT7996_PROBE_OWN_WM_RADIO_STATE)) && !ctl_unlocked())
+			if (ctl_die_off_denied(reg, read, read ? 0 : *val, R32(MT7996_PROBE_OWN_WM_RADIO_STATE)) &&
+			    !ctl_unlocked())
 				return MT7996_PROBE_CTL_DENIED;
 			c->spi = CTL_SPI_SEMA;
 			c->spi_from = rdcycle();

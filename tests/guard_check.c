@@ -18,18 +18,20 @@
 
 #include "guard.h"
 
-static int die_off_denied(uint32_t op, uint32_t a, uint32_t state)
+/* b, c: the op's second and third words (an AW's value; an ARMW's mask and bits, its write taken
+ * as setting the bits, as ctl_denied takes it: the word it reads is not known here). */
+static int die_off_denied(uint32_t op, uint32_t a, uint32_t b, uint32_t c, uint32_t state)
 {
 	switch (op) {
 	case MT7996_PROBE_CTL_OP_AW:
-		return ctl_die_off_denied(a, 0, state);
+		return ctl_die_off_denied(a, 0, b, state);
 	case MT7996_PROBE_CTL_OP_ARMW:
-		return ctl_die_off_denied(a, 1, state) || ctl_die_off_denied(a, 0, state);
+		return ctl_die_off_denied(a, 1, 0, state) || ctl_die_off_denied(a, 0, c, state);
 	case MT7996_PROBE_CTL_OP_AR:
 	case MT7996_PROBE_CTL_OP_APOLL:
-		return ctl_die_off_denied(a, 1, state);
+		return ctl_die_off_denied(a, 1, 0, state);
 	case MT7996_PROBE_CTL_OP_SAR:
-		return ctl_die_off_denied(MT7996_PROBE_CTL_AREG(a, MT7977_K_SX, ADIE_SX_BAND), 1, state);
+		return ctl_die_off_denied(MT7996_PROBE_CTL_AREG(a, MT7977_K_SX, ADIE_SX_BAND), 1, 0, state);
 	}
 	return 0;
 }
@@ -61,8 +63,9 @@ int main(int argc, char **argv)
 		if (k == sizeof(ops) / sizeof(ops[0]))
 			return 2;
 		/* the op word as a program holds it: the code, with flags and an argument above it */
-		puts(ctl_denied(ops[k].code | 0x12345u << 12, a, (uint32_t)strtoul(argv[i + 2], NULL, 16),
-				(uint32_t)strtoul(argv[i + 3], NULL, 16)) || die_off_denied(ops[k].code, a, state)
+		uint32_t b = (uint32_t)strtoul(argv[i + 2], NULL, 16), c = (uint32_t)strtoul(argv[i + 3], NULL, 16);
+
+		puts(ctl_denied(ops[k].code | 0x12345u << 12, a, b, c) || die_off_denied(ops[k].code, a, b, c, state)
 		     ? "denied" : "run");
 	}
 	return 0;
