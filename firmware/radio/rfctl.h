@@ -66,6 +66,8 @@
  * rfctl_trim(band, code)   Every chain's ADIE_RCTRIM code (0..31) with ADIE_RCTRIM_SW set.
  * rfctl_status(band)       SX INT, FRAC, CFG and status, the frequency note, every chain's
  *     ADIE_RX_BW, then every chain's RXGAIN.
+ *     MT7975: k 0's INT and VT words, done word and VCO band code word, every chain's 0x160 and
+ *     0xb00, then every chain's RXGAIN.
  * rfctl_locks()            The SX status of bands 0, 1 and 2, then the tuning-voltage reading of each;
  *     of the bands that are on, in band order (on the W1701K: bands 1 and 2, four reads; with its
  *     MT7975 on, band 0 first, by its done word MT7975_SX_DONE and its VCO band code MT7975_SX_D70).

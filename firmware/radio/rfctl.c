@@ -82,8 +82,9 @@ static int band_ok(uint32_t band)
 /* Band 0 on with the W1701K's MT7975 (radio.h radio_mt7975 at RADIO_MT7975_ON): GAIN and BAND are
  * D-die words and serve it as any band; TUNE and LOCKS have an MT7975 form (LOCKS: the done word,
  * whose MT7975_SX_DONE_FLAG is the only lock indication MediaTek uses, and the VCO band code word,
- * in place of the status and the tuning voltage), and so has FILTER (its bandwidth-class words), on
- * its own registers (mt7975.h); HOLD, REPHASE, TRIM and STATUS name MT7976 registers and refuse it. */
+ * in place of the status and the tuning voltage), and so have FILTER (its bandwidth-class words)
+ * and STATUS (those words), on its own registers (mt7975.h); HOLD, REPHASE and TRIM name MT7976
+ * registers and refuse it. */
 static int band_mt7975(uint32_t band)
 {
 	return band_ok(band) && band == MT7975_DIE && radio_is_mt7975(MT7975_DIE);
@@ -764,11 +765,35 @@ uint32_t rfctl_trim(uint32_t band, uint32_t code, struct rfctl_op *ops, uint32_t
 	return done(&p);
 }
 
+/* The MT7975's STATUS: its synthesizer's INT and VT words, the done word and the VCO band code
+ * word (k 0), every chain's 0x160 (its [31:30] the filter's row) and 0xb00, every chain's
+ * RXGAIN: the 16 result words an RF op has (FILTER reads the other class words). [not run on a
+ * unit] */
+static uint32_t mt7975_status(struct prog *p)
+{
+	const uint32_t die = MT7975_DIE;
+	uint32_t k;
+
+	ar(p, die, MT7975_K_SX, MT7975_SX_INT);
+	ar(p, die, MT7975_K_SX, MT7975_SX_VT);
+	ar(p, die, MT7975_K_SX, MT7975_SX_DONE);
+	ar(p, die, MT7975_K_SX, MT7975_SX_D70);
+	for (k = 0; k < MT7975_NUM_CHAINS; k++)
+		ar(p, die, ADIE_K_WF(k), MT7975_CHAIN_160);
+	for (k = 0; k < MT7975_NUM_CHAINS; k++)
+		ar(p, die, ADIE_K_WF(k), MT7975_CHAIN_B00);
+	for (k = 0; k < MT7975_NUM_CHAINS; k++)
+		r32(p, MT7996_PHY_RXGAIN(MT7975_DIE, k));
+	return done(p);
+}
+
 uint32_t rfctl_status(uint32_t band, struct rfctl_op *ops, uint32_t max)
 {
 	struct prog p = { ops, 0, max };
 	uint32_t sx = sx_k(band), k;
 
+	if (band_mt7975(band))
+		return mt7975_status(&p);
 	if (!band_7677(band))
 		return 0;
 	ar(&p, band, sx, ADIE_SX_INT);
