@@ -955,10 +955,11 @@ class MT7975Stages(unittest.TestCase):
                              env=dict(os.environ, RADIO_SMOKE_BANDS='7', RADIO_SMOKE_RFCTL_MT7975='1')).stdout
         return [json.loads(line) for line in out.splitlines()]
 
-    def test_of_the_rf_commands_band_0_takes_tune_gain_and_band(self):
+    def test_of_the_rf_commands_band_0_takes_tune_locks_gain_and_band(self):
         """On the MT7975: TUNE within 2400..2500 MHz (nothing judged of its health words), GAIN and
         BAND as on any band; HOLD, REPHASE, FILTER, TRIM and STATUS, which name MT7976 registers,
-        refused; LOCKS leaves band 0 out. Bands 1 and 2 as on a 677 board."""
+        refused; LOCKS reads band 0 by its done word k 0 0xd7c and its VCO band code k 0 0xd70, in
+        the places of the other bands' status and tuning voltage. Bands 1 and 2 as on a 677 board."""
         m = 1_000_000
         tune, low, high, gain, band, hold, rephase, filt, trim, status, locks = self.rfctl(
             (rf.RF_TUNE, 2437 * m, 0), (rf.RF_TUNE, 2399 * m, 0), (rf.RF_TUNE, 2501 * m, 0), (rf.RF_GAIN, 2, 9),
@@ -982,7 +983,9 @@ class MT7975Stages(unittest.TestCase):
             self.assertEqual(p['res'], 0)
         for p in (hold, rephase, filt, trim, status):
             self.assertEqual(p['res'], CTL_BAD_ARG)
-        self.assertEqual([tuple(o) for o in locks['ops']], [rf.ar(rf.reg(b, 4, r)) for r in (0xCA4, 0xCD1) for b in (1, 2)])
+        self.assertEqual([tuple(o) for o in locks['ops']],
+                         [rf.ar(rf.reg(0, 0, 0xD7C)), rf.ar(rf.reg(1, 4, 0xCA4)), rf.ar(rf.reg(2, 4, 0xCA4)),
+                          rf.ar(rf.reg(0, 0, 0xD70)), rf.ar(rf.reg(1, 4, 0xCD1)), rf.ar(rf.reg(2, 4, 0xCD1))])
 
 
 if __name__ == '__main__':

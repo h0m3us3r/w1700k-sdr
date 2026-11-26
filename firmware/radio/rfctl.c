@@ -80,9 +80,10 @@ static int band_ok(uint32_t band)
 }
 
 /* Band 0 on with the W1701K's MT7975 (radio.h radio_mt7975 at RADIO_MT7975_ON): of the programs
- * here only TUNE has an MT7975 form; GAIN and BAND are D-die words and serve it as any band.
- * HOLD, REPHASE, FILTER, TRIM and STATUS name MT7976 registers and refuse it; LOCKS leaves it out
- * (its lock indication is unknown, mt7975.h "Synthesizer"). */
+ * here TUNE and LOCKS have an MT7975 form (LOCKS: the done word, whose MT7975_SX_DONE_FLAG is the
+ * only lock indication MediaTek uses, and the VCO band code word, in place of the status and the
+ * tuning voltage); GAIN and BAND are D-die words and serve it as any band. HOLD, REPHASE, FILTER,
+ * TRIM and STATUS name MT7976 registers and refuse it. */
 static int band_mt7975(uint32_t band)
 {
 	return band_ok(band) && band == MT7975_DIE && radio_is_mt7975(MT7975_DIE);
@@ -750,11 +751,17 @@ uint32_t rfctl_locks(struct rfctl_op *ops, uint32_t max)
 {
 	struct prog p = { ops, 0, max };
 
+	/* the MT7975's: its done word (MT7975_SX_DONE_FLAG, the flag MediaTek polls) and its VCO band
+	 * code word (mt7975.h "Synthesizer") */
 	for (uint32_t band = 0; band < RFCTL_BANDS; band++)
-		if (band_7677(band))
+		if (band_mt7975(band))
+			ar(&p, band, MT7975_K_SX, MT7975_SX_DONE);
+		else if (band_ok(band))
 			ar(&p, band, sx_k(band), ADIE_SX_STATUS);
 	for (uint32_t band = 0; band < RFCTL_BANDS; band++)
-		if (band_7677(band))
+		if (band_mt7975(band))
+			ar(&p, band, MT7975_K_SX, MT7975_SX_D70);
+		else if (band_ok(band))
 			ar(&p, band, sx_k(band), ADIE_SX_VTMON);
 	return done(&p);
 }

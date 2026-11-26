@@ -59,7 +59,8 @@
  * rfctl_status(band)       SX INT, FRAC, CFG and status, the frequency note, every chain's
  *     ADIE_RX_BW, then every chain's RXGAIN.
  * rfctl_locks()            The SX status of bands 0, 1 and 2, then the tuning-voltage reading of each;
- *     of the bands that are on, in band order (on the W1701K: bands 1 and 2, four reads).
+ *     of the bands that are on, in band order (on the W1701K: bands 1 and 2, four reads; with its
+ *     MT7975 on, band 0 first, by its done word MT7975_SX_DONE and its VCO band code MT7975_SX_D70).
  * rfctl_band(band)         ICAPCR8 of the three ICAPs = band (the band the stream captures),
  *     between two reads of ICAP0's write pointer CR9 that place the switch in the ring.
  */
