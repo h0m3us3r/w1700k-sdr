@@ -788,7 +788,7 @@ class Controller:
         bandwidth class (its class words are its filter, include/hw/adie/mt7975.h), so its own is
         given again here, every time (the other bands' FILTER is independent of SETUP and RATE and
         comes before SETUP, for SETUP's DC-offset calibration to run at it; band 0's DC-offset
-        calibration, once our firmware has one, runs at the class's filter). Nothing on another
+        calibration follows this in _set_band, so it runs at this filter too). Nothing on another
         band."""
         if not self._mt7975(cfg.band):
             return
@@ -858,8 +858,16 @@ class Controller:
         not part of it (FILTER, set at load before SETUP; band 0's MT7975 after it, _mt7975_filter).
         The band keeps the LO the synthesizer realises."""
         self.relocks[cfg.band] += 1
-        self._command('setup', cfg.band, cfg.lo_hz & 0xFFFFFFFF, cfg.lo_hz >> 32, cfg.rate_code)
-        self._mt7975_filter(cfg)
+        if self._mt7975(cfg.band):
+            # Band 0's MT7975 takes its filter after SETUP (_mt7975_filter): SETUP without its DCOC,
+            # the filter, then the DC-offset calibration at that filter, as the other bands' SETUP
+            # runs it at theirs.
+            self._command('setup', cfg.band, cfg.lo_hz & 0xFFFFFFFF, cfg.lo_hz >> 32,
+                          cfg.rate_code | wm.RADIO_CHAN_NO_DCOC)
+            self._mt7975_filter(cfg)
+            self._command('dcoc', cfg.band)
+        else:
+            self._command('setup', cfg.band, cfg.lo_hz & 0xFFFFFFFF, cfg.lo_hz >> 32, cfg.rate_code)
         self._command('capture', cfg.band, cfg.rate_code)
         self.bands[cfg.band] = replace(cfg, lo_hz=actual_lo(cfg.band, cfg.lo_hz, self._mt7975(cfg.band)))
 

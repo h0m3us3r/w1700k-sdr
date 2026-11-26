@@ -346,8 +346,6 @@ class FakeDevice:
             return wm.RADIO_SELFTEST_MAGIC
         if name in ('setup', 'rate', 'dcoc', 'capture', 'select') and a[0] in self.off():
             return RADIO_ERR_ARG                      # a band that is off on this board
-        if name == 'dcoc' and self.is_mt7975(a[0]):
-            return RADIO_ERR_ARG                      # no DCOC of the MT7975
         if name == 'identify':
             state |= IDENTIFIED
         elif name == 'bringup':
@@ -363,7 +361,7 @@ class FakeDevice:
             step, arg = steps.get(a[0]), a[1]
             initialised = arg == 0 and 0 in self.bands_off and self.mt7975 >= MT7975_INIT   # radio_band_init
             if (step in ('band', 'rf_init') and arg in self.off() and not initialised
-                    or step == 'dcoc' and (arg in self.off() or self.is_mt7975(arg))):
+                    or step == 'dcoc' and arg in self.off()):
                 return RADIO_ERR_ARG
             off = sum(OFF(b) for b in self.off())
             if step in ('patch_init', 'xo_id'):
