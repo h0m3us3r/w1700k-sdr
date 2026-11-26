@@ -95,10 +95,11 @@ struct led_look {
 	float caution;	/* seconds between the yellow blinks laid over the look; 0: none */
 };
 
-/* The caution laid over a look that goes on underneath: the warning's yellow for its share of
- * each period, the look's own colour for the rest. */
+/* The caution laid over a look that goes on underneath: the warning's yellow for a fifth of
+ * every second (200 ms), the look's own colour for the rest. */
 #define LED_CAUTION_HUE 50.0f
-#define LED_CAUTION_SHARE 0.35f
+#define LED_CAUTION_SECONDS 1.0f
+#define LED_CAUTION_SHARE 0.20f
 
 static inline struct hsb led_look_at(const struct led_look *l, double t)
 {
@@ -219,7 +220,7 @@ static inline struct led_look led_look_for(const struct led_status *s)
 	/* Whole, with nothing left to lose: the stream's own look goes on, and the warning's
 	 * yellow blinks over it. */
 	if (s->spare_down)
-		stream.caution = warning.period;
+		stream.caution = LED_CAUTION_SECONDS;
 	return stream;
 }
 

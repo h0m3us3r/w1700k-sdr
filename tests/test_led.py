@@ -188,11 +188,11 @@ class Led(unittest.TestCase):
             return self.run_tool('look', path, link, 1, 0, spare).split(' | ')[0]
         whole, spare, short = looks(1, 0), looks(1, 1), looks(0, 0)
         self.assertEqual(whole, 'steady 240 1.00 0.90 0.00 0.00 turn 0')
-        self.assertEqual(spare, whole + ' caution 1.2 on 50 off 240', 'the same look, yellow over it a third of the time')
+        self.assertEqual(spare, whole + ' caution 1.0 on 50 off 240', 'the same look, yellow over it a fifth of every second')
         self.assertTrue(short.startswith('breathe 50 '), short)
         # Over whatever the stream shows: the breath of a reduced one, the rainbow of 320 Msps.
         reduced = looks(1, 1, packing='split', bands={'1': {'sample_rate': 320e6}})
-        self.assertTrue(reduced.startswith('breathe 0 ') and ' turn ' in reduced and ' caution 1.2 on 50 ' in reduced, reduced)
+        self.assertTrue(reduced.startswith('breathe 0 ') and ' turn ' in reduced and ' caution 1.0 on 50 ' in reduced, reduced)
         # Not over anything that is not a stream.
         self.assertNotIn('caution', looks(1, 1, packing=None))
 
