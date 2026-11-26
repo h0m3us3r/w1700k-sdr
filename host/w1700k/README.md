@@ -210,24 +210,46 @@ kept on the unit with the rest of the state):
   bands' synthesizer status, and its `0xd70`, whose upper half fell steadily with the LO on the
   unit and is taken for a VCO band code, where it reads their tuning voltage. The done flag is
   taken for the lock (`radio.synth_locked[0]`), and a tune that leaves it clear is reported as
-  band 0 unlocked. `status --rf` gives those two words (`vco` done or not done, `done_word`,
-  `vco_band_code`) instead of STATUS, which our firmware refuses for it.
-- **Not yet:** no DC-offset calibration (SETUP leaves it out); no analog filter of ours: its
-  filter is the one its channel set gives the sample rate's bandwidth class (MediaTek's words),
-  `rf.filter_mhz` is `null` for it (so the spectrum server offers no roll-off correction there,
-  which is for a filter as wide as the sample rate), `filter` and `trim` are refused and `filter
-  auto` passes it over; no HOLD: `tune --keep-phase` is refused, and under two channels a tune locks it again
-  and says so; no `rephase`. Each refusal is a sentence, before anything is sent.
+  band 0 unlocked. `status --rf` reads its STATUS: the LO its frequency word gives (`lo_hz`), `vt`,
+  `vco` done or not done, `done_word`, `vco_band_code`, every chain's filter row
+  (`filter_codes`, 0..3, and `filter_mhz`) and `0xb00` field (`filter_b00`), and every chain's
+  gain.
+- **Filter.** Its analog filter is the words MediaTek's channel set writes by the bandwidth class
+  (k 0..3 `0x160` [31:30], `0xb04` [7:6], `0xb00` [29:24], `0xe2c`, `0xe30`;
+  `include/hw/adie/mt7975.h`, "The analog RX filter"). Its FILTER writes MediaTek's row of the
+  width asked: 20, 40, 80 or 160 MHz, and 320 gives the 160 MHz row, its widest (so `filter 320`
+  says so and the state's `rf.filter_mhz` is 160; at 320 Msps the spectrum server's roll-off
+  correction, which is for a filter as wide as the sample rate, is then not offered). Its SETUP and
+  RATE write the class's row again, so the controller sends its filter after each of them (not
+  before SETUP, as on the other bands): the rate's while filters follow the rate (`filter auto`,
+  the default: 40 MHz at 40 Msps, one class wider than MediaTek's, as on the other bands), else the
+  one set by hand. Where its corners lie is not measured beyond the noise floor following the class
+  (2026-11-26): a bench script in the research notes (`mt7975-plan/controls/controls_bench.py`)
+  measures them.
+- **Trim.** `trim` writes its RC code on chains 0, 2 and 3, where its RC calibration writes it;
+  chain 1, the bank that calibration measures on and whose code MediaTek never writes, keeps its own
+  (its word is read and returned).
+- **Two channels.** `rephase` starts one chain's LO path again (the chain under software control
+  as MediaTek's DC calibration takes it, receiving, off, handed back); `tune --keep-phase`, and a
+  tune under two channels, keep the lock by its HOLD within 4 MHz of where it last locked, and lock
+  it again farther, saying so. Its HOLD is ours, EXPERIMENTAL (MediaTek always locks this die
+  again): nothing reads whether its loop followed but the spectrum, and its done flag, which a HOLD
+  leaves alone, only says that the last lock step completed.
+- **DC offset.** Where our firmware runs band 0's DC-offset calibration inside its SETUP, it runs
+  at the class's filter, before the filter the controller gives it after: with a filter other than
+  the class's row (the default one class wider, or one set by hand) the offset was measured at
+  another filter than the one the band then has.
 - **`make sweep`** runs band 0's modes on a W1701K only with the key on and band 0 up; otherwise
-  they are left out, and it says why.
+  they are left out, and it says why. Every band-0 mode then gets its filter after its RATE.
 
 The firmware's part has run on a unit [measured, 2026-11-26, one W1701K, by a development script
 that set the controller's state by hand and left its lock check out]: stage on brought band 0
 up; SETUP at 2437 MHz in the 20 MHz class; TUNE at 2400..2500 MHz, the done flag set every time
 and the LO within 11 Hz; CAPTURE; and a 40 Msps raw stream at 2437 MHz arrived whole, with a
 Wi-Fi channel 6 in it. The host's part described here [not run on a unit]: the load with the
-key, its LOCKS of three bands, the LO range and grid, the refusals and the sweep's choice are
-tested against the simulated unit (`tests/host_fake.py`) alone.
+key, its LOCKS of three bands, the LO range and grid, the sweep's choice, and its FILTER, TRIM,
+STATUS, REPHASE and HOLD (firmware and host) are tested on the host alone, the host's against the
+simulated unit (`tests/host_fake.py`).
 
 ## Two ports
 

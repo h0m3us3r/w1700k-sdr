@@ -482,7 +482,8 @@
  * VCO, 0.17 %: half the relative move the MT7976 always followed [inferred]. After a HOLD the
  * health words are TUNE's four; the done flag is the lock step's and is not expected to change
  * (no lock step runs), so it tells little; the bench script measures the reach on the spectrum
- * (research mt7975-plan/controls/controls_bench.py). [not run on a unit] */
+ * and the two-channel phase (research/mt7975-plan/controls/controls_bench.py). [not run on a
+ * unit] */
 #define MT7975_HOLD_REACH_MHZ           4u
 
 /* ------------------------------------------------------------------------
