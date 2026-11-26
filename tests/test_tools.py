@@ -8,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'tools')]
@@ -221,6 +223,35 @@ class HostBench(unittest.TestCase):
         self.assertEqual(self.bench.missed({'rx_fifo_errors': 2, 'rx_no_buffer_count': 5}), 7)
         self.assertIsNone(self.bench.missed({'rx_packets': 9}), 'a driver that does not count them')
         self.assertIsNone(self.bench.missed({}))
+
+    def test_what_two_adapters_missed_and_what_the_backlog_dropped(self):
+        """A stream by two paths is counted at both adapters; the kernel's own drops between an
+        adapter and the sockets are the second column of softnet_stat, every CPU's."""
+        counters = {'enx0': {'rx_missed': 3}, 'enx1': {'rx_missed': 4}, 'eth9': {'rx_packets': 1}}
+        with mock.patch.object(self.bench, 'adapter_counters', counters.get):
+            self.assertEqual(self.bench.missed_by(['enx0', 'enx1']), 7)
+            self.assertEqual(self.bench.missed_by(['enx0', 'eth9']), 3, 'one that does not count is left out')
+            self.assertIsNone(self.bench.missed_by(['eth9']))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(self.bench.backlog_drops(tmp))
+            Path(tmp, 'net').mkdir()
+            Path(tmp, 'net', 'softnet_stat').write_text('0000ff00 0000000a 00000001 0\n00000100 00000010 00000000 0\n')
+            self.assertEqual(self.bench.backlog_drops(tmp), 26)
+        samples = [dict(self.sample(), backlog=0), dict(self.sample(lost=9), backlog=7), dict(self.sample(), backlog=2)]
+        self.assertEqual(self.bench.summarise(samples, 3.0)['backlog_dropped'], 9)
+        self.assertIsNone(self.bench.summarise([self.sample()], 1.0)['backlog_dropped'], 'a host that does not say')
+
+    def test_the_interfaces_a_stream_by_two_paths_arrives_by(self):
+        from w1700k import config as host_config
+        one = types.SimpleNamespace(export=types.SimpleNamespace(second=None))
+        two = types.SimpleNamespace(export=types.SimpleNamespace(second=types.SimpleNamespace(dst_ip='10.77.1.10')))
+        self.assertEqual(self.bench.stream_interfaces(one, 'enx0'), ['enx0'])
+        with mock.patch.object(host_config, 'local_link_for', return_value=('enx1', '02:00:00:00:00:02', 9216)):
+            self.assertEqual(self.bench.stream_interfaces(two, 'enx0'), ['enx0', 'enx1'])
+        with mock.patch.object(host_config, 'local_link_for', return_value=('enx0', '02:00:00:00:00:01', 9216)):
+            self.assertEqual(self.bench.stream_interfaces(two, 'enx0'), ['enx0'])
+        with mock.patch.object(host_config, 'local_link_for', side_effect=host_config.ConfigError('elsewhere')):
+            self.assertEqual(self.bench.stream_interfaces(two, 'enx0'), ['enx0'], 'a second path to another host')
 
     def test_cpu_shares_between_two_readings(self):
         before = {0: (100, 1000, 10), 7: (500, 1000, 400)}

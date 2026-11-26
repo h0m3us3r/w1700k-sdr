@@ -10,7 +10,10 @@ a recording, a SoapySDR program) and let this run beside it: until Ctrl-C, or fo
 Every second it writes down
 
   - what the stream service filed and what it counts as lost, late, or dropped at its sockets,
-  - what the adapter itself says it missed (ethtool -S, where the driver counts it),
+  - what the adapters themselves say they missed (ethtool -S, where the driver counts it; the
+    second path's adapter too, where the stream comes by two), and what the kernel dropped
+    between an adapter and the sockets (the backlog packets wait in for the CPU they are
+    steered to, net.core.netdev_max_backlog),
   - how busy each CPU was and at what clock, the package temperature and its power limit,
 
 prints a line every ten seconds, and at the end says how the stream fared: the totals, how the
@@ -75,6 +78,34 @@ def missed(counters):
     """Datagrams the adapter had no room for, by whatever name its driver gives them."""
     names = [n for n in counters if any(k in n for k in ('rx_missed', 'rx_fifo', 'rx_no_buffer', 'rx_over'))]
     return sum(counters[n] for n in names) if names else None
+
+
+def missed_by(interfaces):
+    """What the adapters of `interfaces` missed, together; None where none of them counts it."""
+    known = [n for n in (missed(adapter_counters(i)) for i in interfaces) if n is not None]
+    return sum(known) if known else None
+
+
+def backlog_drops(proc_root='/proc'):
+    """Packets the kernel dropped for want of room in a CPU's backlog, where packet steering
+    queues them for that CPU (the second column of softnet_stat, every CPU's); None unread."""
+    try:
+        return sum(int(line.split()[1], 16) for line in Path(proc_root, 'net', 'softnet_stat').read_text().splitlines())
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def stream_interfaces(cfg, first):
+    """The local interfaces the stream arrives by: the first path's, and the second's where the
+    configuration has one whose far end is this host."""
+    second = getattr(cfg.export, 'second', None)
+    if not second:
+        return [first]
+    try:
+        name = host_config.local_link_for(second.dst_ip)[0]
+    except host_config.ConfigError:
+        return [first]
+    return [first] if name == first else [first, name]
 
 
 def cpu_times():
@@ -195,6 +226,8 @@ def summarise(samples, seconds):
         out['longest_clean_seconds'] = round(max(out['longest_clean_seconds'], run), 1)
     known = [s['missed'] for s in samples if s['missed'] is not None]
     out['adapter_missed'] = sum(known) if known else None
+    known = [s['backlog'] for s in samples if s.get('backlog') is not None]
+    out['backlog_dropped'] = sum(known) if known else None
     clocks = [s['clock_ghz'] for s in samples if s['clock_ghz']]
     out['clock_ghz'] = round(sum(clocks) / len(clocks), 2) if clocks else None
     temps = [s['celsius'] for s in samples if s['celsius'] is not None]
@@ -214,11 +247,11 @@ def progress_line(samples, seconds):
             + (f'  |  so far {100 * total_lost / total:.4f} % lost' if total else '  |  no stream yet'))
 
 
-def measure(shm, interface, seconds, progress=False):
+def measure(shm, interfaces, seconds, progress=False):
     """One-second samples for `seconds` (None: until Ctrl-C), and what ran meanwhile."""
     samples = []
     counters = {k: shm.get(k) for k in SERVICE_COUNTERS}
-    adapter = missed(adapter_counters(interface))
+    adapter, backlog = missed_by(interfaces), backlog_drops()
     cpus, processes, began = cpu_times(), process_ticks(), time.monotonic()
     last = began
     first_cpus, deadline = cpus, None if seconds is None else began + seconds
@@ -229,14 +262,15 @@ def measure(shm, interface, seconds, progress=False):
             print()
             break
         now = {k: shm.get(k) for k in SERVICE_COUNTERS}
-        now_adapter, now_cpus = missed(adapter_counters(interface)), cpu_times()
+        now_adapter, now_backlog, now_cpus = missed_by(interfaces), backlog_drops(), cpu_times()
         sample = {k: now[k] - counters[k] for k in SERVICE_COUNTERS}
         sample['dt'], last = round(time.monotonic() - last, 3), time.monotonic()
         sample['missed'] = None if adapter is None or now_adapter is None else now_adapter - adapter
+        sample['backlog'] = None if backlog is None or now_backlog is None else now_backlog - backlog
         sample['clock_ghz'], sample['celsius'] = clock_ghz(), package_celsius()
         sample['busiest_cpu'] = max(busy_percent(cpus, now_cpus).items(), key=lambda item: item[1][0])
         samples.append(sample)
-        counters, adapter, cpus = now, now_adapter, now_cpus
+        counters, adapter, backlog, cpus = now, now_adapter, now_backlog, now_cpus
         if progress and len(samples) % 10 == 0:
             print(progress_line(samples, time.monotonic() - began), flush=True)
     took = time.monotonic() - began
@@ -247,7 +281,9 @@ def text_report(report):
     lines = [f"Host benchmark, {report['when']}, commit {report['commit']}",
              f"  interface {report['interface']}: {report['link_mbps']} Mbit/s, MTU {report['mtu']}, "
              f"{report['placement']['queues']} receive queue(s), interrupt on CPU {report['placement']['irq_cpu']}, "
-             f"steering mask {report['placement']['steering']}",
+             f"steering mask {report['placement']['steering']}"
+             + (f"; the stream also by {', '.join(report['interfaces'][1:])}"
+                if len(report.get('interfaces', ())) > 1 else ''),
              '  power limits: ' + (', '.join(f'{name.replace("_", "-")} {watts:g} W' for name, watts in
                                              report['power_limits'].items()) or 'not shown')
              + f"; {report['cpus']} CPUs"]
@@ -262,7 +298,9 @@ def text_report(report):
         lines += [f"    slices {t['slices']}, lost {t['lost']} ({t['lost_percent']} %), late {t['late']}, "
                   f"dropped at the sockets {t['socket_drops']}, bad datagrams {t['bad']}",
                   f"    the adapter missed {t['adapter_missed']} datagrams"
-                  + (f" ({t['adapter_missed'] / t['seconds']:.2f} a second)" if t['adapter_missed'] is not None else ''),
+                  + (f" ({t['adapter_missed'] / t['seconds']:.2f} a second)" if t['adapter_missed'] is not None else '')
+                  + (f"; the kernel's backlog dropped {t['backlog_dropped']}"
+                     if t.get('backlog_dropped') is not None else ''),
                   f"    samples (about a second each) with any loss: {t['samples_with_loss']} of {t['samples']}; "
                   f"the worst lost {t['worst_sample']} slices; longest stretch without loss "
                   f"{t['longest_clean_seconds']:.0f} s",
@@ -286,7 +324,8 @@ def write(report, out):
 
 def new_report(cfg, interface, mtu, service_started):
     return {'when': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
-            'commit': test_report.git('rev-parse', '--short', 'HEAD'), 'interface': interface, 'mtu': mtu,
+            'commit': test_report.git('rev-parse', '--short', 'HEAD'), 'interface': interface,
+            'interfaces': stream_interfaces(cfg, interface), 'mtu': mtu,
             'link_mbps': None, 'placement': receive_placement(interface), 'power_limits': power_limits(),
             'cpus': os.cpu_count(), 'service_started_here': service_started, 'runs': []}
 
@@ -312,7 +351,7 @@ def watch(cfg, interface, mtu, seconds, out):
     except Exception as error:
         print(f'host_bench: the unit did not say what it streams ({error}); watching all the same')
     print('host_bench: watching ' + (f'for {seconds:.0f} s' if seconds else 'until Ctrl-C') + f' on {interface}', flush=True)
-    samples, took, cpus, programs = measure(shm, interface, seconds, progress=True)
+    samples, took, cpus, programs = measure(shm, report['interfaces'], seconds, progress=True)
     shm.close()
     flowing = [sample for sample in samples if sample['slices']]
     run.update(samples=samples, totals=summarise(flowing, sum(sample['dt'] for sample in flowing)), cpus=cpus,
@@ -368,7 +407,7 @@ def drive(cfg, interface, mtu, rates, seconds_first, out):
                 report['link_mbps'] = state['stream'].get('link_mbps') or report['link_mbps']
                 print(f'host_bench: {rate // 10**6} Msps, packing {run["packing"]}, {seconds:.0f} s ...', flush=True)
                 time.sleep(3)                       # the stream settles
-                samples, took, cpus, programs = measure(shm, interface, seconds, progress=True)
+                samples, took, cpus, programs = measure(shm, report['interfaces'], seconds, progress=True)
                 run.update(samples=samples, totals=summarise(samples, took), cpus=cpus, busiest=programs)
                 state = ctl.state()
                 if not state['stream']['running']:
