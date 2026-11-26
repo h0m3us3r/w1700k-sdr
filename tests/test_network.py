@@ -75,6 +75,45 @@ class Roles(unittest.TestCase):
         self.assertEqual(self.run_on('axon,w1701k-sdr', new)[:2],
                          ['link set eth2 up', 'address replace 192.168.41.1/24 dev eth2'])
 
+    def conf(self, text):
+        path = self.tmp / 'two.conf'
+        path.write_text('MGMT_ADDRESS=192.168.1.1/24\nEXPORT_ADDRESS=10.41.0.1/24\nEXPORT_MTU=9216\n' + text)
+        return path
+
+    def test_a_second_export_port(self):
+        """EXPORT2_IF: the export's MTU and the link up, after the first export port; an address
+        only where EXPORT2_ADDRESS names one."""
+        first = ['link set lan3 up', 'address replace 192.168.1.1/24 dev lan3',
+                 'link set eth1 mtu 9216', 'link set eth1 up', 'address replace 10.41.0.1/24 dev eth1']
+        self.assertEqual(self.run_on('gemtek,w1700k-sdr', self.conf('EXPORT2_IF=eth2\n')),
+                         first + ['link set eth2 mtu 9216', 'link set eth2 up'])
+        self.assertEqual(self.run_on('gemtek,w1700k-sdr', self.conf('EXPORT2_IF=eth2\nEXPORT2_ADDRESS=10.77.0.1/24\n')),
+                         first + ['link set eth2 mtu 9216', 'link set eth2 up', 'address replace 10.77.0.1/24 dev eth2'])
+        self.assertEqual(self.run_on('gemtek,w1700k-sdr', self.conf('EXPORT2_ADDRESS=10.77.0.1/24\n')), first,
+                         'an address without a port: nothing')
+
+    def test_a_second_export_port_that_is_the_management_port(self):
+        """A W1701K's eth2: its MTU before it is up, then both addresses on it."""
+        self.assertEqual(self.run_on('axon,w1701k-sdr', self.conf('EXPORT2_IF=eth2\nEXPORT2_ADDRESS=10.77.0.1/24\n')), [
+            'link set eth2 mtu 9216', 'link set eth2 up', 'address replace 192.168.1.1/24 dev eth2',
+            'link set eth1 mtu 9216', 'link set eth1 up', 'address replace 10.41.0.1/24 dev eth1',
+            'address replace 10.77.0.1/24 dev eth2'])
+        self.assertEqual(self.run_on('axon,w1701k-sdr', self.conf('EXPORT2_IF=eth2\n'))[:3],
+                         ['link set eth2 mtu 9216', 'link set eth2 up', 'address replace 192.168.1.1/24 dev eth2'])
+
+    def test_a_second_export_port_that_is_the_first_is_refused(self):
+        (self.tmp / 'tree/compatible').write_bytes(b'gemtek,w1700k-sdr\0')
+        (self.tmp / 'asked').write_text('')
+        env = dict(os.environ, PATH=f'{self.tmp}/bin:{os.environ["PATH"]}', W1700K_TREE=str(self.tmp / 'tree'),
+                   W1700K_NETWORK_CONF=str(self.conf('EXPORT2_IF=eth1\n')))
+        result = subprocess.run(['sh', str(SCRIPT)], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('EXPORT2_IF is EXPORT_IF (eth1)', result.stderr)
+        self.assertEqual((self.tmp / 'asked').read_text().splitlines(), [
+            'link set lan3 up', 'address replace 192.168.1.1/24 dev lan3',
+            'link set eth1 mtu 9216', 'link set eth1 up', 'address replace 10.41.0.1/24 dev eth1'],
+            'the rest is brought up as ever')
+
     def test_the_shipped_settings_leave_the_interfaces_to_the_board(self):
         text = '\n'.join(line for line in SHIPPED.read_text().splitlines() if not line.startswith('#'))
         self.assertNotIn('_IF=', text)

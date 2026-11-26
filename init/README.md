@@ -102,6 +102,15 @@ MTU of 1500 drops the stream's 8 KiB packets without a word. The controller
 checks it where it runs on the receiving host, and refuses to start a stream
 its interface would drop, naming this command.
 
+For a stream by two of the unit's ports (`export.second`, `host/w1700k/README.md`),
+a second adapter takes the second port's cable, with an address in a network of
+its own: `sudo init/host/link keep IFACE2 10.77.1.10/24 9216`. On the unit,
+`EXPORT2_IF=eth2` in its `network.conf` gives that port the jumbo MTU and its
+link at boot (`EXPORT2_ADDRESS=10.77.1.1/24` an address too; the controller adds
+one for the unit's senders where it is missing). `link` puts every such
+adapter's interrupt on the same CPU, the last: two adapters on two USB
+controllers then share that CPU, which has not been measured.
+
 Settings (serial device, addresses, ports, SSH key) default as shown in
 [`install.example.json`](install.example.json); copy it to
 `~/.config/w1700k/install.json` to change them, or pass the matching flags.

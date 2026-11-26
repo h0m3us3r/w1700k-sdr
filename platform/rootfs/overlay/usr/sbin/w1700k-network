@@ -10,18 +10,40 @@ axon,w1701k-sdr) MGMT_IF=eth2 ;;
 *) MGMT_IF=lan3 ;;
 esac
 EXPORT_IF=eth1
+EXPORT2_IF=
+EXPORT2_ADDRESS=
 . "${W1700K_NETWORK_CONF:-/etc/w1700k/network.conf}"
 failed=0
 fail() { echo "w1700k-network: $*" >&2; failed=1; }
 
+# The export pump sends 8 KiB slices in single datagrams, so the MTU must be set
+# before the link carries traffic: also on a second export port that is the
+# management port as well.
+if [ -n "$EXPORT2_IF" ] && [ "$EXPORT2_IF" = "$MGMT_IF" ]; then
+	ip link set "$EXPORT2_IF" mtu "$EXPORT_MTU" || fail "cannot set the $EXPORT2_IF MTU"
+fi
 ip link set "$MGMT_IF" up || fail "cannot bring up $MGMT_IF"
 ip address replace "$MGMT_ADDRESS" dev "$MGMT_IF" || fail "cannot address $MGMT_IF"
 
-# The export pump sends 8 KiB slices in single datagrams, so the MTU must be set
-# before the link carries traffic.
 ip link set "$EXPORT_IF" mtu "$EXPORT_MTU" || fail "cannot set the $EXPORT_IF MTU"
 ip link set "$EXPORT_IF" up || fail "cannot bring up $EXPORT_IF"
 ip address replace "$EXPORT_ADDRESS" dev "$EXPORT_IF" || fail "cannot address $EXPORT_IF"
+
+# A second export port, for a stream by two ports: the driver's export needs its
+# MTU and its link and no address; the unit's senders need one, given here
+# where EXPORT2_ADDRESS names it (the host's controller adds it for a stream
+# otherwise).
+if [ -n "$EXPORT2_IF" ] && [ "$EXPORT2_IF" = "$EXPORT_IF" ]; then
+	fail "EXPORT2_IF is EXPORT_IF ($EXPORT_IF): a second export port is another port"
+elif [ -n "$EXPORT2_IF" ]; then
+	if [ "$EXPORT2_IF" != "$MGMT_IF" ]; then
+		ip link set "$EXPORT2_IF" mtu "$EXPORT_MTU" || fail "cannot set the $EXPORT2_IF MTU"
+		ip link set "$EXPORT2_IF" up || fail "cannot bring up $EXPORT2_IF"
+	fi
+	if [ -n "$EXPORT2_ADDRESS" ]; then
+		ip address replace "$EXPORT2_ADDRESS" dev "$EXPORT2_IF" || fail "cannot address $EXPORT2_IF"
+	fi
+fi
 
 # All airoha_eth QDMA interrupts on CPU0, away from the CPUs the stream reader
 # and the export thread are pinned to.
