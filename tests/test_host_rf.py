@@ -212,6 +212,17 @@ class Commands(unittest.TestCase):
     def test_synth_health(self):
         self.assertEqual(rf.synth_health(self.session), [(0, 15)] * 3)
 
+    def test_synth_health_of_the_bands_that_are_up(self):
+        """LOCKS reads the bands that are up alone, in band order: on the W1701K bands 1 and 2,
+        band 0 none. Read as though every band were up, it is not taken for what it is not."""
+        self.dev.bands_off, self.dev.sx_status[2] = {0}, 2
+        self.assertEqual(rf.synth_health(self.session, (1, 2)), [None, (0, 15), (2, 15)])
+        self.assertEqual(rf.synth_locks(self.session, (1, 2)), [None, True, False])
+        with self.assertRaisesRegex(rf.CtlError, 'LOCKS read 2 synthesizers, and bands 0, 1, 2 are up'):
+            rf.synth_health(self.session)
+        with self.assertRaises(rf.CtlError):
+            rf.tune(self.session, 0, 2_442_000_000)
+
     def test_gain_filter_trim(self):
         self.assertEqual(rf.set_gain(self.session, 0, 2, 9), [0x929203] * 4)
         self.assertEqual(rf.set_gain(self.session, 0), [0] * 4)

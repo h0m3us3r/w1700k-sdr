@@ -12,7 +12,8 @@ reports the stream chunk numbers at its start and end.
 Raw ops (MMIO and A-die SPI reads and writes, delays, polls) stay available on the same mailbox
 for development and register discovery (wm.py read/write/read_rf); regular operation sends only
 RF commands. Band 0's die is an MT7976 (LO 2.08-2.74 GHz), bands 1 and 2 are MT7977
-(LO 4.65-7.41 GHz).
+(LO 4.65-7.41 GHz). On the W1701K band 0's die is an MT7975, which our firmware does not support
+yet: its band is off there, and the firmware refuses every RF command of it.
 """
 import json
 import time
@@ -52,6 +53,7 @@ CORE_HZ = 720e6
 
 # LO_RANGE: radio.py (each band's measured lock range)
 CHAINS = {0: 4, 1: 4, 2: 5}       # RX chains per band
+BANDS = tuple(CHAINS)             # every band; a board may have fewer up (wm.bands_up)
 FILTER_CODE = {20: 0, 40: 1, 80: 2, 160: 3, 320: 4}
 # Capture route grant words a raw write must not set (include/hw/mt7996/cap_route.h HAZARD: the MCU hangs).
 ROUTE_GRANTS = {0x88009000: 0xFFFFFFFF, 0x88009004: 0x00FFFFFF, 0x88009008: 0xFFFFFFFF}
@@ -331,14 +333,15 @@ class HoldLost(CtlError):
         super().__init__(f'band {band}: the lock did not follow to {hz / 1e6:.3f} MHz ({what})')
 
 
-def hold(session, band, f_hz, sleep=time.sleep):
+def hold(session, band, f_hz, sleep=time.sleep, bands=BANDS):
     """Move band's LO to f_hz by its synthesizer's frequency words alone, the lock kept: the LO the
     words give, Hz. A tune locks the synthesizer again, and each lock leaves the band's chains at
     random in one of two phases half a turn apart from each other; this leaves them as they are.
     Returns once the loop has settled on the words (at once for a few MHz, 30 ms after 16 MHz).
     HoldRefused when the unit will not (f_hz farther than HOLD_REACH_HZ[band] from where it last
     locked, or across 5926 MHz from it, where the synthesizer changes ratio): nothing has changed.
-    HoldLost when the loop does not settle, or settles with its tuning voltage outside the window."""
+    HoldLost when the loop does not settle, or settles with its tuning voltage outside the window.
+    `bands`: the bands that are up (synth_health)."""
     f_hz = int(f_hz)
     lo, hi = LO_RANGE[band]
     if not lo <= f_hz <= hi:
@@ -350,7 +353,7 @@ def hold(session, band, f_hz, sleep=time.sleep):
                           f'{HOLD_REACH_HZ[band] / 1e6:g} MHz of where it locked{"" if band == 0 else ", and not across 5926 MHz"})') from exc
     waited = 0.0
     while True:
-        flag, vtune = synth_health(session)[band]
+        flag, vtune = synth_health(session, bands)[band]
         if not flag or waited >= HOLD_SETTLE:
             break
         sleep(HOLD_POLL)
@@ -396,17 +399,23 @@ def status(session, band):
     return _status(band, rf_command(session, RF_STATUS, band)[1])
 
 
-def synth_health(session):
+def synth_health(session, bands=BANDS):
     """Each band's synthesizer: (its status flag: 0 locked, 1 the VCO too low, 2 too high; its
-    tuning-voltage reading, VTUNE_WINDOW when the loop holds comfortably)."""
-    out = rf_command(session, RF_LOCKS)[1]
-    n = len(CHAINS)
-    return [(out[b] & 3, out[n + b] >> 12 & 0x1f) for b in range(n)]
+    tuning-voltage reading, VTUNE_WINDOW when the loop holds comfortably), by band; None for a band
+    not in `bands`, the bands that are up (LOCKS reads those alone, in band order)."""
+    out, bands = rf_command(session, RF_LOCKS)[1], sorted(bands)
+    n = len(bands)
+    if len(out) != 2 * n:
+        raise CtlError(f'LOCKS read {len(out) // 2} synthesizers, and bands {", ".join(map(str, bands))} are up')
+    health = [None] * len(CHAINS)
+    for i, b in enumerate(bands):
+        health[b] = (out[i] & 3, out[n + i] >> 12 & 0x1f)
+    return health
 
 
-def synth_locks(session):
-    """Whether each band's synthesizer reports lock."""
-    return [flag == 0 for flag, _ in synth_health(session)]
+def synth_locks(session, bands=BANDS):
+    """Whether each band's synthesizer reports lock; None for a band not in `bands`."""
+    return [None if h is None else h[0] == 0 for h in synth_health(session, bands)]
 
 
 def select_band(session, band):
