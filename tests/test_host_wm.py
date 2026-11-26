@@ -72,6 +72,10 @@ class Mirrors(unittest.TestCase):
         self.assertEqual(wm.STATE_MT7975, h['RADIO_STATE_MT7975'])
         self.assertEqual(wm.bands_up(host_fake.BROUGHT_UP | wm.STATE_MT7975), (0, 1, 2))
         self.assertEqual(wm.bands_up(host_fake.brought_up({0}) | wm.STATE_MT7975), (1, 2))
+        # a stage refused (a board without an MT7975): the result and the failure record's code
+        self.assertEqual((wm.RADIO_ERR_HW, wm.FAIL_ARG), (h['RADIO_ERR_HW'], h['HAL_FAIL_ARG']))
+        self.assertEqual(wm.RADIO_RESULTS[wm.RADIO_ERR_HW], 'hardware access failed')
+        self.assertEqual(wm.RADIO_FAILS[wm.FAIL_ARG], 'bad argument')
 
     def test_wa_status_block(self):
         h = self.h
@@ -233,6 +237,26 @@ class RadioCommands(unittest.TestCase):
         self.dev.radio_failures['bringup'] = (4, 3, 0x2F02C)
         out = self.w.radio('bringup')
         self.assertEqual((out['res'], out['fail_code'], out['fail_arg'], out['fails']), (4, 3, 0x2F02C, 1))
+
+    def test_the_mt7975_stage_bringup_takes(self):
+        """As our firmware does it (radio.c bringup, patch_init.c identify): a W1700K refuses any
+        stage before anything is written, its failure record the stage as a bad argument; a W1701K
+        (band 0 off on its board) adds its MT7975's steps, band 0 up from stage on."""
+        stage = wm.RADIO_MT7975
+        out = self.w.radio('bringup', stage['on'])
+        self.assertEqual((out['res'], out['fails'], out['fail_code'], out['fail_arg']), (wm.RADIO_ERR_HW, 1, wm.FAIL_ARG, 3))
+        self.assertEqual(self.dev.radio_commands[-1], ('bringup', (3,)))
+        self.assertEqual(self.w.radio('bringup', 0)['state'], BROUGHT_UP)
+        self.dev.bands_off = {0}
+        for name, up in (('none', (1, 2)), ('top', (1, 2)), ('init', (1, 2)), ('on', (0, 1, 2))):
+            with self.subTest(name):
+                out = self.w.radio('bringup', stage[name])
+                self.assertEqual((out['res'], out['fails']), (0, 0))
+                self.assertEqual(wm.bands_up(out['state']), up)
+                self.assertEqual(bool(out['state'] & wm.STATE_MT7975), name != 'none')
+                self.assertEqual(bool(out['state'] & wm.STATE_OFF[0]), name != 'on')
+        out = self.w.radio('bringup', 4)
+        self.assertEqual((out['res'], out['fail_code'], out['fail_arg']), (wm.RADIO_ERR_HW, wm.FAIL_ARG, 4), 'above on')
 
     def test_development_steps(self):
         step = wm.RADIO_STEPS

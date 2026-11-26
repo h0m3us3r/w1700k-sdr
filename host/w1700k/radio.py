@@ -35,6 +35,16 @@ HALF_640_BANDS = (2,)             # bands with the 320 MHz class
 # (Controller.lo_lock). Any Hz in range, realised on the synthesizer's grid (actual_lo).
 LO_RANGE = {0: (2_070_000_000, 2_750_000_000), 1: (4_640_000_000, 8_000_000_000),
             2: (4_640_000_000, 8_000_000_000)}
+# Band 0 of a W1701K with its MT7975 brought up (BRINGUP's stage on, wm.RADIO_MT7975): TUNE takes
+# 2400..2500 MHz there (include/hw/adie/mt7975.h MT7975_LO_TUNE_*: MediaTek's channels 2412..2484
+# MHz with a margin; the die's own lock edges are not known). Its frequency words are N.F = LO /
+# 30 MHz in Q20 (MT7975_LO_STEP_KHZ, MT7975_SX_FRAC_BITS), rounded half up, so the LO moves in steps
+# of 30 MHz / 2^20 = 28.6 Hz (rfctl.c mt7975_tune). Every function below that takes `mt7975` means
+# by it that band 0 is that die, up, which the bring-up's state word says (wm.STATE_MT7975 with
+# band 0 up).
+MT7975_LO_RANGE = (2_400_000_000, 2_500_000_000)
+MT7975_LO_STEP_HZ = 30_000_000
+MT7975_FRAC_BITS = 20
 EEPROM_BYTES, EEPROM_FILE_BYTES = 7680, 16384
 # The analog filter is its own setting (the RF command FILTER), independent of the sample rate.
 DEFAULT_FILTER_MHZ = 320
@@ -56,16 +66,29 @@ def _round_half_even(n, d):
     return q + (1 if 2 * r > d or (2 * r == d and q & 1) else 0)
 
 
-def actual_lo(band, hz):
-    """The LO the synthesizer realises for hz, in Hz rounded to the nearest (rfctl.c divider)."""
+def lo_range(band, mt7975=False):
+    """The LO TUNE takes on the band, (lowest, highest) Hz: LO_RANGE, or MT7975_LO_RANGE on band 0
+    where it is a W1701K's MT7975 (`mt7975`)."""
+    return MT7975_LO_RANGE if mt7975 and band == 0 else LO_RANGE[band]
+
+
+def actual_lo(band, hz, mt7975=False):
+    """The LO the synthesizer realises for hz, in Hz rounded to the nearest, ties to even (rfctl.c
+    divider; on band 0's MT7975, `mt7975`, rfctl.c mt7975_tune)."""
+    if mt7975 and band == 0:
+        step = MT7975_LO_STEP_HZ
+        q = ((hz << MT7975_FRAC_BITS) + step // 2) // step          # N.F in Q20, rounded half up
+        return _round_half_even(q * step, 1 << MT7975_FRAC_BITS)
     num, den, pfd = lo_divider(band, hz)
     d = num * pfd
     q = ((hz * den << 23) + d // 2) // d << 1        # N in Q24 on the even-FRAC grid
     return _round_half_even(q * d, den << 24)
 
 
-def lo_step(band, hz):
+def lo_step(band, hz, mt7975=False):
     """The synthesizer's smallest LO step at hz, Hz."""
+    if mt7975 and band == 0:
+        return MT7975_LO_STEP_HZ / (1 << MT7975_FRAC_BITS)
     num, den, pfd = lo_divider(band, hz)
     return 2 * pfd * num / den / (1 << 24)
 
@@ -81,8 +104,9 @@ class BandConfig:
     sample_rate: int                      # samples/s, one of SAMPLE_RATES
     capture_rate: int | None = None       # samples/s before the stream; None: the sample rate
 
-    def validate(self):
-        """This configuration, the LO as an int; raises ValueError if unsupported."""
+    def validate(self, mt7975=False):
+        """This configuration, the LO as an int; raises ValueError if unsupported (`mt7975`: band
+        0 is a W1701K's MT7975, which tunes less)."""
         if self.band not in RF_BAND:
             raise ValueError(f'band {self.band}: 0, 1 or 2')
         cfg = replace(self, capture_rate=self.capture_rate or self.sample_rate)
@@ -92,9 +116,10 @@ class BandConfig:
                              'or 320 Msps captured at 640 (640/2)')
         if code == RATE_CODE[(320_000_000, 640_000_000)] and self.band not in HALF_640_BANDS:
             raise ValueError('640/2 is band 2 only')
-        lo, hi = LO_RANGE[self.band]
+        lo, hi = lo_range(self.band, mt7975)
         if not lo <= int(self.lo_hz) <= hi:
-            raise ValueError(f'band {self.band} tunes {lo / 1e9:.2f}-{hi / 1e9:.2f} GHz')
+            raise ValueError(f'band {self.band} tunes {lo / 1e9:.2f}-{hi / 1e9:.2f} GHz'
+                             + (' on its MT7975' if mt7975 and self.band == 0 else ''))
         return replace(cfg, lo_hz=int(self.lo_hz))
 
     @property

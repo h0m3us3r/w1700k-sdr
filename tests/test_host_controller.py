@@ -24,7 +24,8 @@ def setup(band, hz, bw):
     return ('setup', (band, hz & 0xFFFFFFFF, hz >> 32, bw))
 
 
-STOCK_LOAD = [('bringup', ()), setup(0, 2_442_000_000, 3), ('capture', (0, 3)), setup(2, 6_105_000_000, 3),
+# BRINGUP's argument 0: no MT7975 stage, as every board has always been brought up
+STOCK_LOAD = [('bringup', (0,)), setup(0, 2_442_000_000, 3), ('capture', (0, 3)), setup(2, 6_105_000_000, 3),
               ('capture', (2, 3)), setup(1, 5_250_000_000, 3), ('capture', (1, 3)), ('select', (1,))]
 
 
@@ -1563,7 +1564,7 @@ class BoardWithBandOff(ControllerTest):
     def test_a_load_sets_up_bands_1_and_2(self):
         self.ctl.load()
         self.assertEqual(self.dev.radio_commands,
-                         [('bringup', ()), setup(2, 6_105_000_000, 3), ('capture', (2, 3)), setup(1, 5_250_000_000, 3),
+                         [('bringup', (0,)), setup(2, 6_105_000_000, 3), ('capture', (2, 3)), setup(1, 5_250_000_000, 3),
                           ('capture', (1, 3)), ('select', (1,))])
         self.assertFalse([o for o in self.dev.rf_ops if o[1] == 0 and o[0] != rf.RF_LOCKS], 'nothing of band 0')
         self.assertEqual(self.dev.rf_ops[-1], (rf.RF_LOCKS, 0, 0, 0))

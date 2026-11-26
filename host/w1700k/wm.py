@@ -50,23 +50,27 @@ RADIO_PACKING = {'raw': 0, 'half': 1, 'full': 2, 'split': 3}
 RADIO_STEPS = {'patch_init': 1, 'common': 2, 'band': 3, 'rf_init': 4, 'dcoc': 5, 'post': 6, 'pool': 7, 'xo_id': 8}
 RADIO_RESULTS = {0: 'ok', 1: 'unknown op', 2: 'bad argument', 3: 'a prerequisite has not run',
                  4: 'hardware access failed'}
+RADIO_ERR_HW = 4                  # radio_cmd.h: see the failure record
 RADIO_SELFTEST_MAGIC = 0x52414449
 RADIO_FAILS = {1: 'poll timed out at', 2: 'A-die poll timed out at', 3: 'A-die transaction failed at',
                4: 'bad argument', 5: 'unexpected hardware state', 6: 'eFuse read failed at',
                7: 'a register access faulted at'}
+FAIL_ARG = 4                      # hal.h HAL_FAIL_ARG: a module refused its argument (the record's)
 # STREAM's results that are no producer status (radio_cmd.h RADIO_STREAM_*): refusals, at once.
 STREAM_REFUSALS = {0x200: 'not a packing schedule',
                    0x300: 'the radio is not up, or no band is selected whose capture path is set up',
                    0x400: 'not one or two paths, or two at the 320 MHz class'}
 STATE_SELECTED = {band: 1 << (28 + band) for band in range(3)}
 # radio_cmd.h RADIO_STATE_RF: band b's die brought up; RADIO_STATE_OFF: band b off on this board
-# (the W1701K's band 0, an MT7975, which our firmware does not support yet).
+# (the W1701K's band 0, an MT7975, unless its bring-up was asked to stage 'on').
 STATE_RF = {band: 1 << (8 + band) for band in range(3)}
 STATE_OFF = {band: 1 << (17 + band) for band in range(3)}
 # The W1701K's MT7975 (radio_cmd.h RADIO_MT7975_*): BRINGUP's argument, and the patch_init and
 # xo_id steps', ask its bring-up up to a stage: w.radio('bringup', RADIO_MT7975['top']). 'none'
 # (0, what every caller sends without it) leaves die 0 alone; 'on' brings band 0 up. A stage
-# makes the state word carry STATE_MT7975. EXPERIMENTAL: not run on a unit.
+# makes the state word carry STATE_MT7975; a board without an MT7975 refuses one (RADIO_ERR_HW, its
+# failure record FAIL_ARG and the stage). EXPERIMENTAL: the firmware's stages have run on one
+# unit by a development script.
 RADIO_MT7975 = {'none': 0, 'top': 1, 'init': 2, 'on': 3}
 STATE_MT7975 = 1 << 23
 EEPROM_BYTES = 7680
