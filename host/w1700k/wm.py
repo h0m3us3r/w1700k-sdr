@@ -63,6 +63,12 @@ STATE_SELECTED = {band: 1 << (28 + band) for band in range(3)}
 # (the W1701K's band 0, an MT7975, which our firmware does not support yet).
 STATE_RF = {band: 1 << (8 + band) for band in range(3)}
 STATE_OFF = {band: 1 << (17 + band) for band in range(3)}
+# The W1701K's MT7975 (radio_cmd.h RADIO_MT7975_*): BRINGUP's argument, and the patch_init and
+# xo_id steps', ask its bring-up up to a stage: w.radio('bringup', RADIO_MT7975['top']). 'none'
+# (0, what every caller sends without it) leaves die 0 alone; 'on' brings band 0 up. A stage
+# makes the state word carry STATE_MT7975. EXPERIMENTAL: not run on a unit.
+RADIO_MT7975 = {'none': 0, 'top': 1, 'init': 2, 'on': 3}
+STATE_MT7975 = 1 << 23
 EEPROM_BYTES = 7680
 
 
