@@ -264,6 +264,7 @@
  * when die 0's [11:8] == 0xc (MT7976C; 0xa here). [static][measured] */
 #define ADIE_TOP_CHIP_ID                0x02cu
 #define ADIE_TOP_CHIP_ID_PART           HW_GENMASK(31, 16)
+#define ADIE_TOP_CHIP_ID_PART_MT7975    0x7975u	/* the W1701K's die 0 (ADIE_CHIP_ID_MT7975) */
 #define ADIE_TOP_CHIP_ID_PART_MT7976    0x7976u
 #define ADIE_TOP_CHIP_ID_PART_MT7977    0x7977u
 #define ADIE_TOP_CHIP_ID_REV            HW_GENMASK(15, 8)	/* 0x8a on both */
@@ -658,6 +659,12 @@
 #define ADIE_CHIP_ID_MT7977_V1          0x79778a00u
 #define ADIE_CHIP_ID_MT7977_V2          0x79778a01u
 #define ADIE_CHIP_ID_MT7977_V3B         0x79778a11u
+/* The one MT7975 chip ID the W1701K's stock ROM patch (build 20240726161535a) takes in its TOP-init
+ * switch (lui 0x79759; addi -0x5fe at patch 0x90172a, to its MT7975 routine 0x9012c2; any ID not
+ * in its list ends in an ecall). The 2.4 GHz die of the 577 combination (mt7996/conn.h). Our
+ * firmware has no MT7975 port: on a 577 board it reads this die's sentinel and chip ID and
+ * writes nothing to it (firmware/radio/patch_init.c). Not read on a unit yet. [static] */
+#define ADIE_CHIP_ID_MT7975             0x79758a02u
 
 /* --- RF_INIT and the WF tables (calibration item 0) ----------------------
  * Item 0 (phy_cal.h MT7996_PHY_CALMASK_RF_INIT), run outside phyCalDo from

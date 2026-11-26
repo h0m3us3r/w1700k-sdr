@@ -39,6 +39,10 @@
  *                                  say which they hold. Refused at the 320 MHz class, whose
  *                                  capture is another datapath
  *   STEP step arg                  one bring-up step alone, for development (RADIO_STEP_*)
+ *
+ * A band that is off on this board (RADIO_STATE_OFF: the W1701K's band 0, whose MT7975 our
+ * firmware does not support) takes no command: SETUP, RATE, DCOC, CAPTURE, SELECT and the BAND,
+ * RF_INIT and DCOC steps of it are RADIO_ERR_ARG, and BRINGUP passes over it.
  */
 #ifndef RADIO_RADIO_CMD_H
 #define RADIO_RADIO_CMD_H
@@ -96,6 +100,9 @@
 #define RADIO_STEP_DCOC		5u	/* arg 1 = band: RX DC-offset calibration at its LO */
 #define RADIO_STEP_POST		6u	/* the common init's tail (after the dies) */
 #define RADIO_STEP_POOL		7u	/* the UMAC pool layout (the capture partition) */
+#define RADIO_STEP_XO_ID	8u	/* the patch init's head alone: CBTOP and the XO, the chip IDs
+					 * and the board identified (radio.h radio_bands), no A-die
+					 * written; IDENTIFIED and the OFF bits, not PATCH_INIT */
 
 /* WM_RADIO_STATE bits */
 #define RADIO_STATE_IDENTIFIED	(1u << 0)
@@ -107,6 +114,12 @@
 #define RADIO_STATE_POST	(1u << 15)
 #define RADIO_STATE_POOL	(1u << 3)
 #define RADIO_STATE_UP		(1u << 16)	/* the whole bring-up */
+/* Band b and its die are off on this board (radio.h radio_bands: the W1701K's band 0), set with
+ * IDENTIFIED by the identification (PATCH_INIT, XO_ID); never on a 677 board. Every command that
+ * takes the band refuses it with RADIO_ERR_ARG, and the guard (stream/guard.h) keeps raw programs
+ * from the die but for the reads that identify it. */
+#define RADIO_STATE_OFF(b)	(1u << (17 + (b)))
+#define RADIO_STATE_OFF_ANY	(7u << 17)
 #define RADIO_STATE_CHAN(b)	(1u << (20 + (b)))	/* band b is set up (SETUP) */
 #define RADIO_STATE_CAPTURE(b)	(1u << (24 + (b)))	/* band b's capture path is set up */
 #define RADIO_STATE_SELECTED(b)	(1u << (28 + (b)))	/* ICAP listens to band b (the last SELECT) */

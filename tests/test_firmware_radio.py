@@ -37,8 +37,30 @@ BAND = lambda b: 1 << (4 + b)          # noqa: E731
 RF = lambda d: 1 << (8 + d)            # noqa: E731
 CHAN = lambda b: 1 << (20 + b)         # noqa: E731
 CAPTURE = lambda b: 1 << (24 + b)      # noqa: E731
+OFF = lambda b: 1 << (17 + b)          # noqa: E731
+SELECTED = lambda b: 1 << (28 + b)     # noqa: E731
 BROUGHT_UP = IDENTIFIED | PATCH_INIT | COMMON | POOL | POST | UP | sum(BAND(b) | RF(b) for b in range(3))
+# The W1701K's 577 board: bands 1 and 2, band 0 off.
+BROUGHT_UP_577 = IDENTIFIED | PATCH_INIT | COMMON | POOL | POST | UP | sum(BAND(b) | RF(b) for b in (1, 2)) | OFF(0)
+RADIO_ERR_ARG, RADIO_ERR_ORDER, RADIO_ERR_HW = 2, 3, 4
+HAL_FAIL_STATE = 5
+STRAP, HW_REV = 0x700056F0, 0x70010204   # conn.h MT7996_CBTOP_PAD_GPIO, MT7996_CBTOP_HW_REV
+STRAP_577 = 0x00008400                  # the W1701K's (docs/boards/w1701k.md)
+MT7975, MT7976, MT7977 = 0x79758A02, 0x79768A20, 0x79778A10
 CTL_BAD_ARG = 7                         # probe_page.h MT7996_PROBE_CTL_BAD_ARG
+# Band 0's own D-die blocks (hw/mt7996 headers): its PHY (band << 20, below LMAC band 2's
+# 0x830e0000), its LMAC, its CONN AFE and its WFSYS_ON block.
+BAND0_BLOCKS = {'PHY': (0x83000000, 0x830E0000), 'LMAC': (0x820E0000, 0x820F0000),
+                'CONN AFE': (0x7C043000, 0x7C044000), 'WFSYS_ON': (0x81031000, 0x81032000)}
+# Of those, the words every band's own steps write, as MediaTek's do: the band-0 / band-1 PLL
+# clock-gate pulse of each band's PHY init (WFSYS_ON LPCR_DIS(0), LPCR_EN(0)) and the gain-step
+# programmer's mirror words of each band's channel set (phy_cal.h MT7996_PHY_FW_GAINSTEP_*, no
+# band term).
+SHARED_IN_BAND0 = {0x81031008, 0x81031004, 0x8303FC10, 0x8303FC14}
+# Words with a field per band, which each band's own steps read-modify-write: band 0's field of
+# each (conn.h MT7996_CONN_PWR_800 CONN_PWR_800_BAND0, MT7996_WF_TOP_ON_BAND_RST [0]).
+BAND0_FIELDS = {0x81026800: 0x3F, 0x8102000C: 0x1}
+DIE0_EFUSE = {0x471, 0xBA6}             # secure.h MT7996_EFUSE_7976_SEL, MT7996_EFUSE_ADIE_TRIM(0)
 
 
 def synthetic_eeprom():
@@ -67,6 +89,30 @@ def synthetic_eeprom():
     for i in range(0x65E, 0x6FA):
         ee[i] = ((i * 5) % 7 - 3) & 0xFF
     return bytes(ee)
+
+
+def synthetic_eeprom_w1701k():
+    """synthetic_eeprom() with band 0's front-end bytes as the W1701K's: 0x196 = 0x08 (no external
+    PA or LNA: the MT7975's internal ones) and 0x199 = 0x0c (the FEM type [2], and [3], the path the
+    post init refuses on a band it brings up). Bands 1 and 2 as synthetic_eeprom()'s."""
+    ee = bytearray(synthetic_eeprom())
+    ee[0x196], ee[0x199] = 0x08, 0x0C
+    return bytes(ee)
+
+
+def in_band0(address):
+    return next((name for name, (lo, hi) in BAND0_BLOCKS.items() if lo <= address < hi), None)
+
+
+def without_band0_fields(lines):
+    """An access log with band 0's field of every BAND0_FIELDS word taken out of the values."""
+    out = []
+    for line in lines:
+        f = line.split()
+        if f[0] in ('W', 'R') and int(f[1], 16) in BAND0_FIELDS:
+            line = f'{f[0]} {f[1]} {int(f[2], 16) & ~BAND0_FIELDS[int(f[1], 16)]:08x}'
+        out.append(line)
+    return out
 
 
 def digest(ops):
@@ -122,6 +168,10 @@ class RadioCode(unittest.TestCase):
         cls.eeprom.write_bytes(synthetic_eeprom())
         cls.steps = cls.load('steps')
         cls.commands = cls.load('commands')
+        cls.eeprom_577 = tmp / 'eeprom-w1701k.bin'
+        cls.eeprom_577.write_bytes(synthetic_eeprom_w1701k())
+        cls.steps_577 = cls.load('steps', cls.eeprom_577, RADIO_SMOKE_BOARD='577')
+        cls.commands_577 = cls.load('commands', cls.eeprom_577, RADIO_SMOKE_BOARD='577')
 
     def arm(self, paths):
         """(the arm's writes, the disarm's): [(address, value)] each, in order."""
@@ -157,9 +207,9 @@ class RadioCode(unittest.TestCase):
         cls.tmp.cleanup()
 
     @classmethod
-    def load(cls, mode, **environment):
-        out = subprocess.run([str(cls.binary), str(cls.eeprom), mode], capture_output=True, text=True, check=True,
-                             env=dict(os.environ, **environment))
+    def load(cls, mode, eeprom=None, **environment):
+        out = subprocess.run([str(cls.binary), str(eeprom or cls.eeprom), mode], capture_output=True, text=True,
+                             check=True, env=dict(os.environ, **environment))
         results = [line.split() for line in out.stderr.splitlines() if line.startswith('result ')]
         results = [dict(name=f[1], arg=int(f[2]), res=int(f[4]), fail=(int(f[6]), int(f[7], 16), int(f[8])),
                         state=int(f[10], 16)) for f in results]
@@ -564,6 +614,139 @@ class RadioCode(unittest.TestCase):
         cases += [((rf.RF_FILTER, mhz, 0), 0) for mhz in rf.FILTER_CODE]
         results = self.rfctl(*(op for op, _ in cases))
         self.assertEqual([p['res'] for p in results], [want for _, want in cases])
+
+    # --- the W1701K's 577 board: bands 1 and 2, band 0 off ---
+
+    def test_a_577_board_has_bands_1_and_2_up(self):
+        """BRINGUP and its steps succeed with bands 1 and 2 up and band 0 off (its BAND and RF
+        bits clear, RADIO_STATE_OFF(0) set); every command of band 0 is a bad argument, with no
+        failure recorded; bands 1 and 2 are set up, captured and selected."""
+        for run in (self.steps_577, self.commands_577):
+            self.assertTrue(run['tail'].startswith('OK '), run['tail'])
+            for r in run['results']:
+                want = RADIO_ERR_ARG if r['arg'] == 0 and r['name'] in ('band', 'rf_init', 'setup', 'dcoc', 'capture',
+                                                                          'rate', 'select') else 0
+                self.assertEqual((r['res'], r['fail']), (want, (0, 0, 0)), r)
+        states = {(r['name'], r['arg']): r['state'] for r in self.commands_577['results']}
+        self.assertEqual(states[('bringup', 0)], BROUGHT_UP_577)
+        self.assertEqual(states[('select', 1)], BROUGHT_UP_577 | sum(CHAN(b) | CAPTURE(b) for b in (1, 2)) | SELECTED(1))
+        self.assertEqual(self.steps_577['results'][9], dict(name='post', arg=0, res=0, fail=(0, 0, 0),
+                                                            state=BROUGHT_UP_577 & ~UP))
+
+    def test_a_577_board_sends_nothing_to_die_0_or_band_0(self):
+        """Of die 0, its MT7975, only the chip ID is read; nothing of its eFuse; and of band 0's
+        D-die blocks only the words every band's own steps write as MediaTek's do (the PLL gate
+        pulse, the gain-step mirror words), which on a 677 board band 1's and 2's steps write
+        too."""
+        xo_id = self.load('xo_id', self.eeprom_577, RADIO_SMOKE_BOARD='577')
+        for run in (self.steps_577, self.commands_577, xo_id):
+            lines = [line.split() for line in self.accesses(run) if not line.startswith('#')]
+            self.assertEqual([' '.join(f) for f in lines if f[0] in ('AW', 'AR') and int(f[1], 16) == 0],
+                             [f'AR 0 f 02c {MT7975:08x}'])
+            self.assertFalse([f for f in lines if f[0] == 'E' and int(f[1], 16) in DIE0_EFUSE])
+            written = {int(f[1], 16) for f in lines if f[0] == 'W' and in_band0(int(f[1], 16))}
+            self.assertLessEqual(written, SHARED_IN_BAND0, [hex(a) for a in written - SHARED_IN_BAND0])
+            read = {}
+            for f in lines:
+                address = int(f[1], 16) if f[0] in ('W', 'R') else None
+                if address in BAND0_FIELDS:
+                    if f[0] == 'W':
+                        self.assertEqual(int(f[2], 16) & BAND0_FIELDS[address], read.get(address, 0),
+                                         f'band 0\'s field of {address:#x} kept')
+                    read[address] = int(f[2], 16) & BAND0_FIELDS[address]
+        for band in (1, 2):
+            own = {int(line.split()[1], 16) for name in ('band', 'setup') for line in self.segment(name, band)
+                   if line.startswith('W ')}
+            self.assertLessEqual(SHARED_IN_BAND0, own, f'band {band} of a 677 board writes them itself')
+
+    def test_a_577_board_sets_bands_1_and_2_up_as_a_677_board(self):
+        """Bands 1 and 2's RF init, set-up, DCOC and capture are the 677 board's access for access
+        (band 0's field of the words with one per band aside: on a 677 board band 0's own steps
+        had set it), and their per-band PHY init too but for the strap it reads; of the shared
+        steps, dies 1 and 2 get the words a 677 board's get."""
+        normal = lambda lines: [line for line in lines if not line.startswith(f'R {STRAP:08x} ')]  # noqa: E731
+        same = lambda name, band, run, run_677: self.assertEqual(  # noqa: E731
+            without_band0_fields(self.segment(name, band, run)), without_band0_fields(self.segment(name, band, run_677)),
+            (name, band))
+        for band in (1, 2):
+            for name in ('rf_init', 'setup', 'dcoc', 'capture'):
+                same(name, band, self.steps_577, self.steps)
+            for name in ('setup', 'capture'):          # SETUP with its DCOC
+                same(name, band, self.commands_577, self.commands)
+            self.assertEqual(normal(self.segment('band', band, self.steps_577)), normal(self.segment('band', band)))
+        dies12 = lambda lines: {line for line in lines if line.startswith('AW') and line.split()[1] in '12'}  # noqa: E731
+        for name in ('patch_init', 'common', 'post'):
+            self.assertEqual(dies12(self.segment(name, 0, self.steps_577)), dies12(self.segment(name, 0)), name)
+
+    def test_the_identification_alone_writes_no_a_die(self):
+        """XO_ID: the strap, CBTOP and the XO, the three chip IDs and the D-die's revision, as the
+        patch init begins; IDENTIFIED (and band 0 off on a 577 board), not PATCH_INIT."""
+        for board, eeprom, state in (('677', self.eeprom, IDENTIFIED), ('577', self.eeprom_577, IDENTIFIED | OFF(0))):
+            run = self.load('xo_id', eeprom, RADIO_SMOKE_BOARD=board)
+            self.assertEqual([(r['res'], r['fail'], r['state']) for r in run['results']], [(0, (0, 0, 0), state)], board)
+            lines = self.accesses(run)
+            self.assertEqual([line for line in lines if line.startswith('A')],
+                             [f'AR {d} f 02c {i:08x}' for d, i in enumerate((MT7975 if board == '577' else MT7976,
+                                                                            MT7977, MT7977))])
+            self.assertEqual(lines[0].split()[:2], ['R', f'{STRAP:08x}'])
+            self.assertEqual(lines[-1].split()[:2], ['R', f'{HW_REV:08x}'])
+            whole = self.steps_577 if board == '577' else self.steps
+            self.assertEqual(self.segment('patch_init', 0, whole)[:len(lines)], lines, 'the head of the patch init')
+
+    def test_boards_the_bring_up_does_not_take_are_refused_before_any_a_die_write(self):
+        """Another combination, a 577 strap with any other SKU bit, a 577 board whose dies are not
+        the MT7975 and two known MT7977s, or with an E1 D-die: BRINGUP fails with the strap or the
+        word that was not taken, and nothing has been written to an A-die."""
+        e2 = 0x8B00
+        cases = [  # (environment, the failure's argument, refused at the strap)
+            (dict(RADIO_SMOKE_STRAP=f'{2 << 15:#x}'), 2 << 15, True),                     # 607
+            (dict(RADIO_SMOKE_STRAP=f'{3 << 15:#x}'), 3 << 15, True),                     # 507
+            (dict(RADIO_SMOKE_STRAP=f'{1 << 17:#x}'), 1 << 17, True),                     # 677, die 2 only
+            (dict(RADIO_SMOKE_BOARD='577', RADIO_SMOKE_STRAP=f'{STRAP_577 | 1 << 17:#x}'), STRAP_577 | 1 << 17, True),
+            (dict(RADIO_SMOKE_BOARD='577', RADIO_SMOKE_STRAP=f'{STRAP_577 | 1 << 18:#x}'), STRAP_577 | 1 << 18, True),
+            (dict(RADIO_SMOKE_BOARD='577', RADIO_SMOKE_STRAP=f'{STRAP_577 | 1 << 19:#x}'), STRAP_577 | 1 << 19, True),
+            (dict(RADIO_SMOKE_BOARD='577', RADIO_SMOKE_CHIP_ID0=f'{MT7976:#x}'), MT7976, False),
+            (dict(RADIO_SMOKE_BOARD='577', RADIO_SMOKE_CHIP_ID0='0'), 0, False),          # a die that does not answer
+            (dict(RADIO_SMOKE_BOARD='577', RADIO_SMOKE_CHIP_ID0='0x79758a01'), 0x79758A01, False),
+            (dict(RADIO_SMOKE_BOARD='577', RADIO_SMOKE_CHIP_ID1='0x79778a20'), 0x79778A20, False),
+            (dict(RADIO_SMOKE_BOARD='577', RADIO_SMOKE_CHIP_ID2=f'{MT7975:#x}'), MT7975, False),
+            (dict(RADIO_SMOKE_BOARD='577', RADIO_SMOKE_HW_REV='0x8a00'), 0x8A00, False),
+        ]
+        for environment, arg, at_strap in cases:
+            with self.subTest(**environment):
+                run = self.load('commands', self.eeprom_577, **environment)
+                first = run['results'][0]
+                self.assertEqual((first['name'], first['res'], first['fail'], first['state']),
+                                 ('bringup', RADIO_ERR_HW, (HAL_FAIL_STATE, arg, 1), 0))
+                lines = self.accesses(run)
+                self.assertFalse([line for line in lines if line.startswith('AW')])
+                self.assertFalse([line for line in lines if line.startswith('AR') and line.split()[3] != '02c'])
+                if at_strap:
+                    self.assertEqual(self.segment('bringup', 0, run), [f'R {STRAP:08x} {arg:08x}'])
+                # (SELECT has no prerequisite; the harness keeps the failure record between commands)
+                for r in run['results'][1:]:
+                    if r['name'] != 'select':
+                        self.assertIn(r['res'], (RADIO_ERR_ARG, RADIO_ERR_ORDER), r)
+        self.assertEqual(self.steps['results'][0]['fail'], (0, 0, 0), f'and unit A\'s E2 ({e2:#x}) is taken')
+
+    def test_a_577_boards_band_0_takes_no_rf_command(self):
+        """With band 0 off every RF command of it is refused, bands 1 and 2's programs are the 677
+        board's, and LOCKS reads bands 1 and 2 alone, in band order."""
+        ops = pinned_rf_ops()
+        on_677 = self.rfctl(*ops)
+        args = [str(x) for op in ops for x in op]
+        out = subprocess.run([str(self.binary), 'rfctl', *args], capture_output=True, text=True, check=True,
+                             env=dict(os.environ, RADIO_SMOKE_BANDS='6')).stdout
+        on_577 = [json.loads(line) for line in out.splitlines()]
+        for op, a, b in zip(ops, on_677, on_577):
+            band = op[0] >> 8 & 0xFF
+            if op[0] & 0xFF == rf.RF_LOCKS:
+                self.assertEqual([tuple(o) for o in b['ops']],
+                                 [rf.ar(rf.reg(band, 4, r)) for r in (0xCA4, 0xCD1) for band in (1, 2)])
+            elif band == 0:
+                self.assertEqual(b['res'], CTL_BAD_ARG, op)
+            else:
+                self.assertEqual(b, a, op)
 
 
 if __name__ == '__main__':

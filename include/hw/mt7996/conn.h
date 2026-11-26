@@ -253,7 +253,18 @@
 
 /* Pad strap. RO. [16:15] A-die combination: 0 = MT7976 + 2 x MT7977 (the
  * W1700K population by chip id), 1/2/3 other combinations. Bit 15 also gates
- * the A-die variant of the patch eFuse recovery (fw_format.h).  [static] */
+ * the A-die variant of the patch eFuse recovery (fw_format.h).  [static]
+ * The names read die 0 / 1 / 2 by type (5 MT7975, 6 MT7976, 7 MT7977, 0 none):
+ * MediaTek's patch skips die 1 for 2 and 3, and AdieSel row 1 is {5, 7, 7}
+ * (phy_map.h). [static][inferred: the naming]
+ * 577 is the W1701K's: strap 0x00008400 on one unit (SKU 1: [15] alone of
+ * [19:15]; [10] is set too, its role not known) [measured]. In MediaTek's
+ * patch init the only step that differs from 677 there is die 0's TOP init
+ * (its MT7975 routine), and in its WM's PHY-init tail SKU [0] changes only die
+ * 0's FEM words: dies 1 and 2 are written as on 677 (the stock patch and WM of
+ * the W1701K, disassembled) [static]. Our bring-up takes 577 with SKU 1
+ * exactly, die 0 the MT7975 (adie.h ADIE_CHIP_ID_MT7975) and dies 1 and 2
+ * MT7977s, for bands 1 and 2 only (firmware/radio/radio.h radio_bands). */
 #define MT7996_CBTOP_PAD_GPIO			0x700056f0u
 #define   CBTOP_PAD_GPIO_ADIE_COMB		HW_GENMASK(16, 15)
 #define     CBTOP_PAD_GPIO_ADIE_COMB_677	0u
@@ -280,6 +291,9 @@
 #define     CBTOP_PAD_GPIO_SKU_FEM_ALT		HW_BIT(0)
 #define     CBTOP_PAD_GPIO_SKU_XTAL_DIE0	HW_BIT(3)
 #define     CBTOP_PAD_GPIO_SKU_TBTC		HW_BIT(4)
+/* The whole SKU of the 577 board our bring-up takes (the W1701K's): the
+ * combination field alone. [measured] */
+#define     CBTOP_PAD_GPIO_SKU_577		1u
 
 /* XO ready: patch init polls [5:2] == 7 (21 x 1 ms).                 [static] */
 #define MT7996_CBTOP_XO_STA			0x7000c030u
@@ -333,7 +347,8 @@
  * 14 AFE CTL04 [1:0] = 0, [17:16] = 0, CTL0C [18:17] = 0 on bands 0 and 1
  *    when the strap's die-2-only bit (CBTOP_PAD_GPIO_DIE2_ONLY) is set, on
  *    band 1 for combinations 2 / 3 (eFuse permitting); on the W1700K's
- *    combination nothing (V:00903816 bbc #2 -> V:00903a22, sku & 3 = 0):
+ *    combination nothing (V:00903816 bbc #2 -> V:00903a22, sku & 3 = 0),
+ *    and on 577 nothing either (the W1701K's patch: bbc sku, 2 at 0x901f32):
  *    every band keeps the ROM's 2 / 2 / 2 (measured after MediaTek's patch
  *    init, 2026-10-11; the decode report had the condition inverted)
  * 15 PINMUX_320 = 0x11111100

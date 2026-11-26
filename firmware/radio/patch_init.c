@@ -4,6 +4,13 @@
  * every band, the A-die TOP init by chip ID, the CONN pads and switch, and the A-die eFuse trims.
  * The steps, their order and what is left out are in hw/mt7996/conn.h "The ROM patch's radio
  * init" and hw/adie/adie.h "The ROM patch's TOP init and trims".
+ *
+ * The boards it takes (radio.h radio_bands), from the strap and the chip IDs: the W1700K's 677
+ * as before, every step on every die; and the W1701K's 577 for bands 1 and 2, every step on dies
+ * 1 and 2 as on 677 and none on die 0, its MT7975 (no AFE pulse, no eFuse 0x471, no TOP init, no
+ * trim: MediaTek's patch runs its MT7975 routine there, adie.h ADIE_CHIP_ID_MT7975). The steps
+ * that are not a die's (CBTOP, the XO, the pin mux, CBTOP_25000, the CONN pads and switch) run on
+ * both, as MediaTek's patch runs them on both [static]. Not run on a 577 unit yet.
  */
 #include "hw/adie/mt7977.h"
 #include "hw/mt7996/conn.h"
@@ -157,16 +164,59 @@ static void e1_path(void)
 	}
 }
 
-uint32_t patch_init(void)
+/* The strap of a board this bring-up takes: the W1700K's 677 with all three dies (as before the
+ * 577 board was taken), or the W1701K's 577 as it has it, SKU 1 and no other SKU bit (the others
+ * change which dies and bands every step touches, or take paths of MediaTek's not decoded). */
+static int strap_taken(uint32_t strap)
 {
-	uint32_t strap = hal_rd(MT7996_CBTOP_PAD_GPIO), die, k;
-	uint8_t sel = 0;
-	int band1;
+	if (HW_GET(CBTOP_PAD_GPIO_ADIE_COMB, strap) == CBTOP_PAD_GPIO_ADIE_COMB_677)
+		return !(strap & CBTOP_PAD_GPIO_DIE2_ONLY);
+	return HW_GET(CBTOP_PAD_GPIO_SKU, strap) == CBTOP_PAD_GPIO_SKU_577;
+}
 
-	/* Only the W1700K's combination, MT7976 + two MT7977 with all three dies (the others change
-	 * which dies and bands every step touches). */
-	if (HW_GET(CBTOP_PAD_GPIO_ADIE_COMB, strap) != CBTOP_PAD_GPIO_ADIE_COMB_677 ||
-	    (strap & CBTOP_PAD_GPIO_DIE2_ONLY)) {
+/* A die 1 or 2 of a 577 board: an MT7977 by a chip ID MediaTek's patch and top_init() know. */
+static int mt7977_known(uint32_t id)
+{
+	return id == ADIE_CHIP_ID_MT7977_V1 || id == ADIE_CHIP_ID_MT7977_V2 || id == ADIE_TOP_CHIP_ID_MT7977 ||
+	       id == ADIE_CHIP_ID_MT7977_V3B;
+}
+
+/* radio.h radio_bands of a board whose strap strap_taken() took, from its chip IDs (radio_id);
+ * 0 with the failure recorded (the ID, or the D-die's revision) for one this bring-up does not
+ * take. A 677 board is taken as before, whatever its IDs: top_init() refuses a chip it does not
+ * know. A 577 board only with the MT7975 on die 0, MT7977s on dies 1 and 2 and an E2 D-die (the
+ * E1 path writes band 0's CONN AFE words). */
+static uint32_t board_bands(uint32_t strap)
+{
+	uint32_t die;
+
+	if (HW_GET(CBTOP_PAD_GPIO_ADIE_COMB, strap) == CBTOP_PAD_GPIO_ADIE_COMB_677)
+		return RADIO_BANDS_ALL;
+	if (radio_id.chip_id[0] != ADIE_CHIP_ID_MT7975) {
+		hal_fail(HAL_FAIL_STATE, radio_id.chip_id[0]);
+		return 0;
+	}
+	for (die = 1; die < RADIO_DIES; die++)
+		if (!mt7977_known(radio_id.chip_id[die])) {
+			hal_fail(HAL_FAIL_STATE, radio_id.chip_id[die]);
+			return 0;
+		}
+	if (radio_id.hw_rev == CBTOP_HW_REV_E1) {
+		hal_fail(HAL_FAIL_STATE, radio_id.hw_rev);
+		return 0;
+	}
+	return RADIO_BANDS_577;
+}
+
+/* Steps 1, 5 and 6 (CBTOP, the XO), then the chip IDs and the board: which of its bands the
+ * bring-up brings up (radio_bands). D-die words alone are written; of the A-dies only the chip IDs
+ * are read. RADIO_OK, or RADIO_ERR_HW with the failure recorded for a board this bring-up does
+ * not take (radio_bands then stays as it was). */
+static uint32_t identify(void)
+{
+	uint32_t strap = hal_rd(MT7996_CBTOP_PAD_GPIO), bands;
+
+	if (!strap_taken(strap)) {
 		hal_fail(HAL_FAIL_STATE, strap);
 		return RADIO_ERR_HW;
 	}
@@ -181,20 +231,43 @@ uint32_t patch_init(void)
 		 CBTOP_XO_READY_TICKS * MT7996_ROM_DELAY_TIME_US(1), 1);
 	/* MediaTek reads the chip IDs at its step 12; nothing before needs them. */
 	radio_identify();
+	if (!(bands = board_bands(strap)))
+		return RADIO_ERR_HW;
+	radio_bands = bands;
+	return RADIO_OK;
+}
+
+uint32_t patch_identify(void)
+{
+	if (identify() != RADIO_OK)
+		return RADIO_ERR_HW;
+	return radio_failed() ? RADIO_ERR_HW : RADIO_OK;
+}
+
+uint32_t patch_init(void)
+{
+	uint32_t die, k;
+	uint8_t sel = 0;
+	int band1;
+
+	if (identify() != RADIO_OK)
+		return RADIO_ERR_HW;
 	if (radio_id.hw_rev == CBTOP_HW_REV_E1)
 		e1_path();
 	for (k = 0; k < CBTOP_PINMUX_N; k++)
 		hal_wr(MT7996_CBTOP_PINMUX(k), CBTOP_PINMUX_INIT);
 	/* The ROM's own eFuse section table (ours is installed, not MediaTek's) does not reach this
 	 * D-die byte: a failed read counts as not selected, which is what MediaTek's load leaves on
-	 * this unit too (TOP 0x4ac [4:0] = 0). */
-	band1 = !hal_efuse8_soft(MT7996_EFUSE_7976_SEL, &sel) && sel == EFUSE_7976_SEL_BAND1;
+	 * this unit too (TOP 0x4ac [4:0] = 0). It is die 0's role on band 1: not read where die 0
+	 * is off (MediaTek's patch reads it for an MT7975 too, patch 0x901bb4 [static]). */
+	band1 = !radio_die_off(0) && !hal_efuse8_soft(MT7996_EFUSE_7976_SEL, &sel) && sel == EFUSE_7976_SEL_BAND1;
 	for (die = 0; die < RADIO_DIES; die++)
-		afe_pulse(die, die);
+		if (!radio_die_off(die))
+			afe_pulse(die, die);
 	if (band1)
 		afe_pulse(0, 1);
 	for (die = 0; die < RADIO_DIES; die++)
-		if (top_init(die, band1))
+		if (!radio_die_off(die) && top_init(die, band1))
 			return RADIO_ERR_HW;
 	hal_set(MT7996_CBTOP_25000, CBTOP_25000_B24);
 	hal_udelay(CBTOP_25000_SETTLE_US);
@@ -227,6 +300,7 @@ uint32_t patch_init(void)
 		hal_set(MT7996_CONN_SWITCH_EN, CONN_SWITCH_EN_K(k));
 	}
 	for (die = 0; die < RADIO_DIES; die++)
-		trim(die);
+		if (!radio_die_off(die))
+			trim(die);
 	return radio_failed() ? RADIO_ERR_HW : RADIO_OK;
 }

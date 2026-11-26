@@ -83,6 +83,40 @@ static inline int radio_is_mt7977(uint32_t die)
 	return HW_GET(ADIE_TOP_CHIP_ID_PART, radio_id.chip_id[die]) == ADIE_TOP_CHIP_ID_PART_MT7977;
 }
 
+/* An MT7976 by its part number: what die 0 is on a 677 board. Never inferred from "not an
+ * MT7977": the W1701K's die 0 is an MT7975. */
+static inline int radio_is_mt7976(uint32_t die)
+{
+	return HW_GET(ADIE_TOP_CHIP_ID_PART, radio_id.chip_id[die]) == ADIE_TOP_CHIP_ID_PART_MT7976;
+}
+
+/* The bands this board's bring-up brings up: bit b for band b and its die b (ADIE_DIE_OF_BAND).
+ * patch_init.c sets it once the board is identified (the strap, the XO up, the chip IDs read) and
+ * keeps it until our WM is loaded again; 0 until then.
+ *   677 (the W1700K, the XR1710G): RADIO_BANDS_ALL.
+ *   577 (the W1701K): RADIO_BANDS_577. Its die 0 is an MT7975, which our firmware has no port
+ *   of: the identification reads its sentinel and chip ID and nothing ever writes it, and band 0
+ *   takes no command.
+ * Any other board is refused at the identification, before any A-die write. */
+#define RADIO_BANDS_ALL		0x7u
+#define RADIO_BANDS_577		0x6u
+extern uint32_t radio_bands;
+
+/* Band b, and with it die b, is off: the board has been identified and does not have it. Every
+ * band and die loop of the bring-up passes it over, every command that takes a band refuses it,
+ * and the guard keeps raw programs from its die (radio_cmd.h RADIO_STATE_OFF). Before the
+ * identification no band is off: what was refused nowhere before is refused nowhere now, and on
+ * a 677 board no band ever is. */
+static inline int radio_band_off(uint32_t band)
+{
+	return radio_bands && !(radio_bands & 1u << band);
+}
+
+static inline int radio_die_off(uint32_t die)
+{
+	return radio_band_off(die);	/* die b serves band b */
+}
+
 /* MediaTek's ECO byte: die 2's chip ID [7:0]; it selects the RF_INIT variant of both MT7977 dies. */
 static inline uint32_t radio_eco(void)
 {

@@ -66,7 +66,7 @@ uint32_t capture_setup(uint32_t band, uint32_t bw)
 {
 	uint32_t u4bw, col;
 
-	if (band >= RADIO_BANDS || bw >= NELEM(u4bw_of))
+	if (band >= RADIO_BANDS || radio_band_off(band) || bw >= NELEM(u4bw_of))
 		return RADIO_ERR_ARG;
 	u4bw = u4bw_of[bw];
 	col = band == MT7996_PHY_BAND_5G;	/* PHY index 1 */
@@ -112,7 +112,7 @@ uint32_t capture_setup(uint32_t band, uint32_t bw)
  * 0), then WF_BANK_SEL = band[0] through the ROM's field write (one read-modify-write). */
 void capture_select(uint32_t band)
 {
-	if (band >= RADIO_BANDS) {
+	if (band >= RADIO_BANDS || radio_band_off(band)) {
 		hal_fail(HAL_FAIL_ARG, band);
 		return;
 	}

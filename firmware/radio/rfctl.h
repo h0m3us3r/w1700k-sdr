@@ -13,7 +13,9 @@
  * touches hardware or keeps state between builds (rfctl_build's buffer aside).
  *
  * Bands: band b is A-die die b. Band 0: the MT7976, LO 2.08..2.74 GHz, SX0 in k 0, 4 chains;
- * bands 1 and 2: MT7977, LO 4.65..7.41 GHz, SX in k 4, 4 and 5 chains.
+ * bands 1 and 2: MT7977, LO 4.65..7.41 GHz, SX in k 4, 4 and 5 chains. A band that is off on this
+ * board (radio.h radio_bands: the W1701K's band 0, an MT7975) is refused by every builder, and
+ * rfctl_locks leaves it out.
  *
  * A builder returns the number of ops written; 0 when it refuses its arguments or the program does
  * not fit `max` (RFCTL_MAX_OPS fits every program).
@@ -56,7 +58,8 @@
  * rfctl_trim(band, code)   Every chain's ADIE_RCTRIM code (0..31) with ADIE_RCTRIM_SW set.
  * rfctl_status(band)       SX INT, FRAC, CFG and status, the frequency note, every chain's
  *     ADIE_RX_BW, then every chain's RXGAIN.
- * rfctl_locks()            The SX status of bands 0, 1 and 2, then the tuning-voltage reading of each.
+ * rfctl_locks()            The SX status of bands 0, 1 and 2, then the tuning-voltage reading of each;
+ *     of the bands that are on, in band order (on the W1701K: bands 1 and 2, four reads).
  * rfctl_band(band)         ICAPCR8 of the three ICAPs = band (the band the stream captures),
  *     between two reads of ICAP0's write pointer CR9 that place the switch in the ring.
  */

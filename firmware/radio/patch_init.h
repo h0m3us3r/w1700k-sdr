@@ -7,7 +7,12 @@
 
 #include "radio_cmd.h"
 
-/* RADIO_OK, or RADIO_ERR_HW (an unsupported A-die combination or chip, a failed access). */
+/* RADIO_OK, or RADIO_ERR_HW (an unsupported A-die combination or chip, a failed access). Sets
+ * radio_bands (radio.h) once the board is identified. */
 uint32_t patch_init(void);
+
+/* Its head alone (RADIO_STEP_XO_ID): CBTOP and the XO, the chip IDs, and the board identified
+ * (radio_bands), with no A-die written. RADIO_OK, or RADIO_ERR_HW as patch_init(). */
+uint32_t patch_identify(void);
 
 #endif

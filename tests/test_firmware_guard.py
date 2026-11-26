@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """The guard on a host's raw programs (firmware/stream/guard.h), built for this host as it is: which
 ops a locked WM does not run. What is on the list lets the radio transmit, programs an eFuse, or
-is an access the headers mark HAZARD; what the host's own flows need is not on it."""
+is an access the headers mark HAZARD, or reaches a die the board's bring-up leaves alone (the
+W1701K's MT7975); what the host's own flows need is not on it."""
 import os
 import shutil
 import subprocess
@@ -12,6 +13,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CC = shutil.which(os.environ.get('CC', 'cc'))
 TOP = 15                                        # an A-die's TOP bank
+# Our WM's radio state word (firmware/radio/radio_cmd.h RADIO_STATE_*): a 677 board brought up,
+# set up and selected, and the W1701K's 577 board the same with band 0 off (RADIO_STATE_OFF(0)).
+STATE_677 = 0x2771877F
+STATE_577 = 0x2663866F
 
 
 def areg(die, k, index):
@@ -31,19 +36,21 @@ class Guard(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def judge(self, *ops):
-        """For each (name, a, b, c): True when the guard denies it."""
+    def judge(self, *ops, state=None):
+        """For each (name, a, b, c): True when the guard denies it, with our WM's radio state word
+        `state` (None: not given, which is 0)."""
         words = [word if n == 0 else f'{word:x}' for op in ops for n, word in enumerate((*op, 0, 0, 0)[:4])]
-        out = subprocess.run([str(self.tool), *words], capture_output=True, text=True, check=True).stdout.split()
+        head = [] if state is None else [f'state={state:x}']
+        out = subprocess.run([str(self.tool), *head, *words], capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(len(out), len(ops))
         return [line == 'denied' for line in out]
 
-    def denied(self, *ops):
-        for op, verdict in zip(ops, self.judge(*ops)):
+    def denied(self, *ops, state=None):
+        for op, verdict in zip(ops, self.judge(*ops, state=state)):
             self.assertTrue(verdict, f'ran: {op[0]} ' + ' '.join(f'{w:#x}' for w in op[1:]))
 
-    def run_(self, *ops):
-        for op, verdict in zip(ops, self.judge(*ops)):
+    def run_(self, *ops, state=None):
+        for op, verdict in zip(ops, self.judge(*ops, state=state)):
             self.assertFalse(verdict, f'denied: {op[0]} ' + ' '.join(f'{w:#x}' for w in op[1:]))
 
     def test_the_efuse_controller_is_neither_written_nor_read(self):
@@ -104,6 +111,36 @@ class Guard(unittest.TestCase):
                   ('SAR', 1), ('DELAY', 0), ('AR', areg(1, 0, 0x004)), ('AW', areg(1, 0, 0x050), 0x1234),
                   ('ARMW', areg(0, 3, 0x100), 0xFF, 0x12), ('APOLL', areg(2, 4, 0x003), 1, 1), ('R32', 0x18060010),
                   ('POLL', 0x820E0000, 1, 1))
+
+    # A sample of every kind of op on every die, MMIO among them, for the board tests below.
+    SAMPLE = [(name, areg(die, k, index), 1, 1) for die in range(3) for name in ('AW', 'AR', 'ARMW', 'APOLL')
+              for k, index in ((0, 0x004), (0, 0x010), (1, 0x5AA), (4, 0xA4B), (9, 0), (TOP, 0x00C), (TOP, 0x02C),
+                               (TOP, 0x060), (TOP, 0x222), (TOP, 0x490), (TOP, 0x668))]
+    SAMPLE += [('SAR', die) for die in range(4)] + [('DELAY', 0), ('R32', 0x70021008), ('W32', 0x820E3000, 0),
+                                                    ('W32', 0xE0100000, 1), ('R32', 0x0090F300)]
+
+    def test_a_677_board_and_one_not_yet_identified_are_judged_as_before(self):
+        """No die is off on a 677 board, nor on any board before its bring-up has identified it:
+        every op is judged as it was without the state word."""
+        before = self.judge(*self.SAMPLE)
+        for state in (0, STATE_677, 0x00010000, 0xFFFFFFFF & ~(7 << 17)):
+            self.assertEqual(self.judge(*self.SAMPLE, state=state), before, f'{state:#x}')
+
+    def test_a_die_that_is_off_is_read_for_what_it_is_and_nothing_else(self):
+        """The W1701K's die 0, off: its TOP sentinel and chip ID are read (stage 0 of its bench
+        procedure reads them on a locked WM), every other op on it is denied, the synthesizer
+        search included; dies 1 and 2, and MMIO, are judged as on a 677 board."""
+        self.run_(('AR', areg(0, TOP, 0x00C)), ('AR', areg(0, TOP, 0x02C)), ('APOLL', areg(0, TOP, 0x02C), 0, 0),
+                  state=STATE_577)
+        self.denied(('AW', areg(0, TOP, 0x02C), 0), ('AW', areg(0, TOP, 0x00C), 0), ('AR', areg(0, TOP, 0x030)),
+                    ('AR', areg(0, TOP, 0x02D)), ('AR', areg(0, 0, 0x02C)), ('AR', areg(0, 4, 0x00C)),
+                    ('AW', areg(0, 0, 0x050), 0x1234), ('ARMW', areg(0, 3, 0x100), 0xFF, 0x12),
+                    ('APOLL', areg(0, 4, 0x003), 1, 1), ('AR', areg(0, 0, 0x010)), ('AW', areg(0, TOP, 0xA00), 0xFFFFFFFF),
+                    ('SAR', 0), state=STATE_577)
+        others = [op for op in self.SAMPLE if not (op[0] in ('AW', 'AR', 'ARMW', 'APOLL') and op[1] >> 16 == 0)
+                  and op[:2] != ('SAR', 0)]
+        self.assertEqual(self.judge(*others, state=STATE_577), self.judge(*others))
+        self.run_(('AR', areg(1, 0, 0x004)), ('AW', areg(2, 0, 0x050), 0x1234), ('SAR', 1), ('SAR', 2), state=STATE_577)
 
 
 if __name__ == '__main__':
