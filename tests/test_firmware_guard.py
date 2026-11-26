@@ -121,9 +121,10 @@ class Guard(unittest.TestCase):
 
     def test_a_677_board_and_one_not_yet_identified_are_judged_as_before(self):
         """No die is off on a 677 board, nor on any board before its bring-up has identified it:
-        every op is judged as it was without the state word."""
+        every op is judged as it was without the state word. (A 677 board never has
+        RADIO_STATE_MT7975, bit 23, either: the bring-up refuses an MT7975 stage there.)"""
         before = self.judge(*self.SAMPLE)
-        for state in (0, STATE_677, 0x00010000, 0xFFFFFFFF & ~(7 << 17)):
+        for state in (0, STATE_677, 0x00010000, 0xFFFFFFFF & ~(7 << 17) & ~(1 << 23)):
             self.assertEqual(self.judge(*self.SAMPLE, state=state), before, f'{state:#x}')
 
     def test_a_die_that_is_off_is_read_for_what_it_is_and_nothing_else(self):
@@ -141,6 +142,60 @@ class Guard(unittest.TestCase):
                   and op[:2] != ('SAR', 0)]
         self.assertEqual(self.judge(*others, state=STATE_577), self.judge(*others))
         self.run_(('AR', areg(1, 0, 0x004)), ('AW', areg(2, 0, 0x050), 0x1234), ('SAR', 1), ('SAR', 2), state=STATE_577)
+
+    # The W1701K's MT7975 under the bring-up asked for it (radio_cmd.h RADIO_STATE_MT7975, bit 23):
+    # stages TOP and INIT keep band 0 off (RADIO_STATE_OFF(0)), ON turns it on.
+    MT7975 = 1 << 23
+    STATE_7975_OFF = STATE_577 | MT7975             # band 0 still off
+    STATE_7975_ON = (STATE_577 & ~(1 << 17)) | MT7975 | 1 << 4 | 1 << 8 | 1 << 20 | 1 << 24
+
+    def test_an_mt7975_off_is_read_by_its_own_map_and_not_written(self):
+        """Under stages TOP and INIT a host's program may read die 0 back, every aligned register of
+        k 0..3 and TOP that the census read at power-on, and write nothing to it; an unaligned
+        index, a bank k 4..7 and TOP 0x200..0x2ff stay out of reach; dies 1 and 2 as before."""
+        s = self.STATE_7975_OFF
+        self.run_(('AR', areg(0, TOP, 0x00C)), ('AR', areg(0, TOP, 0x02C)), ('AR', areg(0, TOP, 0x070)),
+                  ('AR', areg(0, TOP, 0x1FC)), ('AR', areg(0, TOP, 0x300)), ('AR', areg(0, TOP, 0xFFC)),
+                  ('AR', areg(0, 0, 0x000)), ('AR', areg(0, 3, 0xFFC)), ('AR', areg(0, 1, 0x1D8)),
+                  ('APOLL', areg(0, 0, 0xD7C), 0x200000, 0x200000), state=s)
+        self.denied(('AR', areg(0, TOP, 0x00D)), ('AR', areg(0, 0, 0x002)), ('AR', areg(0, 1, 0x5AA)),
+                    ('AR', areg(0, 4, 0x000)), ('AR', areg(0, 7, 0x100)), ('AR', areg(0, TOP, 0x200)),
+                    ('AR', areg(0, TOP, 0x2C4)), ('AR', areg(0, TOP, 0x2FC)),
+                    ('AW', areg(0, 0, 0x160), 0), ('AW', areg(0, TOP, 0x064), 0xFFFF), ('ARMW', areg(0, 0, 0xB04), 0xC0, 0x40),
+                    ('AW', areg(0, TOP, 0x2C8), 0x72), ('SAR', 0), state=s)
+        others = [op for op in self.SAMPLE if not (op[0] in ('AW', 'AR', 'ARMW', 'APOLL') and op[1] >> 16 == 0)
+                  and op[:2] != ('SAR', 0)]
+        self.assertEqual(self.judge(*others, state=s), self.judge(*others))
+
+    def test_an_mt7975_on_is_written_but_never_given_a_transmit_state(self):
+        """With band 0 on: writes to die 0 run, but none to the transmit template 0x1d8, none that
+        sets a transmit block or detector in a chain-state word (0x1d4..0x1e8, 0x250), none to the
+        analog-interface nibbles TOP 0x070 and none in TOP 0x200..0x2ff (MediaTek's 0x2c4 / 0x2c8
+        values included: the firmware's alone); unaligned indices and k 4..7 stay denied."""
+        s = self.STATE_7975_ON
+        self.run_(('AW', areg(0, 0, 0x160), 0), ('AW', areg(0, TOP, 0x064), 0xFFFF), ('ARMW', areg(0, 3, 0xB04), 0xC0, 0x40),
+                  ('AW', areg(0, 1, 0x1E4), 0x0003FBCB), ('AW', areg(0, 2, 0x1E8), 0x80000000), ('AW', areg(0, 0, 0x1E4), 0),
+                  ('AW', areg(0, 0, 0x1DC), 0x0003FBCB), ('AW', areg(0, 0, 0x250), 0x000023C1),
+                  ('ARMW', areg(0, 0, 0x1E4), 0x01F80004, 0), ('AR', areg(0, 0, 0x1D8)), ('AW', areg(0, 0, 0xE20), 0x0CE11000),
+                  state=s)
+        self.denied(*[('AW', areg(0, k, 0x1D8), v) for k in range(4) for v in (0, 0x01F823C5)], state=s)
+        self.denied(*[('AW', areg(0, k, i), v) for k in range(4) for i in (0x1D4, 0x1DC, 0x1E0, 0x1E4, 0x1E8, 0x250)
+                      for v in (0x01F823C5, 0x0003FBCB | 4, 1 << 19, 1 << 28, 1 << 29, 1 << 24)], state=s)
+        # RF init's own templates 0x001023c5 / 0x0013fbcb carry bit 20 of the transmit mask: the
+        # firmware writes them, a host's program none of them
+        self.denied(('AW', areg(0, 0, 0x1D4), 0x001023C5), ('AW', areg(0, 0, 0x1DC), 0x0013FBCB), state=s)
+        self.denied(('ARMW', areg(0, 1, 0x1E4), 0, 1 << 21), ('AW', areg(0, TOP, 0x070), 0x88880005),
+                    ('AW', areg(0, TOP, 0x070), 5), ('AW', areg(0, TOP, 0x2C4), 0), ('AW', areg(0, TOP, 0x2C8), 0x72),
+                    ('AR', areg(0, TOP, 0x222)), ('AW', areg(0, 0, 0x161), 0), ('AR', areg(0, 0, 0xFFE)),
+                    ('AW', areg(0, 4, 0x000), 0), ('AR', areg(0, 5, 0x000)), ('SAR', 0), state=s)
+        self.run_(('AR', areg(1, 0, 0x004)), ('AW', areg(2, 0, 0x050), 0x1234), ('SAR', 1), ('SAR', 2),
+                  ('AW', areg(1, 0, 0x1D8), 0x01F823C5), state=s)
+
+    def test_without_the_mt7975_bit_die_0_is_judged_as_before(self):
+        """The MT7975's rules are the bit's alone: a 577 board without a stage asked keeps die 0's
+        two identifying reads, a 677 board its MT7976 rules."""
+        self.assertEqual(self.judge(*self.SAMPLE, state=STATE_577 & ~self.MT7975), self.judge(*self.SAMPLE, state=STATE_577))
+        self.assertEqual(self.judge(*self.SAMPLE, state=STATE_677), self.judge(*self.SAMPLE))
 
 
 if __name__ == '__main__':
