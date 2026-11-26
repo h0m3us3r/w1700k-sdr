@@ -57,6 +57,7 @@ class Mirrors(unittest.TestCase):
         self.assertEqual((radio.MT7975_LO_STEP_HZ, radio.MT7975_FRAC_BITS),
                          (h['MT7975_LO_STEP_KHZ'] * 1000, h['MT7975_SX_FRAC_BITS']))
         self.assertEqual(rf.NOT_DONE, 3, 'neither the VCO too low (1) nor too high (2)')
+        self.assertEqual(rf.MT7975_FILTER_MAX_MHZ, h['MT7975_FILTER_MAX_MHZ'])
 
 
 class Ops(unittest.TestCase):
@@ -279,8 +280,9 @@ class Commands(unittest.TestCase):
 class MT7975Commands(unittest.TestCase):
     """Band 0 on a W1701K whose MT7975 a load brought up (stage on): TUNE takes 2400..2500 MHz and
     judges nothing, LOCKS reads its done word and VCO band code in the places of the other bands'
-    status and tuning voltage, GAIN and BAND as on any band; HOLD, REPHASE, FILTER, TRIM and STATUS
-    refused (rfctl.c band_mt7975; host_fake FakeDevice.is_mt7975). `mt7975` tells rf.py so."""
+    status and tuning voltage, GAIN and BAND as on any band, the other commands in its own forms
+    where it has one (rfctl.c band_mt7975; host_fake FakeDevice.is_mt7975). `mt7975` tells rf.py
+    so."""
 
     M = 1_000_000
 
@@ -355,13 +357,21 @@ class MT7975Commands(unittest.TestCase):
         self.assertEqual(rf.hold(self.session, 1, 5258 * self.M, sleep=lambda s: None, bands=(0, 1, 2), mt7975=True),
                          radio.actual_lo(1, 5258 * self.M))
 
-    def test_gain_and_band_take_it_and_the_rest_is_refused_by_the_firmware(self):
+    def test_gain_takes_it(self):
         self.assertEqual(rf.set_gain(self.session, 0, 2, 9), [0x929203] * 4)
         self.assertEqual(rf.set_gain(self.session, 0), [0] * 4)
-        for refused in (lambda: rf.set_filter(self.session, 0, 80), lambda: rf.set_trim(self.session, 0, 7),
-                        lambda: rf.rephase(self.session, 0, 1)):
+
+    def test_trim_and_rephase_are_refused_by_the_firmware(self):
+        for refused in (lambda: rf.set_trim(self.session, 0, 7), lambda: rf.rephase(self.session, 0, 1)):
             with self.assertRaises(rf.RFRefused):
                 refused()
+
+    def test_filter_takes_it(self):
+        """Every chain's class words read back; 320 MHz is the 160 MHz row."""
+        out = rf.set_filter(self.session, 0, 80)
+        self.assertEqual(out, [2 << 30] * 4 + [0x1F0F8780] * 4 + [0x20402000] * 4 + [0x10001000] * 4)
+        self.assertEqual(rf.set_filter(self.session, 0, 320), rf.set_filter(self.session, 0, 160))
+        self.assertEqual(self.dev.filter[0], 3)
 
 
 if __name__ == '__main__':

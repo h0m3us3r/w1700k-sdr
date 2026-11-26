@@ -1053,8 +1053,11 @@ static const struct {
 
 /* The W1701K's MT7975 (AdieSel 5, WM 0xe00b8f8e as rx_setup calls it; mt7975.h "channel set's
  * A-die RX part"): MediaTek's branch whole, its BW-class words included. Ours keeps the filter out
- * of the channel set on the MT7976 and MT7977 (FILTER); the MT7975 has no FILTER program yet, so
- * its class words are MediaTek's, by the bandwidth. [not run on a unit] */
+ * of the channel set on the MT7976 and MT7977 (FILTER); on the MT7975 the class words are the
+ * filter (mt7975.h "The analog RX filter"), and here they stay MediaTek's, by the bandwidth, on
+ * every SETUP and RATE: FILTER (rfctl.c) rewrites them for another filter afterwards, and the
+ * host sends it after each SETUP and RATE of the band (host/w1700k/controller.py). [not run on a
+ * unit] */
 static void rx_adie_mt7975(const struct chanset_ctx *c)
 {
 	uint32_t die = ADIE_DIE_OF_BAND(c->band), cls = c->bw < MT7975_RXF_CLASSES ? c->bw : MT7975_RXF_CLASSES - 1u;

@@ -77,7 +77,9 @@
 uint32_t chanset(uint32_t band, uint64_t hz, uint32_t bw, uint32_t flags);
 
 /* RATE: the band's bandwidth class alone: the flow at its current LO (the last SETUP or TUNE,
- * radio_band) without the synthesizer (R6), so the LO and the analog filter stay.
+ * radio_band) without the synthesizer (R6), so the LO and the analog filter stay (but on the
+ * W1701K's MT7975, whose class words are its filter: SETUP and RATE give it MediaTek's filter of
+ * the class, and a FILTER after them another, rfctl.h).
  * RADIO_ERR_ORDER before a SETUP on the band; else as chanset(). No DCOC: the DC offset depends on
  * the LO and the filter, not on the rate. */
 uint32_t chanset_rate(uint32_t band, uint32_t bw);

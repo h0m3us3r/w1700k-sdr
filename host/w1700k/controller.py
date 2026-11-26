@@ -48,8 +48,10 @@ Rules the hardware imposes:
   (config.mt7975, BRINGUP's argument). Brought up ("on"), the bring-up's state word says so
   (wm.STATE_MT7975 with band 0 up), and band 0 is that die from then on (Controller.mt7975): TUNE
   takes 2400..2500 MHz on it and is its lock span (no probe), LOCKS reads its done word and its VCO
-  band code, its filter is the one its channel set gives the sample rate (no FILTER), and HOLD,
-  REPHASE, FILTER, TRIM and STATUS, which our firmware refuses for it, are refused here first.
+  band code, every RF command our firmware has an MT7975 form of takes it in that form, and the
+  others are refused here first, before anything is sent. Its filter is its bandwidth class's
+  words, which its SETUP and RATE write as MediaTek's: its FILTER comes after each of them, not
+  before SETUP as on the other bands, and is at most 160 MHz wide (rf.MT7975_FILTER_MAX_MHZ).
 """
 import ipaddress
 import json
@@ -771,10 +773,12 @@ class Controller:
         self._require_loaded()
         if mhz not in rf.FILTER_CODE:
             raise ValueError(f'filter: one of {", ".join(map(str, rf.FILTER_CODE))} MHz')
-        self._refuse_on_mt7975(self.band, 'a filter set by hand', 'our firmware has no FILTER for it yet: its analog '
-                                                                  'filter is the one its channel set gives the sample rate')
-        rf.set_filter(self._session(), self.band, mhz)
-        self.rf[self.band]['filter_mhz'] = mhz
+        given = self._filter_cap(self.band, mhz)
+        if given != mhz:
+            self._log('info', f'band {self.band}: its MT7975 has no filter wider than {given} MHz (MediaTek\'s widest, '
+                              f'the 160 MHz class\'s); {mhz} MHz gives it that one')
+        rf.set_filter(self._session(), self.band, given)
+        self.rf[self.band]['filter_mhz'] = given
         self.filter_follows_rate = False
         self._save()
 
@@ -786,14 +790,30 @@ class Controller:
         self._save()
 
     def _follow_filter(self, b):
-        """Band b's filter at its sample rate, if filters follow. Not band 0's MT7975, whose channel
-        set gives it the filter of its sample rate (no FILTER)."""
-        want = filter_for(self.bands[b])
-        if self._mt7975(b):
-            return
+        """Band b's filter at its sample rate, if filters follow."""
+        want = self._filter_cap(b, filter_for(self.bands[b]))
         if self.filter_follows_rate and self.rf[b]['filter_mhz'] != want:
             rf.set_filter(self._session(), b, want)
             self.rf[b]['filter_mhz'] = want
+
+    def _filter_cap(self, band, mhz):
+        """The filter a band is given for `mhz`: that one, but on band 0's MT7975 no wider than its
+        widest (rf.MT7975_FILTER_MAX_MHZ: its FILTER 320 gives the 160 MHz class's words)."""
+        return min(mhz, rf.MT7975_FILTER_MAX_MHZ) if self._mt7975(band) else mhz
+
+    def _mt7975_filter(self, cfg):
+        """Band 0's MT7975 after its SETUP or RATE at `cfg`: those write MediaTek's filter of the
+        bandwidth class (its class words are its filter, include/hw/adie/mt7975.h), so its own is
+        given again here, every time (the other bands' FILTER is independent of SETUP and RATE and
+        comes before SETUP, for SETUP's DC-offset calibration to run at it; band 0's DC-offset
+        calibration, once our firmware has one, runs at the class's filter). Nothing on another
+        band."""
+        if not self._mt7975(cfg.band):
+            return
+        mhz = self._filter_at(cfg)
+        rf.set_filter(self._session(), cfg.band, mhz)
+        if cfg.band in self.rf:
+            self.rf[cfg.band]['filter_mhz'] = mhz
 
     def _occupancy(self, seconds, per_second, threshold_db, keep):
         self._require_loaded()
@@ -838,27 +858,34 @@ class Controller:
         return res
 
     def _filter_of(self, band):
-        """The analog filter the band is given, MHz; None on band 0's MT7975, whose filter is its
-        channel set's (MediaTek's words of the bandwidth class), not ours."""
-        if self._mt7975(band):
-            return None
+        """The analog filter the band is given, MHz."""
+        return self._filter_at(self.bands[band])
+
+    def _filter_at(self, cfg):
+        """The analog filter band cfg.band is given at cfg's sample rate, MHz: the rate's while
+        filters follow it, else the one set by hand (_filter_cap's on band 0's MT7975)."""
         if self.filter_follows_rate:
-            return filter_for(self.bands[band])
-        return self.rf.get(band, {}).get('filter_mhz', DEFAULT_FILTER_MHZ)
+            mhz = filter_for(cfg)
+        else:
+            mhz = self.rf.get(cfg.band, {}).get('filter_mhz') or DEFAULT_FILTER_MHZ
+        return self._filter_cap(cfg.band, mhz)
 
     def _set_band(self, cfg):
         """A band at its LO and sample rate (SETUP: everything that follows from them, the synthesizer,
         the DC-offset calibration at the band's filter) and its capture path. The analog filter is
-        not part of it (FILTER, set at load). The band keeps the LO the synthesizer realises."""
+        not part of it (FILTER, set at load before SETUP; band 0's MT7975 after it, _mt7975_filter).
+        The band keeps the LO the synthesizer realises."""
         self.relocks[cfg.band] += 1
         self._command('setup', cfg.band, cfg.lo_hz & 0xFFFFFFFF, cfg.lo_hz >> 32, cfg.rate_code)
+        self._mt7975_filter(cfg)
         self._command('capture', cfg.band, cfg.rate_code)
         self.bands[cfg.band] = replace(cfg, lo_hz=actual_lo(cfg.band, cfg.lo_hz, self._mt7975(cfg.band)))
 
     def _set_rate(self, cfg):
-        """A band's sample rate alone (RATE: no synthesizer, no DCOC; LO and filter stay), then its
-        capture path."""
+        """A band's sample rate alone (RATE: no synthesizer, no DCOC; LO and filter stay, but band 0's
+        MT7975's filter, given again, _mt7975_filter), then its capture path."""
         self._command('rate', cfg.band, cfg.rate_code)
+        self._mt7975_filter(cfg)
         self._command('capture', cfg.band, cfg.rate_code)
 
     def _check_band_up(self, band):
@@ -929,7 +956,7 @@ class Controller:
             self.band = DEFAULT_BAND if DEFAULT_BAND in self.bands_up else self.bands_up[0]
         for i, b in enumerate([b for b in self.bands_up if b != self.band] + [self.band]):
             self._progress(f'band {b}', 0.5 + 0.15 * i)
-            if not self._mt7975(b):         # the MT7975 has no FILTER: its channel set gives it one
+            if not self._mt7975(b):         # the MT7975's comes after its SETUP (_mt7975_filter)
                 rf.set_filter(self._session(), b, self._filter_of(b))   # before SETUP's DCOC
             self._set_band(self.bands[b])
             self.bands_ready.append(b)

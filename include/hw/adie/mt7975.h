@@ -330,6 +330,35 @@
 #define MT7975_RXF_CLASSES              4u
 
 /* ------------------------------------------------------------------------
+ * The analog RX filter: FILTER (rfctl.c rfctl_filter), ours.
+ *
+ * MediaTek sets this die's filter by the bandwidth class alone: the five class words above are
+ * written by the channel set's A-die part and by nothing else, and read by nothing, in the patch
+ * or the WM (0x160 is saved and put back whole by calibration items 8 / 9, and its [29] is the
+ * synthesizer's; no other access to 0xb04, 0xb00, 0xe2c or 0xe30 exists) [static, Ghidra]. In
+ * the MT7976 branch of the same function the class goes to ADIE_RX_BW, that die's filter code
+ * (ADIE_CHSET_933 = 2 whatever the class) [static]. On the unit the noise floor followed the
+ * class: within 6 dB over about +-16 MHz at class 0, -34..+28 at 1, +-41 at 2 (2026-11-26)
+ * [measured]. Nothing marks any of the five as other than a filter setting, so FILTER writes them
+ * all, from the row of MT7975_RXF_ROWS its code names (code c: 20 << c MHz, ADIE_RX_BW_CODE_*, as
+ * on the other dies), per chain in the channel set's order [inferred]. Which word moves the
+ * corner how is [unknown]: 0xb04 [7:6] and 0xb00 [29:24] step with the class as the MT7976's code
+ * does, rows 2 and 3 differ only in 0x160 [31:30] and 0xe2c / 0xe30.
+ * Code 4 (320 MHz) has no row: MediaTek's code takes every class from 3 up as BW160, and nothing
+ * wider is decoded or measured (the MT7976's widened 320 MHz filter, mt7976.h, was found on the
+ * bench, on another die's registers). So FILTER 320 writes row 3, the 160 MHz filter, and reads
+ * back 3 in 0x160 [31:30]; MT7975_FILTER_MAX_MHZ is what band 0 then has.
+ * SETUP and RATE still write the class's row by the bandwidth (MediaTek's channel set, as it was:
+ * tests/data/mt7975 pins those accesses), so a filter of FILTER's lasts until the next SETUP or
+ * RATE of the band: the host gives band 0 its filter after each (host/w1700k/controller.py), not
+ * before as on the other bands.
+ * Read back: every chain's 0x160, 0xb04, 0xb00 and 0xe2c, the 16 result words an RF op has
+ * (0xe30 is written with 0xe2c's value). [not run on a unit]
+ * ------------------------------------------------------------------------ */
+#define MT7975_RXF_CODE_MAX             3u	/* the BW160 row: FILTER's code 4 takes it too */
+#define MT7975_FILTER_MAX_MHZ           160u
+
+/* ------------------------------------------------------------------------
  * Synthesizer: calibration item 10's MT7975 body (WM 0xe003e2c8 -> 0xe004dd40 -> 0xe004d45a),
  * which the channel flow calls with P[0] = 0 (every LO below 4850 MHz), P[1] = 3 and P.u32[0xc]
  * = the LO in kHz; the BW class is not read [static, decoded in this work:

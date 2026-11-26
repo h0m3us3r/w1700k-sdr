@@ -79,11 +79,11 @@ static int band_ok(uint32_t band)
 	return band < RFCTL_BANDS && !radio_band_off(band);
 }
 
-/* Band 0 on with the W1701K's MT7975 (radio.h radio_mt7975 at RADIO_MT7975_ON): of the programs
- * here TUNE and LOCKS have an MT7975 form (LOCKS: the done word, whose MT7975_SX_DONE_FLAG is the
- * only lock indication MediaTek uses, and the VCO band code word, in place of the status and the
- * tuning voltage); GAIN and BAND are D-die words and serve it as any band. HOLD, REPHASE, FILTER,
- * TRIM and STATUS name MT7976 registers and refuse it. */
+/* Band 0 on with the W1701K's MT7975 (radio.h radio_mt7975 at RADIO_MT7975_ON): GAIN and BAND are
+ * D-die words and serve it as any band; TUNE and LOCKS have an MT7975 form (LOCKS: the done word,
+ * whose MT7975_SX_DONE_FLAG is the only lock indication MediaTek uses, and the VCO band code word,
+ * in place of the status and the tuning voltage), and so has FILTER (its bandwidth-class words), on
+ * its own registers (mt7975.h); HOLD, REPHASE, TRIM and STATUS name MT7976 registers and refuse it. */
 static int band_mt7975(uint32_t band)
 {
 	return band_ok(band) && band == MT7975_DIE && radio_is_mt7975(MT7975_DIE);
@@ -688,6 +688,40 @@ uint32_t rfctl_filter_regs(uint32_t band, uint32_t code, struct rfctl_filter *f)
 	return 1;
 }
 
+/* The MT7975's filter rows (mt7975.h MT7975_RXF_ROWS: MediaTek's bandwidth classes), by row. */
+#define RXF_ROW(cls, f160, fb04, fb00, e2c)	{ (f160), (fb04), (fb00), (e2c) },
+static const struct {
+	uint8_t f160, fb04, fb00;
+	uint32_t e2c;
+} rxf_mt7975[MT7975_RXF_CLASSES] = { MT7975_RXF_ROWS(RXF_ROW) };
+_Static_assert(MT7975_RXF_CODE_MAX == MT7975_RXF_CLASSES - 1u && MT7975_NUM_CHAINS == MT7976_NUM_CHAINS &&
+	       RFCTL_FILTER_MIN_MHZ << MT7975_RXF_CODE_MAX == MT7975_FILTER_MAX_MHZ, "the MT7975's filter rows");
+/* Its read-backs: every chain's 0x160, 0xb04, 0xb00 and 0xe2c. */
+static const uint16_t rxf_mt7975_rb[] = { MT7975_CHAIN_160, MT7975_CHAIN_B04, MT7975_CHAIN_B00, MT7975_CHAIN_E2C };
+#define MT7975_FILTER_READS	((uint32_t)NELEM(rxf_mt7975_rb) * MT7975_NUM_CHAINS)
+_Static_assert(MT7975_FILTER_READS <= MT7996_PROBE_CTL_RF_OUT_MAX, "FILTER's read-backs fit the RF block");
+
+/* The MT7975's FILTER (mt7975.h "The analog RX filter"): per chain the channel set's five class
+ * words, in its order, from the row of the code (code 4 takes row 3, the widest), then the
+ * read-backs. [not run on a unit] */
+static uint32_t mt7975_filter(uint32_t code, struct prog *p)
+{
+	const uint32_t die = MT7975_DIE, row = code < MT7975_RXF_CODE_MAX ? code : MT7975_RXF_CODE_MAX;
+	uint32_t k, i;
+
+	for (k = 0; k < MT7975_NUM_CHAINS; k++) {
+		armw(p, die, ADIE_K_WF(k), MT7975_CHAIN_160, MT7975_160_BW, HW_PREP(MT7975_160_BW, rxf_mt7975[row].f160));
+		armw(p, die, ADIE_K_WF(k), MT7975_CHAIN_B04, MT7975_B04_BW, HW_PREP(MT7975_B04_BW, rxf_mt7975[row].fb04));
+		armw(p, die, ADIE_K_WF(k), MT7975_CHAIN_B00, MT7975_B00_BW, HW_PREP(MT7975_B00_BW, rxf_mt7975[row].fb00));
+		aw(p, die, ADIE_K_WF(k), MT7975_CHAIN_E2C, rxf_mt7975[row].e2c);
+		aw(p, die, ADIE_K_WF(k), MT7975_CHAIN_E30, rxf_mt7975[row].e2c);
+	}
+	for (i = 0; i < NELEM(rxf_mt7975_rb); i++)
+		for (k = 0; k < MT7975_NUM_CHAINS; k++)
+			ar(p, die, ADIE_K_WF(k), rxf_mt7975_rb[i]);
+	return done(p);
+}
+
 uint32_t rfctl_filter(uint32_t band, uint32_t mhz, struct rfctl_op *ops, uint32_t max)
 {
 	struct prog p = { ops, 0, max };
@@ -697,6 +731,8 @@ uint32_t rfctl_filter(uint32_t band, uint32_t mhz, struct rfctl_op *ops, uint32_
 	for (code = ADIE_RX_BW_CODE_20MHZ; code <= ADIE_RX_BW_CODE_320MHZ; code++)
 		if (mhz == RFCTL_FILTER_MIN_MHZ << code)
 			break;
+	if (band_mt7975(band))
+		return code <= ADIE_RX_BW_CODE_320MHZ ? mt7975_filter(code, &p) : 0;
 	if (!rfctl_filter_regs(band, code, &f))
 		return 0;
 	for (k = 0; k < chains[band]; k++)
@@ -818,7 +854,7 @@ uint32_t rfctl_build(uint32_t a, uint32_t b, uint32_t c, struct rfctl_prog *p)
 		break;
 	case MT7996_PROBE_CTL_RF_FILTER:
 		n = rfctl_filter(band, b, rfctl_buf, RFCTL_MAX_OPS);
-		out = n ? n - chains[band] : 0;	/* the read-backs */
+		out = n ? n - (band_mt7975(band) ? MT7975_FILTER_READS : chains[band]) : 0;	/* the read-backs */
 		break;
 	case MT7996_PROBE_CTL_RF_TRIM:
 		n = rfctl_trim(band, b, rfctl_buf, RFCTL_MAX_OPS);

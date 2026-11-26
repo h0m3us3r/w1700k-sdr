@@ -15,7 +15,9 @@
  * Bands: band b is A-die die b. Band 0: the MT7976, LO 2.08..2.74 GHz, SX0 in k 0, 4 chains;
  * bands 1 and 2: MT7977, LO 4.65..7.41 GHz, SX in k 4, 4 and 5 chains. A band that is off on this
  * board (radio.h radio_bands: the W1701K's band 0, an MT7975) is refused by every builder, and
- * rfctl_locks leaves it out.
+ * rfctl_locks leaves it out. The W1701K's band 0 with its MT7975 brought up (radio_mt7975 at
+ * RADIO_MT7975_ON) takes LOCKS, GAIN and BAND, and each command marked "MT7975:" below in that
+ * die's own form (hw/adie/mt7975.h); the others refuse it.
  *
  * A builder returns the number of ops written; 0 when it refuses its arguments or the program does
  * not fit `max` (RFCTL_MAX_OPS fits every program).
@@ -35,6 +37,8 @@
  *     column (_presets_needed): a second round trip, and a guess that no one else wrote them.
  *     Writing them always costs a retune within one bin the presets' SPI time (sx.h: 1.5 ms of WM
  *     time instead of 0.8 ms); the stream does not notice either.
+ *     MT7975: 2400..2500 MHz, MediaTek's tune (mt7975.h "Synthesizer"), then four health reads,
+ *     the done word first; nothing judged.
  * rfctl_hold(band, hz)     The LO of band to hz by the frequency words alone (INT, then FRAC with
  *     its load bit), the lock kept: no presets, no VCO search, no lock step, so the phases of the
  *     chains' LOs against each other stay as the last rfctl_tune left them (probe_page.h HOLD).
@@ -55,6 +59,10 @@
  *     bandwidth the channel has: rfctl_filter_regs' ADIE_RX_BW and ADIE_CHSET_933, on the MT7976
  *     also MT7976_RXF_125 [22:20] and the RC trim; then every chain's ADIE_RX_BW_RB read (on band
  *     0 at 320 MHz it reads 3).
+ *     MT7975: every chain's five bandwidth-class words from MediaTek's row of the code (320 MHz
+ *     takes the 160 MHz row: mt7975.h "The analog RX filter"), then every chain's 0x160, 0xb04,
+ *     0xb00 and 0xe2c read. Its SETUP and RATE write the class's row again: whoever wants another
+ *     filter sends FILTER after each.
  * rfctl_trim(band, code)   Every chain's ADIE_RCTRIM code (0..31) with ADIE_RCTRIM_SW set.
  * rfctl_status(band)       SX INT, FRAC, CFG and status, the frequency note, every chain's
  *     ADIE_RX_BW, then every chain's RXGAIN.
