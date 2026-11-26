@@ -874,10 +874,12 @@ class MT7975Stages(unittest.TestCase):
             self.assertEqual(r[('post', 0)]['res'], 0)
 
     def test_init_runs_mediateks_band_0_init_rf_init_and_tail_on_die_0(self):
-        """Stage INIT: band 0's per-band PHY init with the MT7975 TOP-init branch, die 0's RF init
+        """Stage INIT: MediaTek's boot-time E90 pass (chain 0xe90 [30]) in the common init, band 0's
+        per-band PHY init with the MT7975 TOP-init branch, die 0's RF init
         (MediaTek's tables and the RC calibration on k 1, its code to k 0, 2, 3) and the tail's FEM
         and E90 words, each as MediaTek's; band 0 still takes no command."""
         run = self.run_('steps', MT7975_INIT)
+        self.assert_mediateks(self.segment(run, 'common', 0), 'common')     # MediaTek's boot-time E90 pass
         self.assert_mediateks(self.segment(run, 'band', 0), 'band')
         self.assert_mediateks(self.segment(run, 'rf_init', 0), 'rfinit')
         self.assert_mediateks(self.segment(run, 'post', 0), 'post')
