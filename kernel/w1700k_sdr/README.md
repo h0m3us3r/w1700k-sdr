@@ -101,11 +101,15 @@ mt7996-download DEVICE --reset
 mt7996-stream DEVICE --seconds S [--idle-ms N] [--go ADDR VALUE]
               [--stop ADDR VALUE] [--threads N] [--touch]
               [--data BYTES FILE] [--wrap] [--meta FILE] [--snap SLICES FILE]
-              [--export IF SRC_IP DST_IP DST_MAC PORT] [--ports N]
-              [--drain-ms N] [--export-cpu N] [--cpu N]
-              [--send SRC_IP DST_IP PORT] [--format 16|14|8|7] [--piece BYTES]
+              [--export IF SRC_IP DST_IP DST_MAC PORT [--link MBPS] [--queue N]]...
+              [--ports N] [--drain-ms N] [--export-cpu N] [--cpu N]
+              [--send SRC_IP DST_IP PORT]... [--format 16|14|8|7] [--piece BYTES]
               [--datagram BYTES] [--senders N] [--split]
   One {"at":"stream",...} line at the end (see stream.c for the fields).
+  --export and --send each at most twice: two ports (below).
+mt7996-stream DEVICE --info
+  {"at":"info","abi_version":5,"capabilities":N}: whether the driver exports
+  by two ports (W1700K_SDR_CAP_EXPORT_PLAN), for the host's controller.
 
 mt7996-ctl DEVICE [--timeout MS] [ADDR=VALUE ...] [--read ADDR COUNT]
 mt7996-ctl DEVICE --serve
@@ -246,6 +250,20 @@ without a plan). The results are the stream's `export_*` totals; the kernel log
 has a line per path at the end (datagrams, Mbit/s on the wire, the rate it was
 given, the sends its port refused).
 
+`mt7996-stream` asks for it with a second `--export` on another port; `--link
+MBPS` and `--queue N` after an `--export` are that path's `link_mbps` and
+`queue`, and are refused without a second path. A split stream by two ports
+gives both twice, `--export` and `--send` (below). The result line's
+`export` has `paths`, 1 or 2:
+
+```sh
+mt7996-stream $D --seconds 604800 --idle-ms 300 \
+    --go 0x0090f008 0x474f474f --stop 0x0090f008 0x504f5453 --threads 0 \
+    --export eth1 10.41.0.1 10.41.0.10 aa:bb:cc:dd:ee:01 7700 --link 4500 \
+    --export eth2 10.77.0.1 10.77.0.10 aa:bb:cc:dd:ee:02 7700 --link 4500 \
+    --ports 8 --drain-ms 3000 --export-cpu 2 --cpu 3
+```
+
 On the AN7581 the two 10 GbE (or 2.5 GbE) ports are on different QDMA engines:
 `eth1` (GDM2) on QDMA1 and `eth2` (GDM4) on QDMA0, read in the Ethernet
 driver's source. None of this has been run on a unit yet.
@@ -286,6 +304,15 @@ cost the 160 Msps case 15–25 % of each sender's core). Senders the ring
 laps skip to the newest completions and count what they skipped (`"send"` in
 the result line: `slices`, `reduced`, `datagrams`, `lapped`, `errors`, `busy`,
 and `max_lag`, the furthest behind the device a sender took a completion).
+
+`--send` given twice is two paths: two source and destination addresses,
+which the unit's routing table puts on two ports (the port needs an address
+in the destination's network). Each sender's sockets are on the two paths in
+turn, so its batches leave by one path and the next, half each, whatever the
+links; nothing is held to a rate. A batch whose path answers that its far end
+is not to be reached (no route, the port down, the neighbour silent) goes by
+the other path instead and is counted in `rerouted`; with one path such a
+datagram is an error, as before. Not run on a unit.
 
 ### Split streams
 
