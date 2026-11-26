@@ -944,6 +944,10 @@ class Controller:
         asked = self.band if self.band not in self.bands_up else None    # off on this board
         if asked is not None:
             self.band = DEFAULT_BAND if DEFAULT_BAND in self.bands_up else self.bands_up[0]
+            if band is None:                      # the band captured before, not one asked for now
+                self._log('warn', f'band {asked}, captured before, is not up in this load '
+                                  f'({BAND_OFF.get(asked, "its bring-up leaves it off")}): band {self.band} '
+                                  'is captured instead')
         for i, b in enumerate([b for b in self.bands_up if b != self.band] + [self.band]):
             self._progress(f'band {b}', 0.5 + 0.15 * i)
             if not self._mt7975(b):         # the MT7975's comes after its SETUP (_mt7975_filter)
@@ -959,7 +963,7 @@ class Controller:
         self.synth_locked = rf.synth_locks(self._session(), self.bands_up, self._mt7975(0))
         self._save()
         self._progress('ready', 1.0)
-        if asked is not None:                     # loaded, capturing another band: the request is refused
+        if asked is not None and band is not None:   # loaded, capturing another band: the request is refused
             self._check_band_up(asked)
 
     def _wm(self):
@@ -986,7 +990,7 @@ class Controller:
         running = self.packing
         if not self.loaded:
             self.bands[b], self.band = cfg, b
-            self._load()
+            self._load(b)                 # the band asked for in this command
             return
         old = self.bands[b]
         manual = self.packing_manual

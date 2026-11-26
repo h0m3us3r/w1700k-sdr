@@ -1598,6 +1598,16 @@ class BoardWithBandOff(ControllerTest):
         self.assertEqual((self.dev.radio_commands, self.unit.module_replacements), ([], replacements))
         self.assertTrue(any(self.OFF in text for text in self.logs()))
 
+    def test_a_load_of_the_board_whose_band_captured_before_is_off_now_captures_another(self):
+        """After a session with band 0 up (its MT7975 asked for), a load without the configuration
+        key and without a band asked: no refusal, band 1 captured, and the log says why."""
+        self.ctl.band = 0
+        self.ctl.load()
+        state = self.ctl.state()
+        self.assertEqual((state['radio']['loaded'], state['radio']['band'], state['error']), (True, 1, None))
+        self.assertTrue(any('band 0, captured before, is not up in this load' in text and 'band 1 is captured instead'
+                            in text for text in self.logs()))
+
     def test_a_load_asked_for_band_0_on_a_unit_not_loaded_yet(self):
         with self.assertRaisesRegex(Refused, self.OFF):
             self.ctl.load(0)
