@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * w1700k-led DEVICE [--state FILE] [--done FILE] [--key FILE] [--iface IF] [--brightness B]
+ * w1700k-led DEVICE [--state FILE] [--done FILE] [--key FILE] [--iface IF]... [--brightness B]
  * w1700k-led DEVICE --demo [SECONDS]
  * w1700k-led DEVICE --show H S B
  * w1700k-led DEVICE --status
@@ -9,7 +9,9 @@
  * left running: every quarter of a second it looks at what the unit knows of itself, and fifty
  * times a second it renders the look that goes with it.
  *
- *   the stream port's carrier, and whether bytes leave it    /sys/class/net/IF (default eth1)
+ *   the stream ports' carrier, and whether bytes leave them  /sys/class/net/IF: each --iface
+ *                                                            (default eth1), and while a stream
+ *                                                            runs the ports the record names
  *   radio loaded, band, sample rate, packing, lock           FILE, the controller's state record
  *                                                            (default /tmp/w1700k-state.json)
  *   a stream that ended by itself                            the record still names its packing
@@ -81,10 +83,15 @@ static int read_text(const char *path, char *text, size_t size)
 	return 0;
 }
 
+#define LED_PORTS 4	/* the unit's stream ports, as given, and any other a stream is found on */
+
 struct watch {
-	char carrier[96], tx_bytes[96];
+	char port[LED_PORTS][LED_PORT_NAME];		/* [0, given): --iface, in order */
+	unsigned long long last_tx[LED_PORTS];
+	int given, ports;
+	char stream[LED_STREAM_PORTS][LED_PORT_NAME];	/* what the running stream leaves by */
+	int stream_ports;
 	const char *state, *done, *key;
-	unsigned long long last_tx;
 	time_t state_mtime, key_mtime;
 	long state_nsec, key_nsec;
 	int seen_state;
@@ -107,29 +114,93 @@ static void look_key(struct watch *w, struct led_key *k)
 	}
 }
 
+/* The place of a port in the table, added if there is room; -1 without. */
+static int port_index(struct watch *w, const char *name)
+{
+	int i;
+
+	for (i = 0; i < w->ports; i++)
+		if (!strcmp(w->port[i], name))
+			return i;
+	if (w->ports == LED_PORTS)
+		return -1;
+	snprintf(w->port[w->ports], LED_PORT_NAME, "%s", name);
+	w->last_tx[w->ports] = 0;
+	return w->ports++;
+}
+
+static int port_carrier(const char *name)
+{
+	char path[96], text[8];
+
+	snprintf(path, sizeof(path), "/sys/class/net/%s/carrier", name);
+	return !read_text(path, text, sizeof(text)) && text[0] == '1';
+}
+
+/* What every port in the table has sent since the last look, summed. */
+static unsigned long long ports_sent(struct watch *w)
+{
+	unsigned long long tx, sum = 0;
+	char path[96], text[32];
+	int i;
+
+	for (i = 0; i < w->ports; i++) {
+		snprintf(path, sizeof(path), "/sys/class/net/%s/statistics/tx_bytes", w->port[i]);
+		tx = !read_text(path, text, sizeof(text)) ? strtoull(text, NULL, 10) : 0;
+		sum += tx - w->last_tx[i];
+		w->last_tx[i] = tx;
+	}
+	return sum;
+}
+
+/* The link, as the unit's stream needs it. With no stream: any of the unit's stream ports has
+ * its carrier, so there is a way out. With a stream: every port it leaves by has, since one
+ * that leaves by two does so because one does not carry it; a record that names no port (one
+ * written before streams left by two) is judged as before, by the first port given.
+ */
+static int ports_link(struct watch *w, const struct led_status *s)
+{
+	int i;
+
+	if (s->streaming && w->stream_ports) {
+		for (i = 0; i < w->stream_ports; i++)
+			if (!port_carrier(w->stream[i]))
+				return 0;
+		return 1;
+	}
+	if (s->streaming)
+		return port_carrier(w->port[0]);
+	for (i = 0; i < w->given; i++)
+		if (port_carrier(w->port[i]))
+			return 1;
+	return 0;
+}
+
 /* What the unit knows now. Returns 1 when the host has just rewritten the state record. */
 static int look(struct watch *w, struct led_status *s)
 {
 	static char text[8192];
-	unsigned long long tx;
 	struct stat st;
-	int spoke = 0;
+	int spoke = 0, i;
 
-	s->link = !read_text(w->carrier, text, sizeof(text)) && text[0] == '1';
-	tx = !read_text(w->tx_bytes, text, sizeof(text)) ? strtoull(text, NULL, 10) : 0;
-	s->flowing = tx - w->last_tx >= FLOWING_BYTES;
-	w->last_tx = tx;
 	if (stat(w->state, &st)) {
 		led_parse_state(NULL, s);	/* no record: nothing loaded since boot */
+		w->stream_ports = 0;
 		w->seen_state = 0;
 	} else if (!w->seen_state || st.st_mtime != w->state_mtime || st.st_mtim.tv_nsec != w->state_nsec) {
-		if (!read_text(w->state, text, sizeof(text)))
+		if (!read_text(w->state, text, sizeof(text))) {
 			led_parse_state(text, s);
+			w->stream_ports = led_parse_interfaces(text, w->stream);
+			for (i = 0; i < w->stream_ports; i++)
+				port_index(w, w->stream[i]);
+		}
 		spoke = w->seen_state;	/* not the record found at start */
 		w->seen_state = 1;
 		w->state_mtime = st.st_mtime;
 		w->state_nsec = st.st_mtim.tv_nsec;
 	}
+	s->link = ports_link(w, s);
+	s->flowing = ports_sent(w) >= FLOWING_BYTES;
 	s->ended = s->streaming && !access(w->done, F_OK);
 	return spoke;
 }
@@ -280,7 +351,7 @@ static void demo(float brightness, double seconds)
 
 static int usage(void)
 {
-	fprintf(stderr, "usage: w1700k-led DEVICE [--state FILE] [--done FILE] [--key FILE] [--iface IF] [--brightness B]\n"
+	fprintf(stderr, "usage: w1700k-led DEVICE [--state FILE] [--done FILE] [--key FILE] [--iface IF]... [--brightness B]\n"
 		"       [--demo [SECONDS] | --show H S B | --status]\n");
 	return 2;
 }
@@ -290,7 +361,6 @@ int main(int argc, char **argv)
 	struct sigaction sa = { .sa_handler = on_signal };
 	static struct watch w = { .state = "/tmp/w1700k-state.json", .done = "/tmp/w1700k-stream.done",
 				  .key = "/run/w1700k-key" };
-	const char *iface = "eth1";
 	float brightness = 0.8f;
 	struct led_engine e;
 	struct hsb colour = { 0 };
@@ -308,7 +378,8 @@ int main(int argc, char **argv)
 		} else if (!strcmp(argv[i], "--key") && i + 1 < argc) {
 			w.key = argv[++i];
 		} else if (!strcmp(argv[i], "--iface") && i + 1 < argc) {
-			iface = argv[++i];
+			if (port_index(&w, argv[++i]) < 0)
+				return usage();
 		} else if (!strcmp(argv[i], "--brightness") && i + 1 < argc) {
 			brightness = led_clamp((float)atof(argv[++i]));
 		} else if (!strcmp(argv[i], "--demo")) {
@@ -335,8 +406,9 @@ int main(int argc, char **argv)
 		demo(brightness, demo_seconds);
 		return 0;
 	}
-	snprintf(w.carrier, sizeof(w.carrier), "/sys/class/net/%.40s/carrier", iface);
-	snprintf(w.tx_bytes, sizeof(w.tx_bytes), "/sys/class/net/%.40s/statistics/tx_bytes", iface);
+	if (!w.ports)
+		port_index(&w, "eth1");
+	w.given = w.ports;
 	if (status)
 		return report(&w);
 	led_engine_start(&e, now());

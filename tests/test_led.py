@@ -174,6 +174,27 @@ class Led(unittest.TestCase):
             f.write(text)
         return path
 
+    def test_the_ports_a_stream_leaves_by_are_read_from_the_record(self):
+        """The record names them in `interfaces`: one, or two for a stream by two ports. The LED
+        goes by all of them while the stream runs (ledd.c ports_link)."""
+        def ports(text):
+            path = os.path.join(self.tmp.name, 'ports.json')
+            with open(path, 'w') as f:
+                f.write(text)
+            return subprocess.run([self.tool, 'ports', path], capture_output=True, text=True, check=True).stdout.split()
+        for indent in (None, 1, 4):
+            with self.subTest(indent=indent):
+                record = {'loaded': True, 'packing': 'raw', 'interfaces': ['eth2', 'eth1'], 'band': 1}
+                self.assertEqual(ports(json.dumps(record, indent=indent)), ['2', 'eth2', 'eth1'])
+                record['interfaces'] = ['eth1']
+                self.assertEqual(ports(json.dumps(record, indent=indent)), ['1', 'eth1'])
+                record['interfaces'] = []
+                self.assertEqual(ports(json.dumps(record, indent=indent)), ['0'])
+        self.assertEqual(ports(json.dumps({'loaded': True, 'packing': 'raw'})), ['0'], 'a record from before')
+        self.assertEqual(ports(json.dumps({'interfaces': ['a', 'b', 'c']})), ['2', 'a', 'b'], 'no more than two')
+        self.assertEqual(ports('{"interfaces": ["' + 'x' * 40 + '", "eth1"]}'), ['1', 'eth1'], 'a name too long is no port')
+        self.assertEqual(subprocess.run([self.tool, 'ports', '/nonexistent'], capture_output=True, text=True).stdout.split(), ['0'])
+
     def test_the_engine_greets_fades_and_acknowledges(self):
         rows = [tuple(float(v) for v in line.split()) for line in self.run_tool('engine').splitlines()]
         at = {round(t, 2): (h, s, b) for t, h, s, b in rows}

@@ -59,6 +59,20 @@ int main(int argc, char **argv)
 		       patterns[look.pattern], look.colour.h, look.colour.s, look.colour.b, look.period, look.depth,
 		       look.turn,
 		       s.loaded, s.streaming, s.reduced, s.rate_msps, s.unlocked);
+	} else if (argc == 3 && !strcmp(argv[1], "ports")) {
+		char names[LED_STREAM_PORTS][LED_PORT_NAME], text[8192];
+		FILE *f = fopen(argv[2], "r");
+		size_t n = f ? fread(text, 1, sizeof(text) - 1, f) : 0;
+		int k, count;
+
+		text[n] = 0;
+		if (f)
+			fclose(f);
+		count = led_parse_interfaces(f ? text : NULL, names);
+		printf("%d", count);
+		for (k = 0; k < count; k++)
+			printf(" %s", names[k]);
+		printf("\n");
 	} else if (argc == 2 && !strcmp(argv[1], "engine")) {
 		const struct led_look green = { LED_STEADY, { 120, 1, 0.7f }, 0, 0, 0 };
 		const struct led_look blue = { LED_STEADY, { 225, 1, 0.9f }, 0, 0, 0 };
