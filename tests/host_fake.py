@@ -694,7 +694,17 @@ class FakeDevice:
         self.filter[0] = min(rf.FILTER_CODE[b], 3)
         return self._rf_block(0, 36, mt7975_filter_words(self.filter[0]))
 
-    MT7975_FORMS = {rf.RF_FILTER: _mt7975_filter}
+    def _mt7975_status(self, b, c):
+        """STATUS: k 0's INT (its strobe reads 0) and VT words, done and band code words, every
+        chain's 0x160 and 0xb00, every chain's gain word."""
+        lo = self.lo.get(0, 0)
+        nf = ((lo << 20) + 15_000_000) // 30_000_000
+        row = self.filter.get(0, 0)
+        words = mt7975_filter_words(row)
+        outs = [nf & 0x3FFFFFFF, 8 * (lo // 1_000_000) + 1] + self._mt7975_words() + words[:4] + words[8:12]
+        return self._rf_block(0, 16, outs + [self.gain.get(0, 0)] * 4)
+
+    MT7975_FORMS = {rf.RF_FILTER: _mt7975_filter, rf.RF_STATUS: _mt7975_status}
 
     def _mt7975_words(self):
         """Band 0's MT7975 synthesizer as read now: its done word and its VCO band code word."""

@@ -531,14 +531,10 @@ class Controller:
         return self.run(None, self._occupancy, seconds, per_second, threshold_db, keep)
 
     def rf_status(self):
-        """The active band's synthesizer, filter codes and gain words as the hardware reads them.
-        Band 0's MT7975 has no STATUS (our firmware's names MT7976 registers and refuses it): of it,
-        LOCKS' done word and VCO band code (rf.mt7975_status); its LO and rate are in the state."""
+        """The active band's synthesizer, filter codes and gain words as the hardware reads them
+        (band 0's MT7975: its own, rf.status)."""
         self._require_loaded()
-        if self._mt7975(self.band):
-            out = rf.mt7975_status(self._session(), self.bands_up)
-        else:
-            out = rf.status(self._session(), self.band)
+        out = rf.status(self._session(), self.band, mt7975=self._mt7975(self.band))
         self._check_locks()
         self._changed()
         return out

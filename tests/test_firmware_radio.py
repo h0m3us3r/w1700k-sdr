@@ -982,9 +982,9 @@ class MT7975Stages(unittest.TestCase):
                           (o[1] & 3 or o[1] >> 12 & 15 not in (0, 1, 2, 3, 15) or o[1] >> 16)],
                          'die 0 alone, aligned, k 0..3 and TOP only')
         self.assertEqual(len([o for o in ops if o[0] & 0xFF == rf.APOLL]), 12, 'three rounds of the done poll on each chain')
-        for p in (gain, band, filt):
+        for p in (gain, band, filt, status):
             self.assertEqual(p['res'], 0)
-        for p in (hold, rephase, trim, status):              # no MT7975 form yet: refused
+        for p in (hold, rephase, trim):              # no MT7975 form yet: refused
             self.assertEqual(p['res'], CTL_BAD_ARG)
         self.assertEqual([tuple(o) for o in locks['ops']],
                          [rf.ar(rf.reg(0, 0, 0xD7C)), rf.ar(rf.reg(1, 4, 0xCA4)), rf.ar(rf.reg(2, 4, 0xCA4)),
@@ -1040,6 +1040,17 @@ class MT7975Stages(unittest.TestCase):
                 mine[key] = (read[key] & ~o[2]) | o[3] if o[0] == rf.ARMW else o[2]
             self.assertEqual(mine, wrote, (name, mhz))
             self.assertEqual(len(mine), 20)
+
+    def test_status_reads_its_synthesizer_filter_and_gain_words(self):
+        """STATUS on the MT7975: k 0's INT and VT words, its done word and VCO band code word, every
+        chain's 0x160 and 0xb00, every chain's RXGAIN: 16 result words."""
+        csd = lambda chain: 0x83000000 + (chain << 16) + 0xC4    # noqa: E731
+        p = self.rfctl((rf.RF_STATUS, 0, 0))[0]
+        self.assertEqual([tuple(o) for o in p['ops']],
+                         [rf.ar(rf.reg(0, 0, r)) for r in (0xC6C, 0xC70, 0xD7C, 0xD70)] +
+                         [rf.ar(rf.reg(0, k, 0x160)) for k in range(4)] + [rf.ar(rf.reg(0, k, 0xB00)) for k in range(4)] +
+                         [rf.r32(csd(c)) for c in range(4)])
+        self.assertEqual((p['res'], p['out'], p['check'], p['count']), (0, 0, 0xFFFFFFFF, rf.RF_OUT_MAX))
 
 
 if __name__ == '__main__':

@@ -338,16 +338,24 @@ class MT7975Commands(unittest.TestCase):
             rf.synth_health(self.session, (1, 2))
         self.assertEqual([op[0] for op in self.dev.rf_ops].count(rf.RF_LOCKS), 7)
 
-    def test_status_is_what_locks_reads_of_it(self):
+    def test_status_reads_its_synthesizer_filter_and_gain_words(self):
+        """STATUS of it, decoded: the LO its INT word gives, VT, the done flag and band code, every
+        chain's filter row (and as MHz) and 0xb00 word, every chain's gain."""
         rf.tune(self.session, 0, 2_437_000_000, mt7975=True)
+        rf.set_filter(self.session, 0, 40)
+        rf.set_gain(self.session, 0, 2, 9)
         self.dev.rf_ops.clear()
-        self.assertEqual(rf.mt7975_status(self.session, (0, 1, 2)),
-                         {'band': 0, 'die': 'MT7975', 'vco': 'done', 'done_word': '0x40350002',
-                          'vco_band_code': host_fake.mt7975_band_code(2_437_000_000), 'filter_codes': None,
-                          'gain': None})
-        self.assertEqual(self.dev.rf_ops, [(rf.RF_LOCKS, 0, 0, 0)], 'no STATUS')
-        with self.assertRaisesRegex(rf.CtlError, 'refused'):
-            rf.status(self.session, 0)
+        self.assertEqual(rf.status(self.session, 0, mt7975=True),
+                         {'band': 0, 'die': 'MT7975', 'lo_hz': 2_437_000_008, 'vt': 8 * 2437 + 1, 'vco': 'done',
+                          'done_word': '0x40350002', 'vco_band_code': host_fake.mt7975_band_code(2_437_000_000),
+                          'filter_codes': [1] * 4, 'filter_mhz': [40] * 4, 'filter_b00': [0x10] * 4,
+                          'gain': ['lna 2 lpf 9'] * 4})
+        self.assertEqual(self.dev.rf_ops, [(rf.RF_STATUS, 0, 0, 0)])
+        self.dev.unlocking[0] = 1
+        with self.assertRaises(rf.SynthUnlocked):
+            rf.tune(self.session, 0, 2_440_000_000, mt7975=True)
+        self.assertEqual(rf.status(self.session, 0, mt7975=True)['vco'], 'not done')
+        self.assertEqual(rf.status(self.session, 1)['band'], 1, 'the other bands as before')
 
     def test_no_hold_of_it_and_the_others_kept_as_they_were(self):
         with self.assertRaisesRegex(rf.HoldRefused, 'its MT7975 has no HOLD'):

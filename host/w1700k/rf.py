@@ -22,7 +22,7 @@ send or read it differently take `mt7975` (band 0 is that die, up).
 import json
 import time
 
-from .radio import LO_RANGE, lo_range  # noqa: F401 (LO_RANGE: rf.LO_RANGE for the firmware tests)
+from .radio import LO_RANGE, MT7975_FRAC_BITS, MT7975_LO_STEP_HZ, lo_range  # noqa: F401 (LO_RANGE: rf.LO_RANGE for the firmware tests)
 from .unit import DEVICE
 
 CTL_BASE = 0x0090F400
@@ -284,6 +284,22 @@ def _status(band, words):
             'gain': [_describe_gain(g) for g in words[5 + n:]]}
 
 
+def _mt7975_status(words):
+    """STATUS's words of band 0's MT7975 decoded (firmware/radio/rfctl.c mt7975_status): k 0's INT
+    word (N.F of the LO in Q20 of 30 MHz; its load strobe [31] reads 0) and VT word, its done word
+    and VCO band code word, every chain's 0x160 (its [31:30] the filter's row: 0..3, 20 << row MHz)
+    and 0xb00 ([29:24] a class word), every chain's gain word."""
+    n = CHAINS[0]
+    nf = words[0] & 0x3FFFFFFF
+    rows = [w >> 30 & 3 for w in words[4:4 + n]]
+    return {'band': 0, 'die': 'MT7975', 'lo_hz': round(nf * MT7975_LO_STEP_HZ / (1 << MT7975_FRAC_BITS)),
+            'vt': words[1] & 0xFFFF, 'vco': 'done' if words[2] & MT7975_DONE else 'not done',
+            'done_word': f'{words[2]:#010x}', 'vco_band_code': words[3] >> MT7975_BAND_CODE_SHIFT,
+            'filter_codes': rows, 'filter_mhz': [20 << r for r in rows],
+            'filter_b00': [w >> 24 & 0x3F for w in words[4 + n:4 + 2 * n]],
+            'gain': [_describe_gain(g) for g in words[4 + 2 * n:]]}
+
+
 def _describe_gain(word):
     if not word:
         return 'agc'
@@ -427,9 +443,11 @@ def set_trim(session, band, code):
     return rf_command(session, RF_TRIM, band, code)[1]
 
 
-def status(session, band):
-    """Synthesizer, filter codes and gain words of a band, as read from the hardware."""
-    return _status(band, rf_command(session, RF_STATUS, band)[1])
+def status(session, band, mt7975=False):
+    """Synthesizer, filter codes and gain words of a band, as read from the hardware; of band 0's
+    MT7975 (`mt7975`) its own (_mt7975_status)."""
+    words = rf_command(session, RF_STATUS, band)[1]
+    return _mt7975_status(words) if mt7975 and band == 0 else _status(band, words)
 
 
 def locks_words(session, bands=BANDS):
@@ -466,20 +484,6 @@ def synth_locks(session, bands=BANDS, mt7975=False):
     """Whether each band's synthesizer reports lock (band 0's MT7975: its done flag); None for a
     band not in `bands`."""
     return [None if h is None else h[0] == 0 for h in synth_health(session, bands, mt7975)]
-
-
-def mt7975_status(session, bands):
-    """What our firmware reads of band 0's MT7975 (a W1701K's, up; `bands`: the bands that are up):
-    STATUS names MT7976 registers and refuses it, so LOCKS' two words of it, the done word (k 0
-    0xd7c, [21] the done flag) and the VCO band code word (k 0 0xd70, [31:16]). Its filter codes and
-    gain words are not read."""
-    words = locks_words(session, bands)[0]
-    if words is None:
-        raise CtlError('LOCKS read nothing of band 0')
-    done, code = words
-    return {'band': 0, 'die': 'MT7975', 'vco': 'done' if done & MT7975_DONE else 'not done',
-            'done_word': f'{done:#010x}', 'vco_band_code': code >> MT7975_BAND_CODE_SHIFT,
-            'filter_codes': None, 'gain': None}
 
 
 def select_band(session, band):

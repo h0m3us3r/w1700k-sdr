@@ -1726,20 +1726,22 @@ class W1701KWithItsMT7975(ControllerTest):
         self.assertEqual((self.ctl.state()['radio']['band'], self.dev.icap_band), (0, 0))
         self.assertEqual(self.dev.radio_commands[-1], ('select', (0,)))
 
-    def test_status_reads_locks_not_status(self):
-        """Its STATUS is refused by our firmware: what LOCKS reads of it, its LO and rate in the state."""
+    def test_status_reads_its_own_words(self):
+        """`status --rf` of it: its STATUS (the LO its words give, the done flag and band code, every
+        chain's filter row and gain), then every band's lock."""
         self.loaded(0)
         out = self.ctl.rf_status()
-        self.assertEqual(out, {'band': 0, 'die': 'MT7975', 'vco': 'done', 'done_word': f'{host_fake.MT7975_DONE_WORD:#010x}',
+        self.assertEqual(out, {'band': 0, 'die': 'MT7975', 'lo_hz': mt7975_lo(2_442_000_000), 'vt': 8 * 2441 + 1,
+                               'vco': 'done', 'done_word': f'{host_fake.MT7975_DONE_WORD:#010x}',
                                'vco_band_code': host_fake.mt7975_band_code(mt7975_lo(2_442_000_000)),
-                               'filter_codes': None, 'gain': None})
-        self.assertEqual(self.dev.rf_ops, [(rf.RF_LOCKS, 0, 0, 0)] * 2, 'no STATUS sent')
+                               'filter_codes': [3] * 4, 'filter_mhz': [160] * 4, 'filter_b00': [0x20] * 4,
+                               'gain': ['agc'] * 4})
+        self.assertEqual(self.dev.rf_ops, [(rf.RF_STATUS, 0, 0, 0), (rf.RF_LOCKS, 0, 0, 0)])
         shown = cli.run_command(self.ctl, cli.build_parser().parse_args(['status', '--rf']))
         self.assertEqual(shown['rf_registers'], out)
         self.assertEqual((shown['radio']['band'], shown['radio']['lo_hz'], shown['radio']['sample_rate'],
                           shown['radio']['synth_locked']), (0, mt7975_lo(2_442_000_000), 320_000_000, [True, True, True]))
         self.assertIsNone(cli.run_command(self.ctl, cli.build_parser().parse_args(['status'])))
-        self.assertNotIn(rf.RF_STATUS, self.kinds())
         self.ctl.configure(1)
         self.assertEqual(self.ctl.rf_status()['band'], 1)
         self.assertEqual(self.dev.rf_ops[-2], (rf.RF_STATUS, 1, 0, 0), 'the other bands as before')
