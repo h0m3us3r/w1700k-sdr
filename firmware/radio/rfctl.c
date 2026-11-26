@@ -83,8 +83,8 @@ static int band_ok(uint32_t band)
  * D-die words and serve it as any band; TUNE and LOCKS have an MT7975 form (LOCKS: the done word,
  * whose MT7975_SX_DONE_FLAG is the only lock indication MediaTek uses, and the VCO band code word,
  * in place of the status and the tuning voltage), and so have FILTER (its bandwidth-class words),
- * STATUS (those words) and TRIM (its RC code), on its own registers (mt7975.h); HOLD and REPHASE
- * name MT7976 registers and refuse it. */
+ * STATUS (those words), TRIM (its RC code) and REPHASE (its software pair 0x1e4 / 0x1e8), on its
+ * own registers (mt7975.h); HOLD names MT7976 registers and refuses it. */
 static int band_mt7975(uint32_t band)
 {
 	return band_ok(band) && band == MT7975_DIE && radio_is_mt7975(MT7975_DIE);
@@ -593,10 +593,33 @@ uint32_t rfctl_hold(uint32_t band, uint64_t hz, struct rfctl_op *ops, uint32_t m
 _Static_assert(!(ADIE_CHAIN_EN_RX & (ADIE_CHAIN_EN_TX_MASK | ADIE_CHAIN_EN_TXDET_A | ADIE_CHAIN_EN_TXDET_B)),
 	       "REPHASE names no transmit block");
 
+_Static_assert(!(MT7975_CHAIN_SW_RX & MT7975_CHAIN_STATE_TX_BITS) &&
+	       !(MT7975_CHAIN_OVR_MANUAL & MT7975_CHAIN_STATE_TX_BITS), "the MT7975's REPHASE names no transmit block");
+
+/* The MT7975's (mt7975.h "A chain under software control"): the chain taken as MediaTek's RX DC
+ * calibration takes it (the receive state, then the override's [31] by a read-modify-write), held
+ * receiving, its blocks off, and handed back, the last two as the MT7976's REPHASE. Every value
+ * one MediaTek writes there. [not run on a unit] */
+static uint32_t mt7975_rephase(uint32_t chain, struct prog *p)
+{
+	const uint32_t die = MT7975_DIE, k = ADIE_K_WF(chain);
+
+	if (chain >= MT7975_NUM_CHAINS)
+		return 0;
+	aw(p, die, k, MT7975_CHAIN_STATE_SW, MT7975_CHAIN_SW_RX);
+	armw(p, die, k, MT7975_CHAIN_STATE_OVR, MT7975_CHAIN_OVR_MANUAL, MT7975_CHAIN_OVR_MANUAL);
+	put(p, MT7996_PROBE_CTL_OP_DELAY | HW_PREP(MT7996_PROBE_CTL_OP_ARG, REPHASE_HOLD_US), 0, 0, 0);
+	aw(p, die, k, MT7975_CHAIN_STATE_SW, 0);
+	aw(p, die, k, MT7975_CHAIN_STATE_OVR, 0);
+	return done(p);
+}
+
 uint32_t rfctl_rephase(uint32_t band, uint32_t chain, struct rfctl_op *ops, uint32_t max)
 {
 	struct prog p = { ops, 0, max };
 
+	if (band_mt7975(band))
+		return mt7975_rephase(chain, &p);
 	if (!band_7677(band) || chain >= chains[band])
 		return 0;
 	aw(&p, band, ADIE_K_WF(chain), ADIE_CHAIN_OVR, ADIE_CHAIN_OVR_MANUAL);

@@ -982,9 +982,9 @@ class MT7975Stages(unittest.TestCase):
                           (o[1] & 3 or o[1] >> 12 & 15 not in (0, 1, 2, 3, 15) or o[1] >> 16)],
                          'die 0 alone, aligned, k 0..3 and TOP only')
         self.assertEqual(len([o for o in ops if o[0] & 0xFF == rf.APOLL]), 12, 'three rounds of the done poll on each chain')
-        for p in (gain, band, filt, status, trim):
+        for p in (gain, band, filt, status, trim, rephase):
             self.assertEqual(p['res'], 0)
-        for p in (hold, rephase):              # no MT7975 form yet: refused
+        for p in (hold,):              # no MT7975 form yet: refused
             self.assertEqual(p['res'], CTL_BAD_ARG)
         self.assertEqual([tuple(o) for o in locks['ops']],
                          [rf.ar(rf.reg(0, 0, 0xD7C)), rf.ar(rf.reg(1, 4, 0xCA4)), rf.ar(rf.reg(2, 4, 0xCA4)),
@@ -1067,6 +1067,21 @@ class MT7975Stages(unittest.TestCase):
                          [rf.ar(rf.reg(0, k, 0x160)) for k in range(4)] + [rf.ar(rf.reg(0, k, 0xB00)) for k in range(4)] +
                          [rf.r32(csd(c)) for c in range(4)])
         self.assertEqual((p['res'], p['out'], p['check'], p['count']), (0, 0, 0xFFFFFFFF, rf.RF_OUT_MAX))
+
+    def test_rephase_takes_a_chain_as_mediateks_dc_calibration_does(self):
+        """REPHASE on the MT7975: the chain's software state to the receive state 0x0003fbcb (what
+        MediaTek's coarse RX DC calibration writes there, WM 0xe004e48e), the override's [31] set
+        by a read-modify-write (as MediaTek's), 1 ms, the blocks off, the override 0: no transmit
+        bit anywhere, no other chain or register touched. Chain 4 refused (the die has four)."""
+        for chain in range(4):
+            p = self.rfctl((rf.RF_REPHASE, chain, 0))[0]
+            sw, ovr = rf.reg(0, chain, 0x1E4), rf.reg(0, chain, 0x1E8)
+            self.assertEqual([tuple(o) for o in p['ops']],
+                             [rf.aw(sw, 0x0003FBCB), rf.armw(ovr, 0x80000000, 0x80000000), rf.delay(1000), rf.aw(sw, 0),
+                              rf.aw(ovr, 0)], chain)
+            self.assertEqual((p['res'], p['out'], p['check']), (0, 0, 0xFFFFFFFF))
+        self.assertFalse((0x0003FBCB | 0x80000000) & (0x01F80004 | 1 << 28 | 1 << 29), 'no transmit block or detector')
+        self.assertEqual(self.rfctl((rf.RF_REPHASE, 4, 0))[0]['res'], CTL_BAD_ARG)
 
 
 if __name__ == '__main__':

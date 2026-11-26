@@ -191,6 +191,18 @@ class Guard(unittest.TestCase):
         self.run_(('AR', areg(1, 0, 0x004)), ('AW', areg(2, 0, 0x050), 0x1234), ('SAR', 1), ('SAR', 2),
                   ('AW', areg(1, 0, 0x1D8), 0x01F823C5), state=s)
 
+    def test_an_mt7975_rephase_runs_and_its_transmit_variants_do_not(self):
+        """REPHASE's program on the MT7975 (rfctl.c mt7975_rephase: the receive state, the override's
+        [31], 1 ms, 0, 0) runs on every chain, as a raw program too; the same with a transmit block or
+        detector in the state word is denied, and the fine DC calibration's 0x8003fbcb runs."""
+        s = self.STATE_7975_ON
+        for k in range(4):
+            sw, ovr = areg(0, k, 0x1E4), areg(0, k, 0x1E8)
+            self.run_(('AW', sw, 0x0003FBCB), ('ARMW', ovr, 0x80000000, 0x80000000), ('DELAY', 0), ('AW', sw, 0),
+                      ('AW', ovr, 0), ('AW', sw, 0x8003FBCB), state=s)
+            self.denied(('AW', sw, 0x0003FBCB | 1 << 20), ('AW', sw, 0x0003FBCB | 1 << 2), ('AW', sw, 0x0003FBCB | 1 << 29),
+                        ('ARMW', ovr, 0x80000000, 0x80000000 | 1 << 28), state=s)
+
     def test_without_the_mt7975_bit_die_0_is_judged_as_before(self):
         """The MT7975's rules are the bit's alone: a 577 board without a stage asked keeps die 0's
         two identifying reads, a 677 board its MT7976 rules."""
