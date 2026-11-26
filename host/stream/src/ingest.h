@@ -56,8 +56,10 @@ private:
 
 // Receives the stream on IP:PORT with several threads (SO_REUSEPORT; the unit cycles its source
 // port so the flows spread over them) and files every completion into the ring by its sequence
-// number. A run starts with the first completion after a second of silence, after a jump in
-// sequence, or after restart_run().
+// number, whichever socket and whichever of the unit's addresses it came by: a stream sent by two
+// of the unit's ports to two of this host's (bound to 0.0.0.0) is put in order like one. A run
+// starts with the first completion after a second of silence, after a jump in sequence, or after
+// restart_run().
 class Ingest {
 public:
     struct Stats {
@@ -85,9 +87,11 @@ public:
         uint64_t run = 0, newest = 0;
     };
 
-    // `unit_ip`: the only sender heard, when not empty.
+    // A unit sends from one address, or from two (one a port, the export by two ports).
+    static constexpr unsigned kUnits = 2;
+    // `units`: the only senders heard, at most kUnits, when not empty.
     Ingest(SampleRing &ring, const std::string &bind_ip, unsigned port, unsigned threads,
-           const std::string &unit_ip = std::string());
+           const std::vector<std::string> &units = {});
     ~Ingest();
     Ingest(const Ingest &) = delete;
     Ingest &operator=(const Ingest &) = delete;
@@ -108,7 +112,9 @@ private:
 
     SampleRing &ring_;
     const std::string bind_ip_;
-    uint32_t unit_ = 0;                  // the unit's address in network order; 0: any sender
+    bool unit_at(uint32_t address) const;  // network order
+    uint32_t units_[kUnits] = {};        // the unit's addresses in network order
+    unsigned unit_count_ = 0;            // 0: any sender
     const unsigned port_, threads_;
     std::atomic<bool> stopping_{false};
     std::vector<std::unique_ptr<Worker>> workers_;

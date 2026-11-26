@@ -20,9 +20,9 @@ build/w1700k-stream                    # until Ctrl-C; consumers attach any time
 
 | option | default | |
 |---|---|---|
-| `--bind IP` | `10.77.0.10` | the stream's destination address on this host (the 10G link) |
+| `--bind IP` | `10.77.0.10` | the stream's destination address on this host (the 10G link); `0.0.0.0` for a stream by two ports (below) |
 | `--port N` | `7700` | its UDP port |
-| `--unit IP` | any sender | take the stream from this sender alone, the unit's address on the link (`10.77.0.1`) |
+| `--unit IP` | any sender | take the stream from this sender alone, the unit's address on the link (`10.77.0.1`); twice for a unit that sends from two addresses |
 | `--rx-threads N` | 8 | UDP sockets and receive threads (`SO_REUSEPORT`; the unit spreads its source ports) |
 | `--workers N` | 6 | threads that unpack and correct |
 | `--ring-mib N` | 512 | the shared ring, a power of two (512 MiB holds 0.42 s at 320 Msps) |
@@ -79,6 +79,19 @@ there; an interface with a smaller MTU drops the stream without a word), and roo
 and drops datagrams under load: counted as `socket_drops`). One service owns the port: a second
 receiver of the same port would take half the datagrams, so consumers read the ring instead. A
 second service under the same name refuses to start; at exit the object is unlinked.
+
+**By two ports.** A unit may send one stream by two of its ports to two adapters of this host,
+each in a network of its own (`w1700k` `export.second`), each completion by one or the other.
+The service bound to `0.0.0.0` takes both, and with `--unit` given once per unit address
+(`--unit 10.41.0.1 --unit 10.77.0.1`) hears nobody else. Nothing else changes: every
+completion is filed by its sequence number whichever socket and address it came by, so the two
+halves come out as one stream, in order. A path that stops (a cable pulled) costs the slices it
+was sent: each is waited for as any late slice is (250 ms, below) and then published as lost,
+and the other path's slices are published meanwhile. Each adapter needs its own address and a
+jumbo MTU (`sudo init/host/link keep IFACE ADDRESS/24 9216`, once for each). Bound to
+`0.0.0.0` the service finds no one interface to take its CPU from, so it stays off no adapter's
+interrupt CPU (`--share-irq-cpu` in effect). Tested over loopback with two senders; not run with
+a unit.
 
 ## The stream
 
