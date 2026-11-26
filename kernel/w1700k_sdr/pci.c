@@ -11,7 +11,9 @@
  * Locking: io_lock serializes all device access and the engine session; a
  * stream pump holds it for the whole stream. map_lock orders after io_lock
  * and the mm's mmap lock and guards the stream mappings. ctl_lock (a
- * spinlock, innermost) hands CTL requests to a running pump.
+ * spinlock, innermost) hands CTL requests to a running pump. plan_lock guards
+ * the export plan and is taken with nothing else held, so a plan is given
+ * while another stream runs.
  */
 #include <linux/capability.h>
 #include <linux/completion.h>
@@ -76,6 +78,12 @@ struct sdr_device {
 	struct completion ctl_done;
 	struct w1700k_sdr_ctl *ctl_req;
 	bool ctl_pumping;
+	/* EXPORT_PLAN: the plan for the next stream of the open file that gave it
+	 * (plan_file; NULL: none).
+	 */
+	struct mutex plan_lock;
+	struct w1700k_sdr_export_plan plan;
+	const struct file *plan_file;
 };
 
 static DEFINE_IDA(sdr_ids);
@@ -211,6 +219,10 @@ static int sdr_release(struct inode *inode, struct file *file)
 {
 	struct sdr_device *sdr = file->private_data;
 
+	mutex_lock(&sdr->plan_lock);
+	if (sdr->plan_file == file)
+		sdr->plan_file = NULL;	/* a plan nobody streamed with is forgotten */
+	mutex_unlock(&sdr->plan_lock);
 	kref_put(&sdr->refs, sdr_free);
 	return 0;
 }
@@ -779,14 +791,50 @@ static const struct sdr_pump_ops sdr_pump_ops = {
 	.interrupted = sdr_pump_interrupted, .now = sdr_pump_now,
 };
 
-static long sdr_do_stream_rx(struct sdr_device *sdr, void __user *user)
+/* EXPORT_PLAN: kept for the next stream of this file (the uapi header). */
+static long sdr_do_export_plan(struct sdr_device *sdr, const struct file *file, void __user *user)
+{
+	struct w1700k_sdr_export_plan plan;
+	int ret;
+
+	if (copy_from_user(&plan, user, sizeof(plan)))
+		return -EFAULT;
+	ret = sdr_export_plan_check(&plan);
+	if (ret)
+		return ret;
+	mutex_lock(&sdr->plan_lock);
+	sdr->plan = plan;
+	sdr->plan_file = plan.paths ? file : NULL;
+	mutex_unlock(&sdr->plan_lock);
+	return 0;
+}
+
+/* The plan this file gave for its next stream, taken: true and *plan filled, or false. */
+static bool sdr_take_plan(struct sdr_device *sdr, const struct file *file,
+			  struct w1700k_sdr_export_plan *plan)
+{
+	bool mine;
+
+	mutex_lock(&sdr->plan_lock);
+	mine = sdr->plan_file && sdr->plan_file == file;
+	if (mine) {
+		*plan = sdr->plan;
+		sdr->plan_file = NULL;
+	}
+	mutex_unlock(&sdr->plan_lock);
+	return mine;
+}
+
+static long sdr_do_stream_rx(struct sdr_device *sdr, const struct file *file, void __user *user)
 {
 	struct w1700k_sdr_stream_rx req;
 	struct sdr_dma_stream_header_view view;
 	const struct sdr_dma_stream_header *h;
+	struct w1700k_sdr_export_plan plan;
 	struct sdr_export x = {};
 	struct sdr_dma_ring *rx;
 	struct page **pages;
+	bool planned = false;
 	u32 count;
 	int ret;
 
@@ -795,6 +843,8 @@ static long sdr_do_stream_rx(struct sdr_device *sdr, void __user *user)
 	ret = sdr_stream_check(&req);
 	if (ret)
 		return ret;
+	if (req.timeout_ms)
+		planned = sdr_take_plan(sdr, file, &plan);
 	memset(&req.buffers, 0, sizeof(req) - offsetof(struct w1700k_sdr_stream_rx, buffers));
 	ret = mutex_lock_interruptible(&sdr->io_lock);
 	if (ret)
@@ -821,7 +871,7 @@ static long sdr_do_stream_rx(struct sdr_device *sdr, void __user *user)
 		h->header_bytes,
 	};
 	sdr_ctl_pumping(sdr, true);
-	ret = sdr_export_open(&x, &req.export, pages, &view);
+	ret = sdr_export_open(&x, &req.export, planned ? &plan : NULL, pages, &view);
 	if (!ret)
 		ret = sdr_stream_start_locked(sdr, &req);
 	if (!ret) {
@@ -864,6 +914,7 @@ static bool sdr_privileged_ioctl(unsigned int cmd)
 	case W1700K_SDR_RESET_MT:
 	case W1700K_SDR_READ_MEM:
 	case W1700K_SDR_STREAM_RX:
+	case W1700K_SDR_EXPORT_PLAN:
 	case W1700K_SDR_CTL:
 	case W1700K_SDR_LED:
 		return true;
@@ -892,7 +943,9 @@ static long sdr_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case W1700K_SDR_READ_MEM:
 		return sdr_do_mem_read(sdr, user);
 	case W1700K_SDR_STREAM_RX:
-		return sdr_do_stream_rx(sdr, user);
+		return sdr_do_stream_rx(sdr, file, user);
+	case W1700K_SDR_EXPORT_PLAN:
+		return sdr_do_export_plan(sdr, file, user);
 	case W1700K_SDR_CTL:
 		return sdr_do_ctl(sdr, user);
 	case W1700K_SDR_LED:
@@ -981,6 +1034,7 @@ static int sdr_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	spin_lock_init(&sdr->ctl_lock);
 	mutex_init(&sdr->ctl_serial);
 	init_completion(&sdr->ctl_done);
+	mutex_init(&sdr->plan_lock);
 	sdr->pdev = pdev;
 	sdr->regs = pci_iomap(pdev, 0, 0);
 	if (!sdr->regs) {
@@ -992,7 +1046,8 @@ static int sdr_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		.abi_version = W1700K_SDR_ABI_VERSION,
 		.capabilities = W1700K_SDR_CAP_HOST_OWN | W1700K_SDR_CAP_DOWNLOAD |
 				W1700K_SDR_CAP_RESET | W1700K_SDR_CAP_MEM |
-				W1700K_SDR_CAP_STREAM_RX | W1700K_SDR_CAP_CTL | W1700K_SDR_CAP_LED,
+				W1700K_SDR_CAP_STREAM_RX | W1700K_SDR_CAP_CTL | W1700K_SDR_CAP_LED |
+				W1700K_SDR_CAP_EXPORT_PLAN,
 		.vendor = pdev->vendor, .device = pdev->device, .revision = pdev->revision,
 		.max_read = SDR_MMIO_MAX_READ, .bar0_size = sdr->io.bar_size,
 	};

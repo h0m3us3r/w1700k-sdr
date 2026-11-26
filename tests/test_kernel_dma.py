@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""Driver DMA: WFDMA control against mt76, the MCU rings and the stream ring."""
+"""Driver DMA: WFDMA control against mt76, the MCU rings, the stream ring, and the export's choice
+of path by two ports."""
 import unittest
 
 from kernel_build import CProgram, have_compiler
@@ -21,6 +22,9 @@ class KernelDmaTests(unittest.TestCase):
 
     def test_stream_pump_always_stops_the_producer(self):
         self.check('pump-test.c')
+
+    def test_the_export_by_two_ports_shares_by_their_links(self):
+        self.check('export-paths-test.c')
 
 
 if __name__ == '__main__':

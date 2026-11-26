@@ -10,16 +10,26 @@
  * refuses the datagram and the slice is offered again, so the device's
  * backpressure is the only flow control. For that to be lossless on the wire
  * the QDMA congestion drop (airoha_eth TXQ_CNGST_DROP_EN) must be off.
+ *
+ * By two ports (a plan, W1700K_SDR_EXPORT_PLAN) each datagram goes to the path
+ * export-paths.c picks: of the ports that are up with their link and whose
+ * queue is not full, the one that has used the least of its link's time, each
+ * held to its share of its link. A port without its link is passed over:
+ * __dev_direct_xmit frees what such a port is given, so it would take datagram
+ * after datagram. Not run on a unit.
  */
 #include <linux/atomic.h>
 #include <linux/delay.h>
 #include <linux/etherdevice.h>
+#include <linux/ethtool.h>
 #include <linux/if_arp.h>
 #include <linux/if_ether.h>
 #include <linux/ip.h>
 #include <linux/kthread.h>
+#include <linux/math64.h>
 #include <linux/mm.h>
 #include <linux/netdevice.h>
+#include <linux/rtnetlink.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/skbuff.h>
@@ -68,28 +78,87 @@ static int sdr_export_check_dev(const struct net_device *dev, u32 payload)
 	return 0;
 }
 
-int sdr_export_open(struct sdr_export *x, const struct w1700k_sdr_stream_export *cfg,
-		    struct page **pages, const struct sdr_dma_stream_header_view *h)
+int sdr_export_plan_check(const struct w1700k_sdr_export_plan *plan)
 {
+	const struct w1700k_sdr_stream_export *c = &plan->second;
+	u32 p;
+
+	if (!plan->paths)
+		return 0;
+	if (plan->paths != W1700K_SDR_EXPORT_PATHS || !c->ifindex || c->cpu || c->flags || c->drain_ms)
+		return -EINVAL;
+	for (p = 0; p < W1700K_SDR_EXPORT_PATHS; p++)
+		if (plan->link_mbps[p] > W1700K_SDR_EXPORT_LINK_MAX)
+			return -EINVAL;
+	return 0;
+}
+
+/* What a path is given of its link: W1700K_SDR_EXPORT_LINK_PERCENT of the less of its port's
+ * speed and what its far end takes (`mbps`, 0: the port's speed), in bytes/s; 0 where neither is
+ * known (no rate of its own).
+ */
+static u64 sdr_export_link_rate(struct net_device *dev, u32 mbps)
+{
+	struct ethtool_link_ksettings link;
+
+	rtnl_lock();
+	if (!__ethtool_get_link_ksettings(dev, &link) && link.base.speed != SPEED_UNKNOWN &&
+	    link.base.speed && (!mbps || link.base.speed < mbps))
+		mbps = link.base.speed;
+	rtnl_unlock();
+	return (u64)mbps * (1000000 / 8) * W1700K_SDR_EXPORT_LINK_PERCENT / 100;
+}
+
+/* Hold path `p`'s device and check it, its addresses and its queue. */
+static int sdr_export_path_open(struct sdr_export_path *p, const struct w1700k_sdr_stream_export *c,
+				u16 queue, u32 slice_bytes)
+{
+	p->cfg = *c;
+	p->queue = queue;
+	if (!c->dst_ip || !c->dst_port || !is_valid_ether_addr(c->dst_mac))
+		return -EINVAL;
+	p->dev = dev_get_by_index(&init_net, c->ifindex);
+	if (!p->dev)
+		return -ENODEV;
+	if (sdr_export_check_dev(p->dev, slice_bytes) || queue >= p->dev->real_num_tx_queues)
+		return -EINVAL;
+	return 0;
+}
+
+int sdr_export_open(struct sdr_export *x, const struct w1700k_sdr_stream_export *cfg,
+		    const struct w1700k_sdr_export_plan *plan, struct page **pages,
+		    const struct sdr_dma_stream_header_view *h)
+{
+	const u32 paths = plan && plan->paths ? plan->paths : 1;
 	int ret = -EINVAL;
+	u32 p;
 
 	memset(x, 0, sizeof(*x));
 	if (!cfg->ifindex)
-		return 0;
-	if ((cfg->flags & ~W1700K_SDR_EXPORT_FLAGS) || !cfg->dst_ip || !cfg->dst_port ||
-	    !is_valid_ether_addr(cfg->dst_mac) || !pages || !h->slices ||
+		return paths > 1 ? -EINVAL : 0;
+	if ((cfg->flags & ~W1700K_SDR_EXPORT_FLAGS) || !pages || !h->slices ||
 	    !h->slice_bytes || h->slice_bytes % PAGE_SIZE ||
 	    h->header_bytes % PAGE_SIZE ||
 	    h->slices <= h->slots + SDR_EXPORT_MARGIN)
 		return -EINVAL;
 	if (cfg->cpu && (cfg->cpu > nr_cpu_ids || !cpu_online(cfg->cpu - 1)))
 		return -EINVAL;
-	x->dev = dev_get_by_index(&init_net, cfg->ifindex);
-	if (!x->dev)
-		return -ENODEV;
-	if (sdr_export_check_dev(x->dev, h->slice_bytes))
-		goto fail;
-	x->cfg = *cfg;
+	if (paths > 1 && (sdr_export_plan_check(plan) || plan->second.ifindex == cfg->ifindex))
+		return -EINVAL;
+	for (p = 0; p < paths; p++) {
+		ret = sdr_export_path_open(&x->path[p], p ? &plan->second : cfg,
+					   paths > 1 ? plan->queue[p] : 0, h->slice_bytes);
+		if (ret)
+			goto fail;
+		/* Without a plan the one port has no rate of its own, as it never had: a
+		 * stream may take 97.5 % of its link (host/w1700k/controller.py LINK_FILL).
+		 */
+		if (paths > 1)
+			x->rate[p].bytes_per_s = sdr_export_link_rate(x->path[p].dev, plan->link_mbps[p]);
+	}
+	x->paths = paths;
+	x->flags = cfg->flags;
+	x->drain_ms = cfg->drain_ms;
 	x->pages = pages;
 	x->header_pages = h->header_bytes >> PAGE_SHIFT;
 	x->slice_pages = h->slice_bytes >> PAGE_SHIFT;
@@ -100,6 +169,7 @@ int sdr_export_open(struct sdr_export *x, const struct w1700k_sdr_stream_export 
 	x->ctrl = h->ctrl;
 	x->completed = h->completed;
 	x->next = smp_load_acquire(x->completed);	/* pairs with the ring's release */
+	x->started_ns = ktime_get_ns();
 	x->task = kthread_create(sdr_export_thread, x, "sdr-export");
 	if (IS_ERR(x->task)) {
 		ret = PTR_ERR(x->task);
@@ -112,17 +182,42 @@ int sdr_export_open(struct sdr_export *x, const struct w1700k_sdr_stream_export 
 	wake_up_process(x->task);
 	return 0;
 fail:
-	dev_put(x->dev);
-	x->dev = NULL;
+	for (p = 0; p < W1700K_SDR_EXPORT_PATHS; p++) {
+		if (x->path[p].dev)
+			dev_put(x->path[p].dev);
+		x->path[p].dev = NULL;
+	}
+	x->paths = 0;
 	return ret;
 }
 
-static bool sdr_export_full(const struct sdr_export *x)
+static bool sdr_export_full(const struct sdr_export_path *p)
 {
-	if (netif_xmit_frozen_or_stopped(netdev_get_tx_queue(x->dev, 0)))
+	if (netif_xmit_frozen_or_stopped(netdev_get_tx_queue(p->dev, p->queue)))
 		return true;
-	return (x->dev->priv_flags & IFF_NO_QUEUE) &&
+	return (p->dev->priv_flags & IFF_NO_QUEUE) &&
 	       atomic_read(&sdr_export_queued) >= SDR_EXPORT_NOQUEUE_INFLIGHT;
+}
+
+/* The path the next datagram leaves by, NULL for none now. One path is the one port, as ever:
+ * none while its queue is full. Of two, the pick of those whose port is up with its link and
+ * whose queue is not full (export-paths.c); `floor` is for sdr_paths_used.
+ */
+static struct sdr_export_path *sdr_export_path_for(struct sdr_export *x, u64 now, u64 *floor)
+{
+	unsigned int usable = 0, p;
+	int pick;
+
+	if (x->paths == 1)
+		return sdr_export_full(&x->path[0]) ? NULL : &x->path[0];
+	for (p = 0; p < x->paths; p++) {
+		const struct sdr_export_path *q = &x->path[p];
+
+		if (netif_running(q->dev) && netif_carrier_ok(q->dev) && !sdr_export_full(q))
+			usable |= 1U << p;
+	}
+	pick = sdr_paths_pick(x->rate, x->paths, usable, now, floor);
+	return pick < 0 ? NULL : &x->path[pick];
 }
 
 /* Attach the slice's bytes, one fragment and one page reference per page. */
@@ -142,11 +237,11 @@ static void sdr_export_attach(struct sk_buff *skb, struct page **pages, u32 len)
 	skb->truesize += len;
 }
 
-/* One datagram carrying completion `seq` (`len` bytes of its slice). */
-static struct sk_buff *sdr_export_skb(struct sdr_export *x, u64 seq, u32 len)
+/* One datagram carrying completion `seq` (`len` bytes of its slice) by path `p`. */
+static struct sk_buff *sdr_export_skb(struct sdr_export *x, struct sdr_export_path *p, u64 seq, u32 len)
 {
-	const struct w1700k_sdr_stream_export *c = &x->cfg;
-	struct net_device *dev = x->dev;
+	const struct w1700k_sdr_stream_export *c = &p->cfg;
+	struct net_device *dev = p->dev;
 	struct w1700k_sdr_export_header *h;
 	unsigned int room = LL_RESERVED_SPACE(dev);
 	struct sk_buff *skb;
@@ -172,7 +267,7 @@ static struct sk_buff *sdr_export_skb(struct sdr_export *x, u64 seq, u32 len)
 	skb_reset_transport_header(skb);
 	/* Cycling the source port spreads the flow over the receiver's queues. */
 	ports = c->src_ports ? c->src_ports : 1;
-	uh->source = htons(ntohs(c->src_port) + x->port_next++ % ports);
+	uh->source = htons(ntohs(c->src_port) + p->port_next++ % ports);
 	uh->dest = c->dst_port;
 	uh->len = htons(udp_len);
 	uh->check = ~csum_tcpudp_magic(c->src_ip, c->dst_ip, udp_len, IPPROTO_UDP, 0);
@@ -202,25 +297,27 @@ static struct sk_buff *sdr_export_skb(struct sdr_export *x, u64 seq, u32 len)
 	return skb;
 }
 
-/* Send what the device accepts of the completions below `completed`. Never
+/* Send what the devices accept of the completions below `completed`. Never
  * blocks; 0, or -ENOBUFS once the oldest unsent slice may be rewritten.
  */
 static int sdr_export_pump(struct sdr_export *x, u64 completed)
 {
+	struct sdr_export_path *p;
 	struct sk_buff *skb;
 	u32 len, queued;
-	u64 lag;
+	u64 lag, now = 0, floor = 0;
 	int ret;
 
 	while (x->next < completed) {
 		lag = completed - x->next;
 		if (lag > x->safe) {
-			if (!(x->cfg.flags & W1700K_SDR_EXPORT_SHORT))
+			if (!(x->flags & W1700K_SDR_EXPORT_SHORT) && x->paths == 1)
 				return -ENOBUFS;
 			/* Beside senders that carry on, giving up would cost the rest of
 			 * the stream its short completions (seen: one stall of 0.8 s, and
-			 * 62 % of every slice after it missing). Pass over what the device
-			 * may be rewriting, count it, and go on from the newest.
+			 * 62 % of every slice after it missing). By two ports, one whose
+			 * link went would cost the rest of the stream. Pass over what the
+			 * device may be rewriting, count it, and go on from the newest.
 			 */
 			x->skipped += lag - SDR_EXPORT_RESUME;
 			x->next = completed - SDR_EXPORT_RESUME;
@@ -230,30 +327,42 @@ static int sdr_export_pump(struct sdr_export *x, u64 completed)
 		x->max_lag = max_t(u32, x->max_lag, lag);
 		len = HW_GET(WFDMA_DESC_CTRL_SD_LEN0, READ_ONCE(x->ctrl[x->next % x->slices]));
 		len = min(len, x->slice_bytes);
-		if ((x->cfg.flags & W1700K_SDR_EXPORT_SHORT) && len >= x->slice_bytes) {
+		if ((x->flags & W1700K_SDR_EXPORT_SHORT) && len >= x->slice_bytes) {
 			x->next++;	/* a full slice: the mapping's reader sends it */
 			continue;
 		}
 		/* An empty completion still goes out, as a bare header: a
 		 * receiver then sees every sequence number and no false gap.
 		 */
-		if (sdr_export_full(x))
+		if (x->paths > 1)
+			now = ktime_get_ns();
+		p = sdr_export_path_for(x, now, &floor);
+		if (!p)
 			return 0;
-		skb = sdr_export_skb(x, x->next, len);
+		skb = sdr_export_skb(x, p, x->next, len);
 		if (!skb)
 			return 0;
-		ret = __dev_direct_xmit(skb, 0);
+		ret = __dev_direct_xmit(skb, p->queue);
 		if (ret != NETDEV_TX_OK) {
-			/* Busy: still ours to free. Dropped: already freed.
-			 * Either way the slice is offered again.
+			/* Busy: still ours to free. Dropped (by two ports, one
+			 * that lost its link meanwhile): already freed. Either way
+			 * the slice is offered again.
 			 */
 			if (!dev_xmit_complete(ret))
 				kfree_skb(skb);
+			else
+				p->dropped++;
+			p->busy++;
 			x->busy++;
 			return 0;
 		}
+		if (x->paths > 1)
+			sdr_paths_used(&x->rate[p - x->path], sizeof(struct w1700k_sdr_export_header) + len,
+				       now, floor);
 		queued = atomic_read(&sdr_export_queued);
 		x->inflight_max = max(x->inflight_max, queued);
+		p->sent++;
+		p->bytes += sizeof(struct w1700k_sdr_export_header) + len + SDR_PATHS_WIRE;
 		x->sent++;
 		x->last_ns = ktime_get_ns();
 		x->next++;
@@ -265,7 +374,7 @@ static int sdr_export_pump(struct sdr_export *x, u64 completed)
 static int sdr_export_thread(void *arg)
 {
 	struct sdr_export *x = arg;
-	const bool polite = x->cfg.flags & W1700K_SDR_EXPORT_SHORT;
+	const bool polite = x->flags & W1700K_SDR_EXPORT_SHORT;
 	u64 end, sent;
 	int ret;
 
@@ -309,20 +418,21 @@ static int sdr_export_thread(void *arg)
  */
 void sdr_export_finish(struct sdr_export *x, u64 end, struct w1700k_sdr_stream_rx *out, const bool *leaving)
 {
-	unsigned int waited;
+	unsigned int waited, p;
 	bool cut = false;
 	int result;
+	u64 took;
 
-	if (!x->dev)
+	if (!x->paths)
 		return;
-	WRITE_ONCE(x->drain_until, ktime_get_ns() + (u64)x->cfg.drain_ms * NSEC_PER_MSEC);
+	WRITE_ONCE(x->drain_until, ktime_get_ns() + (u64)x->drain_ms * NSEC_PER_MSEC);
 	smp_store_release(&x->stopping, true);	/* drain_until before stopping */
-	for (waited = 0; waited < x->cfg.drain_ms + 1000; waited++) {
+	for (waited = 0; waited < x->drain_ms + 1000; waited++) {
 		if (smp_load_acquire(&x->done))	/* the thread's counters are final */
 			break;
 		if (!cut && (fatal_signal_pending(current) || READ_ONCE(*leaving))) {
 			WRITE_ONCE(x->drain_until, ktime_get_ns());
-			waited = x->cfg.drain_ms;
+			waited = x->drain_ms;
 			cut = true;
 		}
 		usleep_range(1000, 2000);
@@ -338,8 +448,18 @@ void sdr_export_finish(struct sdr_export *x, u64 end, struct w1700k_sdr_stream_r
 		usleep_range(1000, 2000);
 	if (sdr_export_inflight() && !result)
 		result = -ETIMEDOUT;	/* the device still holds datagrams */
-	dev_put(x->dev);
-	x->dev = NULL;
+	took = x->last_ns > x->started_ns ? x->last_ns - x->started_ns : 0;
+	for (p = 0; p < x->paths; p++) {
+		struct sdr_export_path *q = &x->path[p];
+
+		if (x->paths > 1)
+			pr_info("w1700k_sdr: export path %u by %s: %llu datagrams, %llu Mbit/s on the wire, of %llu its link is given; %llu refused by the port, %llu of them dropped\n",
+				p, q->dev->name, q->sent, div64_u64(q->bytes * 8000, took + 1),
+				div64_u64(x->rate[p].bytes_per_s * 8, 1000000), q->busy, q->dropped);
+		dev_put(q->dev);
+		q->dev = NULL;
+	}
+	x->paths = 0;
 	out->export_result = result;
 	out->export_slices = x->sent;
 	out->export_busy = x->busy;

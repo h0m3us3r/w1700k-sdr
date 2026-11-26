@@ -22,6 +22,8 @@
 #define W1700K_SDR_CAP_STREAM_RX (1U << 6)
 #define W1700K_SDR_CAP_CTL (1U << 7)
 #define W1700K_SDR_CAP_LED (1U << 8)
+/* Bits 9 and 10, and ioctl 0x22, are taken by another tree of this driver and left free here. */
+#define W1700K_SDR_CAP_EXPORT_PLAN (1U << 11)
 
 /* Static identity, served without touching the device. */
 struct w1700k_sdr_info {
@@ -153,7 +155,8 @@ struct w1700k_sdr_stream_ring {
  * from the ring pages (no copy; the MAC computes the UDP checksum): Ethernet,
  * IPv4 (DF), UDP, struct w1700k_sdr_export_header, then the slice's bytes.
  * The network device's queue is the only flow control; a slice the device
- * could already be rewriting ends the export with -ENOBUFS.
+ * could already be rewriting ends the export with -ENOBUFS. An export by two
+ * ports (EXPORT_PLAN, below) goes on instead, as a SHORT one does.
  *
  * W1700K_SDR_EXPORT_SHORT: only completions shorter than a slice leave this
  * way (radio-reduced chunks, events); the full ones are for a reader of the
@@ -240,6 +243,51 @@ struct w1700k_sdr_stream_rx {
 	__u32 export_inflight_max;	/* out: most datagrams queued at once */
 };
 #define W1700K_SDR_STREAM_RX _IOWR('Q', 0x1f, struct w1700k_sdr_stream_rx)
+
+/*
+ * EXPORT_PLAN (W1700K_SDR_CAP_EXPORT_PLAN): the export of the next stream by
+ * two ports of the unit at once. Path 0 is that stream's own `export`, path 1
+ * is `second`, on another port: its ifindex, addresses, ports, src_ports and
+ * dst_mac (its cpu, flags and drain_ms must be 0; path 0's hold for the
+ * export). Each datagram leaves by the path that has used the least of its
+ * link's time, of those whose port is up with its link, whose transmit queue
+ * is not full, and whose link has room. A path is given
+ * W1700K_SDR_EXPORT_LINK_PERCENT of the less of its port's speed (read at the
+ * start) and link_mbps[p] (what its far end takes; 0: the port's speed), and
+ * its datagrams go into its port's transmit queue queue[p] (0, as without a
+ * plan). No path is let fall more than a millisecond of its link's time
+ * behind the other and make it up later as a burst.
+ *
+ * With a plan, an export that falls more than slices - slots - 64
+ * completions behind passes over what the device may be rewriting and goes
+ * on from 256 behind the newest, counting what it passed over in
+ * export_unsent, as a W1700K_SDR_EXPORT_SHORT export does: a path that loses
+ * its link costs the slices the other cannot carry, and the stream goes on.
+ * The results are the stream's export_* totals over both paths; the kernel
+ * log has a line per path at the end.
+ *
+ * The plan belongs to the open file that gave it and is used once: the next
+ * STREAM_RX with timeout_ms != 0 on that file takes it, and closing the file
+ * forgets it, so a client that never gave one never streams with one.
+ * paths = 0 forgets it. Refused with -EINVAL: paths other than 0 or 2, a
+ * second.ifindex of 0, a cpu, flags or drain_ms in second, a link_mbps above
+ * W1700K_SDR_EXPORT_LINK_MAX. The STREAM_RX that takes it fails with -EINVAL
+ * before anything starts for a stream without an export, a second path on
+ * the stream's own port, a port that fails the export's checks (Ethernet, up,
+ * scatter-gather, the MTU for a slice) and a queue its port does not have.
+ * Without a plan the export is as it always was: one port, queue 0, no rate of
+ * its own, -ENOBUFS when it falls behind.
+ */
+#define W1700K_SDR_EXPORT_PATHS 2U
+#define W1700K_SDR_EXPORT_LINK_MAX 100000U	/* Mbit/s */
+#define W1700K_SDR_EXPORT_LINK_PERCENT 97U	/* of a path's link its datagrams are given */
+struct w1700k_sdr_export_plan {
+	__u32 paths;		/* in: 0 = forget; 2 = `second` beside stream_rx.export */
+	__u32 link_mbps[W1700K_SDR_EXPORT_PATHS];	/* in: the most path p's far end takes; 0: its port's speed */
+	__u16 queue[W1700K_SDR_EXPORT_PATHS];	/* in: path p's transmit queue on its port */
+	struct w1700k_sdr_stream_export second;	/* in: path 1 */
+};
+#define W1700K_SDR_EXPORT_PLAN _IOW('Q', 0x23, struct w1700k_sdr_export_plan)
 
 /*
  * CTL: word writes (in order), then word reads, in 0x0090b000-0x0090fffc,
