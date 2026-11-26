@@ -98,8 +98,10 @@ dropped from the backlog they wait in for the CPU they are steered to
 (`net.core.netdev_max_backlog`, 1000 by default: at 320 Msps by two 2.5 GbE adapters about
 55 ms of one CPU's share). Both were seen on a host whose two USB adapters share one
 controller: 206 datagrams missed in one run of ten minutes, 10,681 packets dropped from the
-backlog within three seconds of another, and nothing else lost in either. A deeper backlog is
-not yet measured. The adapters' receive work in threads of its own (`threaded` in sysfs,
+backlog within three seconds of another. With the backlog at 16384
+(`sudo sysctl -w net.core.netdev_max_backlog=16384`, and the same line in a file under
+`/etc/sysctl.d` to keep it) none was dropped from it in five further runs of 10 to 15 minutes.
+The adapters' receive work in threads of its own (`threaded` in sysfs,
 pinned to two other CPUs) made that host lose 0.6 %, 48 datagrams a second missed, and took
 nothing off the interrupt's CPU: leave it off.
 
