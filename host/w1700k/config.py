@@ -7,6 +7,7 @@
      "firmware_dir": "<repo>/firmware/build",
      "unknown_rom": false,
      "raw_access": false,
+     "mt7975": "none",
      "export": {"interface": "eth1", "src_ip": "10.77.0.1", "dst_ip": "10.77.0.10",
                 "dst_mac": null, "port": 7700, "ports": 8, "link_mbps": null, "packing": null,
                 "piece": null, "second": null, "service": "/w1700k-stream"}}
@@ -30,7 +31,12 @@ host. unknown_rom true loads our firmware onto a radio whose boot ROM is not the
 it is written for (radio.py: a load reads the ROM first and refuses any other): for studying a new
 hardware revision, and at that radio's risk. raw_access true unlocks our WM after every load
 (wm.py): its guard then no longer keeps raw programs and calls from the registers that could make
-the radio transmit, program an eFuse or wedge a die. For development.
+the radio transmit, program an eFuse or wedge a die. For development. mt7975 is how far a load
+brings up a W1701K's 2.4 GHz die, an MT7975 (BRINGUP's argument, wm.RADIO_MT7975): "none" (the
+default, and what null means) leaves it alone and band 0 off on that board, as before; "on" brings
+band 0 up on it; "top" and "init" go part of the way and leave band 0 off, for the bench. Any but
+"none" is refused by the bring-up of a board without an MT7975 (a W1700K's, an XR1710G's), and the
+load fails. EXPERIMENTAL.
 """
 import ipaddress
 import json
@@ -49,6 +55,9 @@ ENV_PATH = 'W1700K_CONFIG'
 # each one's share). 16, 14, 8, 7: bits per I/Q pair, requantised on the unit (stream.REDUCED).
 # split: 14 bits per pair at 320 Msps, half the chunks reduced by the radio and half by the unit.
 PACKINGS = ('raw', 'half', 'full', 'split', '16', '14', '8', '7')
+# The stages of a W1701K's MT7975 a load may ask for, in order (wm.RADIO_MT7975, radio_cmd.h
+# RADIO_MT7975_*): none, then each one's steps added to the last's; band 0 is up from "on".
+MT7975_STAGES = ('none', 'top', 'init', 'on')
 
 
 class ConfigError(ValueError):
@@ -103,6 +112,7 @@ class Config:
     firmware_dir: Path = REPO / 'firmware' / 'build'
     unknown_rom: bool = False         # load onto a radio whose ROM the firmware is not written for
     raw_access: bool = False          # unlock our WM after a load: raw programs and calls reach anything
+    mt7975: str = 'none'              # how far a load brings up a W1701K's MT7975 (MT7975_STAGES)
     export: ExportConfig = field(default_factory=ExportConfig)
 
 
@@ -126,7 +136,7 @@ def parse(data):
     """A Config from the decoded JSON object, validated."""
     if not isinstance(data, dict):
         raise ConfigError('the configuration must be a JSON object')
-    unknown = sorted(set(data) - {'unit', 'eeprom', 'firmware_dir', 'unknown_rom', 'raw_access', 'export'})
+    unknown = sorted(set(data) - {'unit', 'eeprom', 'firmware_dir', 'unknown_rom', 'raw_access', 'mt7975', 'export'})
     if unknown:
         raise ConfigError(f'unknown keys {unknown}')
     config = Config()
@@ -142,6 +152,12 @@ def parse(data):
             if not isinstance(data[key], bool):
                 raise ConfigError(f'{key}: expected true or false')
             config = replace(config, **{key: data[key]})
+    if 'mt7975' in data:
+        stage = 'none' if data['mt7975'] is None else data['mt7975']
+        if not isinstance(stage, str) or stage not in MT7975_STAGES:
+            raise ConfigError(f'mt7975: one of {", ".join(MT7975_STAGES)} (how far a load brings up a W1701K\'s '
+                              f'2.4 GHz die, an MT7975; "on" brings band 0 up), or left out; not {stage!r}')
+        config = replace(config, mt7975=stage)
     for key in ('eeprom', 'firmware_dir'):
         if key in data:
             if not isinstance(data[key], str):
