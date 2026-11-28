@@ -26,8 +26,10 @@
  * chain state in 0x1e4 / 0x1e8, the engine at 0xad8..0xaf4, 0x09c, 0xbd4, 0xbe8, the step override
  * 0x768, no TOP word, no FEM or bandwidth-class branch, the tail's words 0x1f0 / 0x1f4 in place of
  * 0x031 / 0x032. MediaTek's result read and write-back on this die name the MT7976's rows (most of
- * them unaligned there): left out with the backup, so its codes are neither checked nor replaced
- * and dcoc_fail stays 0 for it.
+ * them unaligned there): left out with the backup. Ours reads the fine item's rows where this die
+ * keeps them (MT7975_DCOC_FINE_ROWS, measured) and checks them as on the other dies, recording a
+ * failure in dcoc_fail without writing defaults; the coarse item's codes are not found, and not
+ * checked.
  */
 #include "hw/adie/adie.h"
 #include "hw/adie/dcoc.h"
@@ -72,6 +74,7 @@ struct row {
 #define ROW(idx, fields)	{ (idx), (fields) },
 static const struct row fine_rows[] = { ADIE_DCOC_FINE_ROWS(ROW) };
 static const struct row step_rows[] = { ADIE_DCOC_STEP_ROWS(ROW) };
+static const struct row fine_rows_75[] = { MT7975_DCOC_FINE_ROWS(ROW) };
 
 static const uint8_t steps_77[] = ADIE_DCOC_STEPS_MT7977;
 static const uint8_t steps_76[] = ADIE_DCOC_STEPS_MT7976;
@@ -541,15 +544,20 @@ static void gate(uint32_t band)
 
 /* MediaTek's tail after each body (hw/mt7996/phy_cal.h "Tail of every DCOC body"), with our
  * restore in place of its backup restore; then, if the codes failed the check, the item's
- * defaults, where MediaTek's write-back writes them. */
+ * defaults, where MediaTek's write-back writes them (not on the MT7975: there its write-back names
+ * the MT7976's rows, and the failure is only recorded). */
 static void tail(const struct dcoc *c, uint32_t fine)
 {
 	const struct row *rows = fine ? fine_rows : step_rows;
 	uint32_t nrows = fine ? NELEM(fine_rows) : NELEM(step_rows);
 	uint32_t d4d0 = MT7996_PHY_WFCOMM_D4D0(c->band), w = c->wf, bad, i, n;
 
-	/* The MT7975: MediaTek's result read names the MT7976's rows (mt7975_dcoc.h): no check. */
-	bad = c->mt7975 ? 0 : check(c, rows, nrows, fine);
+	/* The MT7975: the fine rows where this die keeps them (mt7975_dcoc.h); its coarse rows are
+	 * not known, and not checked. */
+	if (c->mt7975)
+		bad = fine ? check(c, fine_rows_75, NELEM(fine_rows_75), 1) : 0;
+	else
+		bad = check(c, rows, nrows, fine);
 	/* V:e0048b26: every lane [8n+4] = 1, [8n+3:8n] = 0, from lane 3 down */
 	for (n = MT7996_PHY_WFCOMM_D4D0_LANES; n-- > 0;) {
 		hal_set(d4d0, MT7996_PHY_WFCOMM_D4D0_EN(n));
@@ -576,11 +584,13 @@ static void tail(const struct dcoc *c, uint32_t fine)
 	hal_clr(MT7996_PHY_DSP_EF00(c->band), MT7996_PHY_DSP_EF00_PULSE);
 	hal_udelay(MT7996_PHY_CALEND_US);
 	restore(c);
-	if (!bad)	/* always on the MT7975 */
+	if (!bad)
+		return;
+	dcoc_fail[c->band] |= fine ? DCOC_FAIL_FINE(w) : DCOC_FAIL_STEP(w);
+	if (c->mt7975)
 		return;
 	for (i = 0; i < nrows; i++)
 		wr(c, w, rows[i].idx, fine ? ADIE_DCOC_F_DEFAULT : ADIE_DCOC_S_DEFAULT);
-	dcoc_fail[c->band] |= fine ? DCOC_FAIL_FINE(w) : DCOC_FAIL_STEP(w);
 }
 
 /* ------------------------------------------------------------------ entry */

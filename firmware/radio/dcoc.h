@@ -23,11 +23,14 @@
  * fails stops the run before that chain is touched (RADIO_ERR_HW).
  *
  * The W1701K's band 0, its MT7975 brought up to RADIO_MT7975_ON (hw/adie/mt7975_dcoc.h): the same
- * items on k 0..3 with MediaTek's MT7975 bodies and this die's save list, 768 A-die transactions
- * with the polls satisfied at their first reads, and the fine engine's 1.5 ms wait per chain. No
- * range check: MediaTek's reads the MT7976's result rows there, so dcoc_fail[0] stays 0. Ours: a
- * chain whose saved state words hold a transmit bit is not touched (HAL_FAIL_STATE, arg its
- * HAL_AREG; RADIO_ERR_HW). [not run on a unit]
+ * items on k 0..3 with MediaTek's MT7975 bodies and this die's save list, 792 A-die transactions
+ * with the polls satisfied at their first reads, and the fine engine's 1.5 ms wait per chain
+ * (10.5 ms in all on the unit). The fine item's codes are checked where this die keeps them
+ * (hw/adie/mt7975_dcoc.h MT7975_DCOC_FINE_ROWS) and a failure recorded in dcoc_fail[0] with no
+ * defaults written; the coarse item's are not found, and not checked. Ours: a chain whose saved
+ * state words hold a transmit bit is not touched (HAL_FAIL_STATE, arg its HAL_AREG;
+ * RADIO_ERR_HW). On a die that is not power-cycled the codes of the last DCOC stay (RF init does
+ * not reset them), so a SETUP without its DCOC there is not uncalibrated. [measured 2026-11-27]
  */
 #ifndef RADIO_DCOC_H
 #define RADIO_DCOC_H
@@ -43,7 +46,8 @@
 uint32_t dcoc_cal(uint32_t band);
 
 /* Per band, from its last dcoc_cal(): one bit per chain and item whose codes failed the range
- * check, so that the item's defaults were written instead (fine: mid-scale, coarse: 0). */
+ * check, so that the item's defaults were written instead (fine: mid-scale, coarse: 0; on the
+ * MT7975 nothing is written: its fine codes stay as the engine left them). */
 extern uint32_t dcoc_fail[RADIO_BANDS];
 #define DCOC_FAIL_FINE(wf)	(1u << (2u * (wf)))
 #define DCOC_FAIL_STEP(wf)	(2u << (2u * (wf)))

@@ -242,10 +242,13 @@ kept on the unit with the rest of the state):
   that way left the LO where it was), and MediaTek's code always locks it again. So `tune
   --keep-phase` is refused for it, and a tune under two channels locks it again and says that the
   phase between its channels may have turned half a turn.
-- **DC offset.** Where our firmware runs band 0's DC-offset calibration inside its SETUP, it runs
-  at the class's filter, before the filter the controller gives it after: with a filter other than
-  the class's row (the default one class wider, or one set by hand) the offset was measured at
-  another filter than the one the band then has.
+- **DC offset.** The controller sends band 0's SETUP without its DC-offset calibration, then its
+  filter, then the calibration (the DCOC command), so the offset is measured at the filter the band
+  then has. On the unit (2026-11-27) it took 10.5 ms and lowered the DC line (the mean of I and Q
+  over 20,000 slices at 2437 MHz, 40 Msps) from -30.8 dBFS to -38 .. -44 dBFS, level with bands 1
+  and 2 (-28.0 and -37.8 dBFS). Its codes stay in the die until a power cycle (a reload and its RF
+  init keep them), so a warm die is not uncalibrated without it. A filter or trim set by hand
+  later, or a RATE, is not followed by a new calibration.
 - **`make sweep`** runs band 0's modes on a W1701K only with the key on and band 0 up; otherwise
   they are left out, and it says why. Every band-0 mode then gets its filter after its RATE.
 

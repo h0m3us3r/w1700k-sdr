@@ -219,7 +219,8 @@ class RadioCode(unittest.TestCase):
                              check=True, env=dict(os.environ, **environment))
         results = [line.split() for line in out.stderr.splitlines() if line.startswith('result ')]
         results = [dict(name=f[1], arg=int(f[2]), res=int(f[4]), fail=(int(f[6]), int(f[7], 16), int(f[8])),
-                        state=int(f[10], 16)) for f in results]
+                        state=int(f[10], 16), **({'dcoc_fail': tuple(int(x, 16) for x in f[12:15])} if len(f) > 11 else {}))
+                   for f in results]
         segments, current = [], None
         for line in out.stdout.splitlines():
             if line.startswith('# step '):
