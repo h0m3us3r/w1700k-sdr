@@ -122,8 +122,12 @@ struct w1700k_stream_header {
 	uint64_t iq_dc_i_milli[2], iq_dc_q_milli[2];	/* counts x 1000 */
 	uint64_t iq_gain_ppb[2], iq_cross_ppb[2];	/* (gain - 1) x 1e9, cross x 1e9 */
 	uint64_t iq_imbalance_estimates;	/* of iq_estimates (channel 0), those that also moved the gain and
-					 * cross term: a signal stood out of the noise in them */
-	uint64_t reserved4[3];
+					 * cross term: a signal stood out of the noise in them, and they lay
+					 * within what their errors allow of the parameters in use */
+	uint64_t iq_imbalance_restarts;	/* times within the run the gain and cross term (channel 0) started
+					 * over from an estimate: two in a row far from the parameters in use
+					 * (a retune, a gain change, another signal) */
+	uint64_t reserved4[2];
 };
 
 #define w1700k_stream_load(p)		__atomic_load_n((p), __ATOMIC_ACQUIRE)
