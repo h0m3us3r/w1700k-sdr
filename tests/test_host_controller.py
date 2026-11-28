@@ -286,6 +286,51 @@ class Streaming(ControllerTest):
                          'the command as it always was')
         self.assertEqual(self.ctl.state()['stream']['packing'], 'raw')
 
+    def test_a_running_streams_channels_are_switched_by_a_stop_and_a_start(self):
+        """A stream cannot change its channels as it runs, so a start that names the other number
+        stops it and starts it again with that many: two channels at 80 Msps are packed as 160
+        Msps is, and one again as before. A start that names none, or the number the stream has,
+        leaves it running untouched."""
+        self.loaded(1)
+        self.ctl.configure(1, sample_rate=80_000_000)
+        self.dev.link_mbps = 5000
+        self.ctl.start()
+        self.assertEqual((self.ctl.state()['stream']['packing'], self.ctl.state()['stream']['channels']), ('raw', 1))
+        self.assertTrue(self.ctl.state()['rf']['agc'])
+        self.dev.radio_commands.clear()
+        for untouched in (None, 1):
+            self.ctl.start(channels=untouched)
+            self.assertEqual(self.dev.radio_commands, [], 'the stream runs on')
+        self.ctl.start(channels=2)
+        self.assertEqual([c for c in self.dev.radio_commands if c[0] == 'stream'], [('stream', (2,))])
+        state = self.ctl.state()
+        self.assertEqual((state['stream']['running'], state['stream']['packing'], state['stream']['channels']),
+                         (True, 'full', 2))
+        self.assertFalse(state['rf']['agc'], 'two channels have one fixed gain')
+        self.assertTrue(any('started again with two channels' in text for text in self.logs()), self.logs())
+        self.dev.radio_commands.clear()
+        self.ctl.start()                                    # no number named: the two channels run on
+        self.assertEqual(self.dev.radio_commands, [])
+        self.ctl.start(channels=1)
+        state = self.ctl.state()
+        self.assertEqual((state['stream']['running'], state['stream']['packing'], state['stream']['channels']),
+                         (True, 'raw', 1))
+        self.assertTrue(state['rf']['agc'], 'one channel has its AGC again')
+        self.assertTrue(self.dev.streaming)
+
+    def test_a_switch_the_radio_or_the_link_refuses_leaves_the_stream_running(self):
+        """Whether the other number of channels can be streamed is found out before the stream is
+        stopped: two channels at 320 Msps are refused, and the one-channel stream runs on."""
+        self.loaded(1)                                      # 320 Msps
+        self.ctl.start()
+        self.dev.radio_commands.clear()
+        with self.assertRaisesRegex(Refused, 'two channels are streamed up to 160 Msps each'):
+            self.ctl.start(channels=2)
+        self.assertEqual(self.dev.radio_commands, [], 'nothing was stopped or started')
+        state = self.ctl.state()
+        self.assertEqual((state['stream']['running'], state['stream']['channels']), (True, 1))
+        self.assertTrue(self.dev.streaming)
+
     def test_two_channels_stay_two_through_another_sample_rate_or_band(self):
         """The stream is stopped, the rate or the band changed, and the stream started again as it
         was: of two channels, packed for what they now cost, the service told again."""

@@ -166,8 +166,10 @@ def build_parser():
     p = sub.add_parser('start', help='start streaming')
     p.add_argument('--packing', choices=PACKINGS,
                    help='set the packing by hand, instead of the one the sample rate and the link give')
-    p.add_argument('--channels', type=int, choices=(1, 2), default=1,
-                   help='2: two receive chains of the band (0 and 1), sampled together, each at the sample rate')
+    p.add_argument('--channels', type=int, choices=(1, 2),
+                   help='2: two receive chains of the band (0 and 1), sampled together, each at the sample rate '
+                        '(default: 1). Given while a stream runs with the other number, the stream is stopped and '
+                        'started again with it')
     sub.add_parser('stop', help='stop streaming')
     p = sub.add_parser('status', help='print the receiver state')
     p.add_argument('--rf', action='store_true', help="also read the active band's RF registers")
