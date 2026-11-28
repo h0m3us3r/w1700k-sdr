@@ -7,9 +7,11 @@
  * Sources: the unit's stock ROM patch (build 20240726161535a) and WM (20240726161530),
  * disassembled [static]; die 0 read on the unit with our firmware loaded and no bring-up step,
  * every aligned register of k 0..3 and TOP but TOP 0x200..0x2ff, twice, in two loads, the same
- * values both times (2026-11-25): its power-on state, "POR" below [measured]. Nothing in this
- * header has been written to an MT7975 by our firmware yet: every write here is
- * [not run on a unit].
+ * values both times (2026-11-25): its power-on state, "POR" below [measured]. Since
+ * then every stage of the bring-up has run on that unit and its registers were read back against
+ * the decodes (2026-11-26: 935 of 937 after INIT, 969 of 972 after ON, the differences explained
+ * below and in docs/boards/w1701k.md); a part still marked [not run on a unit] below says so of
+ * itself.
  *
  * ADDRESS SPACE. Like the MT7976 and MT7977 a 12-bit register index per bank (adie.h), but byte
  * addressed: every index MediaTek's MT7975 receive code and tables name (about 250) is a multiple
@@ -168,7 +170,8 @@
  * POR -> after on every chain [measured POR]: 0x1f0 0x09000900 -> 0x00105008, 0x1f4 0 -> 0, 0x1f8
  * 0 -> 0x140014xx (xx 0x8f / 0x4f / 0xff / 0xcf), 0x1fc 0x00030000 -> 0x00040000, 0x200 0x510 ->
  * 4, 0x570 0x01a00274 -> 0xc0780806, 0x574 4 -> 0x30010004, 0x578 0 -> 0x18000000; TOP 0x060 and
- * 0x4ac unchanged, 0x068 0x00300000 -> 0x40300000. Roles unknown. [not run on a unit]
+ * 0x4ac unchanged, 0x068 0x00300000 -> 0x40300000. Roles unknown. [read back at stage INIT,
+ * 2026-11-26]
  * ------------------------------------------------------------------------ */
 #define MT7975_CHAIN_1F0                0x1f0u
 #define MT7975_CHAIN_1F4                0x1f4u
@@ -324,7 +327,8 @@
  *   MT7975_CHAIN_E2C and MT7975_CHAIN_E30 (whole words).
  * POR: TOP 0x064 0x00007777, 0xc38 0x0000d0d0, 0x160 0, 0xb04 0x1f0f8700, 0xb00 0x0f402000, 0xe2c
  * = 0xe30 = 0x10001000 [measured]. 0xb04 [7:6] and 0xb00 [29:24] follow the BW class as the
- * MT7976's ADIE_RX_BW does: the filter's candidates [inferred]. [not run on a unit]
+ * MT7976's ADIE_RX_BW does: the filter's candidates [inferred]. [read back at stage ON,
+ * 2026-11-26]
  * ------------------------------------------------------------------------ */
 #define MT7975_TOP_064                  0x064u
 #define   MT7975_TOP_064_LO             HW_GENMASK(15, 0)
@@ -415,7 +419,8 @@
  * but this poll, nor 0xd70..0xd78, nor 0xc6c [static, Ghidra]. On the unit (stage ON, 2026-11-26)
  * [measured]: the done flag set after every TUNE at 2400..2500 MHz in 10 MHz steps and at 2412,
  * 2437, 2462, 2484; 0xd70 = 0xd74, [31:16] falling steadily with the LO (0x94e5 at 2400 MHz,
- * 0x84e1 at 2437, 0x6559 at 2500: a VCO band code [inferred]), 0xd78 = 0, 0xd7c [4:0] 0..4; the
+ * 0x84e1 at 2437, 0x6559 at 2500: a VCO band code [inferred]), 0xd78 = 0, 0xd7c [4:0] live (0..4
+ * then; 0..7 over ten reads at one lock, 2026-11-28: two reads of the word differ there); the
  * LO received where asked (a 20 MHz Wi-Fi channel at channel 6). POR 0xd7c = 0x40150000 /
  * 0x40000000 / 0x40000000 / 0x401d0000.
  * Words: N.F = f_LO / 30 MHz in Q20 (N [29:20], F [19:0]), VT = 8 floor(f_LO / MHz) + 1, which is

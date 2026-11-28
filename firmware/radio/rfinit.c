@@ -155,7 +155,7 @@ static void rf_tables_mt7975(uint32_t die)
 
 /* T0[1] on the MT7975 (WM 0xe004ef62; mt7975.h "RC calibration"): the MT7976's measurement on
  * bank k 1 and the word 0xe20, the code then to the other three chains. MediaTek's R-cal (T0[0])
- * for this die is a bare ret. [not run on a unit] */
+ * for this die is a bare ret. [measured 2026-11-26: code 17 on k 0, 2, 3 of one W1701K] */
 static void rccal_mt7975(uint32_t die)
 {
 	const uint32_t m = MT7975_RCCAL_BANK;

@@ -19,7 +19,8 @@
  *
  * Indices are byte offsets of the MT7975's map (mt7975.h): numbers, not the MT7976 names of
  * rfinit.h, since only a few have a known MT7976 counterpart. RF_INIT writes the chain-state
- * templates (mt7975.h TRANSMIT) as MediaTek does at every boot. [not run on a unit]
+ * templates (mt7975.h TRANSMIT) as MediaTek does at every boot. [run on one W1701K: stage INIT,
+ * 2026-11-26, 935 of 937 registers as decoded]
  */
 #ifndef HW_ADIE_MT7975_RFINIT_H
 #define HW_ADIE_MT7975_RFINIT_H

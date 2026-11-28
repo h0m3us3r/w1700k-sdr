@@ -1549,9 +1549,11 @@ static uint32_t chanset_tune(const struct chanset_ctx *c)
 		return r;
 	radio_band[c->band].lo_hz = actual;
 	if (c->mt7975) {
-		/* The MT7975's lock indication is unknown (mt7975.h "Synthesizer"); MediaTek goes on
-		 * whatever its done poll found. The done flag after the tune stands for the lock here
-		 * and fails nothing. [not run on a unit] */
+		/* MediaTek goes on whatever its done poll found, and so does this: the done flag is set
+		 * at every LO, locked or not (mt7975.h "Synthesizer", measured), so it says only that
+		 * the lock step ran. The host judges the lock by the die's words (host/w1700k/rf.py
+		 * mt7975_unlocked). lock_hz is kept by the flag for form: its one reader, HOLD, refuses
+		 * this die (rfctl.c). */
 		radio_band[c->band].lock_hz = tune_res[health] & MT7975_SX_DONE_FLAG ? actual : 0;
 		return RADIO_OK;
 	}

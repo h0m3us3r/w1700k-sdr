@@ -253,7 +253,8 @@ void phy_common_init(void)
 	if (phy_config(&c))
 		return;
 	/* MediaTek's boot-time E90 pass on the W1701K's MT7975 (mt7975.h "E90"): mode 2 with no EEPROM
-	 * and the MT7976's index, chain 0xe90 [30] = 1 on k 0..3. [not run on a unit] */
+	 * and the MT7976's index, chain 0xe90 [30] = 1 on k 0..3. [read back 2026-11-28 after a load:
+	 * 0x40000000 on each of the four chains] */
 	if (radio_band_init(MT7975_DIE) && radio_is_mt7975(MT7975_DIE))
 		for (k = 0; k < MT7975_NUM_CHAINS; k++)
 			hal_armw(MT7975_DIE, ADIE_K_WF(k), ADIE_CHAIN_E90, ADIE_CHAIN_E90_B30, ADIE_CHAIN_E90_B30);
@@ -623,7 +624,7 @@ static void fem_words(void)
 	uint32_t fem0 = ee8(MT7996_PHY_EE_199(ADIE_DIE_MT7976)) & MT7996_PHY_EE_199_FEM, die;
 
 	if (radio_band_init(MT7975_DIE) && radio_is_mt7975(MT7975_DIE)) {
-		/* SKU [0] (577): WM 0xe00aad2e, mt7975.h "FEM words" [not run on a unit] */
+		/* SKU [0] (577): WM 0xe00aad2e, mt7975.h "FEM words" [read back at stage INIT, 2026-11-26] */
 		hal_armw(MT7975_DIE, ADIE_K_TOP, MT7975_TOP_XO_CTRL6, MT7975_TOP_XO_CTRL6_FEM,
 			 fem0 ? 0 : MT7975_TOP_XO_CTRL6_FEM);
 		hal_armw(MT7975_DIE, ADIE_K_TOP, MT7975_TOP_COCLK, MT7975_TOP_COCLK_FEM, fem0 ? 0 : MT7975_TOP_COCLK_FEM);
