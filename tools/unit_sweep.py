@@ -322,7 +322,7 @@ def main():
         ctl.close()
         shm.close()
 
-    units = sorted(p.name for p in (Path('~/.local/share/w1700k/units').expanduser()).glob('*') if p.is_dir())
+    units = sorted(p.name for p in (host_config.DATA_DIR / 'units').glob('*') if p.is_dir())   # the data home in use
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     sweep = {'when': datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
