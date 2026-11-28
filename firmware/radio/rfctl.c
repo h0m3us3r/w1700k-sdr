@@ -450,7 +450,7 @@ static void mt7975_lock(struct prog *p, uint32_t k)
  * 0xe004dd40 -> 0xe004d45a; mt7975.h "Synthesizer"), its frequency words from the LO in Hz (N.F =
  * LO / 30 MHz in Q20, rounded half up as MediaTek's; MediaTek floors the LO to 500 kHz first,
  * which changes nothing on a channel's LO). Then our health reads: the done word and three
- * candidates for a lock or VCO state. 0 when N does not fit. [not run on a unit] */
+ * candidates for a lock or VCO state. 0 when N does not fit. [run on the unit, 2150..2850 MHz] */
 static int mt7975_tune(struct prog *p, uint64_t hz, uint32_t mhz, uint32_t khz, uint64_t *actual_hz,
 		       uint32_t *health)
 {
@@ -622,7 +622,7 @@ _Static_assert(!(MT7975_CHAIN_SW_RX & MT7975_CHAIN_STATE_TX_BITS) &&
 /* The MT7975's (mt7975.h "A chain under software control"): the chain taken as MediaTek's RX DC
  * calibration takes it (the receive state, then the override's [31] by a read-modify-write), held
  * receiving, its blocks off, and handed back, the last two as the MT7976's REPHASE. Every value
- * one MediaTek writes there. [not run on a unit] */
+ * one MediaTek writes there. [measured 2026-11-27: two states half a turn apart, as the MT7976's] */
 static uint32_t mt7975_rephase(uint32_t chain, struct prog *p)
 {
 	const uint32_t die = MT7975_DIE, k = ADIE_K_WF(chain);
@@ -750,7 +750,7 @@ _Static_assert(MT7975_FILTER_READS <= MT7996_PROBE_CTL_RF_OUT_MAX, "FILTER's rea
 
 /* The MT7975's FILTER (mt7975.h "The analog RX filter"): per chain the channel set's five class
  * words, in its order, from the row of the code (code 4 takes row 3, the widest), then the
- * read-backs. [not run on a unit] */
+ * read-backs. [measured 2026-11-27: every row read back as written, nothing else changed] */
 static uint32_t mt7975_filter(uint32_t code, struct prog *p)
 {
 	const uint32_t die = MT7975_DIE, row = code < MT7975_RXF_CODE_MAX ? code : MT7975_RXF_CODE_MAX;
@@ -801,7 +801,7 @@ uint32_t rfctl_filter(uint32_t band, uint32_t mhz, struct rfctl_op *ops, uint32_
 
 /* The MT7975's TRIM (mt7975.h MT7975_RCTRIM_SKIP_BANK): in chain order, the code with [16] on
  * k 0, k 2 and k 3 as the RC calibration writes it there, and k 1's word read (the measuring
- * bank: its code is its own measurement's). [not run on a unit] */
+ * bank: its code is its own measurement's). [run on the unit 2026-11-27: read-backs as written] */
 static uint32_t mt7975_trim(uint32_t code, struct prog *p)
 {
 	if (code > MT7975_RCTRIM_CODE_MAX)

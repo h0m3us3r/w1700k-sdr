@@ -259,7 +259,14 @@
  * (its target and start bits), and nothing ever writes its code field or [16]. Whether chain 1's
  * filter takes a code from there, and what [16] would do on the bank that measures, is [unknown];
  * a write MediaTek never makes is not made: chain 1 keeps the code its own measurement gives it
- * (TRIM then moves three of the four chains). [not run on a unit] */
+ * (TRIM then moves three of the four chains).
+ * On the unit [measured 2026-11-27, research mt7975-plan/controls/results/trim-1.json]: the
+ * calibration gave 17 on k 0, 2, 3 and k 1 read 16; TRIM 11 wrote k 0, 2, 3 (0x0ce10b00) and left
+ * k 1 (0x0ce01000), and under FILTER 80 at 160 Msps chain 0's noise floor fell 3 dB at +-15 MHz
+ * where chain 1's (code 16) fell at -47.5..+50 MHz. So on this die a lower code is a lower corner,
+ * and steeply (the MT7976's code runs the other way, larger lower: adie.h ADIE_RCTRIM). The codes
+ * above the calibrated one were not reached: the run stopped there on a peak its test could not
+ * tell from a signal on the air. */
 #define MT7975_RCTRIM_SKIP_BANK         MT7975_RCCAL_BANK
 #define MT7975_RCTRIM_CODE_MAX          31u	/* MT7975_RCCAL_CODE's 5 bits */
 
@@ -353,11 +360,17 @@
  * the MT7976 branch of the same function the class goes to ADIE_RX_BW, that die's filter code
  * (ADIE_CHSET_933 = 2 whatever the class) [static]. On the unit the noise floor followed the
  * class: within 6 dB over about +-16 MHz at class 0, -34..+28 at 1, +-41 at 2 (2026-11-26)
- * [measured]. Nothing marks any of the five as other than a filter setting, so FILTER writes them
- * all, from the row of MT7975_RXF_ROWS its code names (code c: 20 << c MHz, ADIE_RX_BW_CODE_*, as
- * on the other dies), per chain in the channel set's order [inferred]. Which word moves the
- * corner how is [unknown]: 0xb04 [7:6] and 0xb00 [29:24] step with the class as the MT7976's code
- * does, rows 2 and 3 differ only in 0x160 [31:30] and 0xe2c / 0xe30.
+ * [measured]. FILTER's rows, the quiet floor's -6 dB points at 320 Msps (2026-11-27, in a busy
+ * band, so rough; research mt7975-plan/controls/results/corners-1.json) [measured]: row 0 (20 MHz)
+ * -37.5..+32.5 MHz, row 1 (40) -60..+60, row 2 (80) -85..+65, row 3 (160) -115..+142.5; at the
+ * sample rates, 40 Msps row 0 -11.9..+12.5 and row 1 -13.8..+19.1, 80 Msps row 1 -26.9..+30 and
+ * row 2 -28.8..+28.8, 160 Msps row 2 -42.5..+43.8 and row 3 -51.3..+50. The rows widen in order,
+ * each wider than its class's channel. Nothing marks any of the five as other than a filter
+ * setting, so FILTER writes them all, from the row of MT7975_RXF_ROWS its code names (code c: 20
+ * << c MHz, ADIE_RX_BW_CODE_*, as on the other dies), per chain in the channel set's order
+ * [inferred]. Which word moves the corner how is [unknown]: 0xb04 [7:6] and 0xb00 [29:24] step
+ * with the class as the MT7976's code does, rows 2 and 3 differ only in 0x160 [31:30] and 0xe2c /
+ * 0xe30.
  * Code 4 (320 MHz) has no row: MediaTek's code takes every class from 3 up as BW160, and nothing
  * wider is decoded or measured (the MT7976's widened 320 MHz filter, mt7976.h, was found on the
  * bench, on another die's registers). So FILTER 320 writes row 3, the 160 MHz filter, and reads
@@ -367,7 +380,8 @@
  * RATE of the band: the host gives band 0 its filter after each (host/w1700k/controller.py), not
  * before as on the other bands.
  * Read back: every chain's 0x160, 0xb04, 0xb00 and 0xe2c, the 16 result words an RF op has
- * (0xe30 is written with 0xe2c's value). [not run on a unit]
+ * (0xe30 is written with 0xe2c's value). On the unit every row read back as written on every chain,
+ * 0xe30 equal to 0xe2c and nothing else of the words changed [measured 2026-11-27].
  * ------------------------------------------------------------------------ */
 #define MT7975_RXF_CODE_MAX             3u	/* the BW160 row: FILTER's code 4 takes it too */
 #define MT7975_FILTER_MAX_MHZ           160u
@@ -553,7 +567,8 @@
  * control, then OVR = 0. That off moment is what starts the chain's LO path again on the MT7976
  * [measured there]; MediaTek's own release (OVR first) has none, the chain going from software
  * receive straight to the D-die's [static]. Every value is one MediaTek writes there; the order of
- * the release is the MT7976's. [not run on a unit] */
+ * the release is the MT7976's. On the unit 22 REPHASEs each left the chain in one of two states
+ * half a turn apart (12 and 10 times, none between), as on the MT7976 [measured 2026-11-27]. */
 #define MT7975_CHAIN_OVR_MANUAL         HW_BIT(31)
 #define MT7975_CHAIN_SW_RX              ADIE_CHAIN_EN_RX	/* 0x0003fbcb */
 
