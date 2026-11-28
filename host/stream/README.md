@@ -293,7 +293,10 @@ and within 3 counts with it (they wander by about that much from one estimate to
   the live stream the service took 1.14 of a core with the correction against 0.87 without (five
   10-s periods each, by turns), and on a stream over loopback at the same rate 0.93 to 0.97
   against 0.68 to 0.74. No slice was lost in any of them, nor in a 30-s stream with it on. The
-  forms measured are SSE2's (every x86-64); other hosts run plain ones, not measured.
+  forms measured there are SSE2's (every x86-64). An arm64 host runs NEON forms: on an 8-core
+  one (three 10-s periods each, a W1701K's 5 GHz radio) the service took 1.68 of a core with the
+  correction against 1.18 without at 160 Msps and 2.6 against 1.82 at 320 Msps; with the plain
+  forms, which other hosts still run, it took 2.27 and 3.4.
 
 ## Tests
 
