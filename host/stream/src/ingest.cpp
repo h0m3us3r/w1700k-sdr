@@ -76,6 +76,19 @@ void advance(std::atomic<uint64_t> &a, uint64_t run, uint64_t newest)
 
 std::mutex run_mutex;
 
+// Where a run begins. Its slices come by several sockets, each read by a thread of its own (and a
+// stream by two paths by two adapters), so the first to be read is not always the stream's
+// first: with the run begun at whichever came first, a slice from just before it was dropped as
+// from before the run (one slice of a two-path stream's 1200 in one start of six, in the tests).
+// So a run begins at the lowest slice offered while it begins: every thread that has a slice for
+// a new run says so here before it waits for the run, and the thread that begins the run waits
+// kStartSettleNs for the others, then takes the lowest offered within kStartSlack of its own.
+std::mutex start_mutex;
+uint64_t start_for = ~uint64_t(0);   // the run that the offers below would follow
+uint64_t start_lowest = 0;           // the lowest slice offered for its successor
+constexpr uint64_t kStartSettleNs = 2000000;
+constexpr uint64_t kStartSlack = 256;
+
 }  // namespace
 
 SampleRing::SampleRing(unsigned capacity_slices)
@@ -371,12 +384,30 @@ size_t Ingest::record(Worker &w, const uint8_t *data, size_t n, uint64_t t)
         return seq < base ? base - seq > kRunJumpBack : seq - base > kRunJumpForward;
     };
     if (!run || jumped(seq, base) || new_run_.load(std::memory_order_acquire)) {
+        {
+            std::lock_guard<std::mutex> offer(start_mutex);
+            if (start_for != run) {
+                start_for = run;
+                start_lowest = seq;
+            } else if (seq < start_lowest) {
+                start_lowest = seq;
+            }
+        }
         std::lock_guard<std::mutex> lock(run_mutex);
-        if (run_.load() == run && (new_run_.exchange(false) || !run || jumped(seq, base_.load()))) {
-            base_.store(seq);
+        if (run_.load() == run && (new_run_.load() || !run || jumped(seq, base_.load()))) {
+            // new_run_ stays set while the others are waited for: a thread that comes meanwhile
+            // offers its slice and waits here too, and does not file it under the run that ends.
+            std::this_thread::sleep_for(std::chrono::nanoseconds(kStartSettleNs));
+            uint64_t first = seq;
+            {
+                std::lock_guard<std::mutex> offer(start_mutex);
+                if (start_for == run && start_lowest < seq && seq - start_lowest <= kStartSlack) first = start_lowest;
+            }
+            base_.store(first);
             newest_.store(placed(run + 1, 0));
             started_ns_.store(t);
             run_.store(run + 1, std::memory_order_release);
+            new_run_.store(false, std::memory_order_release);
         }
         run = run_.load(std::memory_order_acquire);
         base = base_.load(std::memory_order_acquire);
