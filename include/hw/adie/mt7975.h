@@ -30,7 +30,10 @@
  * synthesizer in k 0 and only the LO distribution in k 1..3) [static]; k 15 TOP. There is no
  * k 4: MediaTek's per-chain loops stop at 4 banks for this die (WM 0xe0038b84) [static].
  * Chains 0 and 3 differ from 1 and 2 in seven POR words (0x190, 0x1a8, 0xbdc, 0xd70 [1], 0xd90
- * [1], 0xda8 [16], 0xd7c [20:16]) that no MediaTek code writes [measured].
+ * [1], 0xda8 [16], 0xd7c [20:16]) that no MediaTek code writes [measured]. Six of them are fixed:
+ * the same in eight reads on a power-cycled unit before any bring-up step as in the first dump. The
+ * seventh is live there: 0xd7c [20:16] of chains 0 and 3 read 0x01 to 0x1d, rising from one read to
+ * the next (chains 1 and 2: 0x40000000 every time) [measured 2026-11-28].
  *
  * HAZARD: never read an index that is not a multiple of 4 (what it decodes to is unknown), never
  * a bank k 4 or above (the die has none; on other dies k 5..14 alias k 0 and raw chip-selects
@@ -538,11 +541,11 @@
  * override [inferred from these readings]. POR 0x000023c1 on every chain (the standby template).
  * After the host's load (band 0 at 2437 MHz, its DCOC run) [measured 2026-11-27]:
  * k 0..2 0x0013fbcb (RF init's receive template 0x1dc, bit 20 included), k 3 0x0013fb0b, its [7:6]
- * clear; the same with band 1 selected. Why k 3's [7:6] read clear is [unknown]: no register of
- * ours writes 0x250, the DCOC hands every chain back with 0x1e4 = 0x1e8 = 0 [measured] and clears
- * [7:6] of 0x1e4 on k 1..3 alike while it runs (MT7975_DCOC_SW_LO), and the one k 3 word of ours
- * that no other chain gets is TUNE's MT7975_CHAIN_240 [31:28] = 0xa (MediaTek's channel set, POR
- * 0). The DCOC bench reads it at each step (research mt7975-plan/dcoc/dcoc_bench.py). */
+ * clear; the same with band 1 selected. k 3's [7:6] clear come with SETUP, not with the DCOC: on a
+ * power-cycled unit [measured 2026-11-28] every chain read 0x001023c5 after BRINGUP (RF init's
+ * standby template 0x1d4) with k 3's MT7975_CHAIN_240 at 0; after SETUP k 0..2 the same and k 3
+ * 0x00102305 with MT7975_CHAIN_240 = 0xa0000000 (the channel set's [31:28] = 0xa, the one k 3 word
+ * no other chain gets); the DCOC left all of it as it was. What [7:6] enable is [unknown]. */
 #define MT7975_CHAIN_STATE_NOW          0x250u
 /* The bits the guard keeps out of every chain-state write: the MT7976's transmit blocks and
  * detectors (rfmodes.h ADIE_CHAIN_EN_TX_MASK, _TXDET_A, _TXDET_B). Stricter than this die needs:
