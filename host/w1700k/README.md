@@ -149,7 +149,11 @@ analog filter. Defaults, all set by every load:
   LO and sample rate, the synthesizer, the DC-offset calibration at that filter) and CAPTURE
   (capture path, MAC receive enable), the captured band last; then each band's lock span is
   probed (TUNE bisection, then back to its LO) and SELECT points the capture at the band.
-  About 2 s from a cold radio.
+  About 2 s from a cold radio. A DC-offset calibration checks the codes it found against their
+  range; what was out of range is a warning, once, and in the state (`rf.dcoc_out_of_range`:
+  `[chain, "fine" | "coarse"]` of the captured band's last calibration). The band works all the
+  same, with a larger offset on those chains: an MT7976 or MT7977 was given the item's default
+  codes, the W1701K's MT7975 keeps what its engine left.
 - The receiver state lives on the unit (`/tmp/w1700k-state.json`, cleared by a reboot), so CLI
   calls and `serve` sessions share it. Streams run detached on the unit; each is one STREAM
   command to our WM, acknowledged when it ends. Streams start and stop without a reload.
@@ -200,7 +204,9 @@ With it on, band 0 is that die for every session (the state's `radio.mt7975` is 
 kept on the unit with the rest of the state):
 
 - **LO** what it locks at on the unit, found at load as on the other bands (`rf.lo_range_hz`):
-  2211..2733 MHz on the one W1701K measured (2026-11-27; MediaTek tunes it to 2412..2484). Our
+  2211.0..2712.7 MHz by the load's probe on the one W1701K measured (2026-11-28; a finer sweep of
+  the die's words the day before put a clean lock at 2210.05..2733.98 MHz; MediaTek tunes it to
+  2412..2484). Our
   firmware's TUNE takes 2150..2850 MHz on it, beyond those edges, so that another die's can be
   found. The LO lands on a grid of 30 MHz / 2^20 = 28.6 Hz (N.F = LO / 30 MHz in Q20, rounded half up); the
   state reports the LO realised, as on the other bands.
@@ -261,11 +267,16 @@ Wi-Fi channel 6 in it. On 2026-11-27 [measured, the same unit] the host's own lo
 brought band 0 up with its SETUP, filter, DC-offset calibration and CAPTURE, and `make sweep` ran
 38 of 38 modes with no slice lost (23 of them at 2.4 GHz: every rate, the hand-set packings, two
 channels); FILTER read back every row, STATUS every word but the gain word under the AGC (now read
-as the AGC), REPHASE gave its two states, TRIM moved the corner, HOLD did not move the LO (it is
-refused now), and the lock edges were found by the words above. Not yet run on a unit: the lock
-span probed by the load (the edges came from a development script), the DCOC's range check, and
-this description's other host changes of that day, tested on the host against the simulated unit
-(`tests/host_fake.py`).
+as the AGC), REPHASE gave its two states, TRIM wrote and read back its codes (which way they move
+the corner is not established, above), HOLD did not move the LO (it is refused now), and the lock
+edges were found by the words above. On 2026-11-28 [measured, the same unit, this firmware]: the
+load probed band 0's lock span itself (2211.0..2712.7 MHz) and reported the three synthesizers
+locked by the words; STATUS passed every check (the done word's [4:0] is live: 0..7 over ten
+reads); a load without the key, after a session with band 0 captured, loaded bands 1 and 2 with its
+warning and captured band 1; and a load with the key again brought band 0 back. Not yet run on a
+unit: a DCOC whose codes are out of range (the firmware's range check reported nothing out of
+range on any band after that load; the warning the host makes of one is tested on the host against
+the simulated unit, `tests/host_fake.py`).
 
 ## Two ports
 
@@ -600,7 +611,8 @@ stream that ends on its own (overrun, lost source) is reported as an error in ST
             "second_mbps": null, "interfaces": ["eth1"], "sample_rate": 320000000,
             "center_hz": 5250000000, "channels": 1},
  "rf": {"lo_hz": 5250000000, "agc": true, "lna": null, "lpf": null, "filter_mhz": 320,
-        "lo_range_hz": [4647562500, 7508048460], "filter_follows_rate": true, "relocks": 21},
+        "lo_range_hz": [4647562500, 7508048460], "filter_follows_rate": true, "relocks": 21,
+        "dcoc_out_of_range": []},
  "error": null}
 ```
 

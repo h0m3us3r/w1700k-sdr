@@ -207,21 +207,23 @@ strap's A-die combination (`include/hw/mt7996/conn.h`), and brings up its bands
 - **577**, an MT7975 and the same two MT7977 (the W1701K): bands 1 and 2 only, and only with die
   0 the MT7975 `0x79758a02`, dies 1 and 2 MT7977s the bring-up knows, SKU 1 and an E2 D-die.
   Dies 1 and 2 get every step a 677 board's get. Die 0 is left as the ROM leaves it: of it only
-  the chip ID is read, nothing is written and no eFuse byte of it read, since our firmware has
-  no MT7975 port (MediaTek's own patch and WM treat 577 differently from 677 on die 0 alone:
+  the chip ID is read, nothing is written and no eFuse byte of it read, unless its bring-up is
+  asked for (below; MediaTek's own patch and WM treat 577 differently from 677 on die 0 alone:
   the W1701K's stock firmware, disassembled [static]). Band 0 takes no command: SETUP, RATE,
   DCOC, CAPTURE, SELECT, the steps of it and every RF command are refused as a bad argument,
   and so are the channel set's background-receiver and MAC flags, which write band 0's words.
   The state word has `RADIO_STATE_OFF(0)`. Of band 0's D-die blocks only the words every band's
   own steps write are written, as MediaTek's are: the band-0 / band-1 PLL clock-gate pulse of
-  each band's PHY init and the gain-step mirror words of each channel set. Not run on a unit
-  yet; `docs/boards/w1701k.md` has the first session's procedure.
-  **Die 0 by stages, when asked** (EXPERIMENTAL, not run on a unit): BRINGUP's argument (and
+  each band's PHY init and the gain-step mirror words of each channel set. Run on one W1701K
+  since 2026-11-25 (`docs/boards/w1701k.md`).
+  **Die 0 by stages, when asked** (experimental; each stage run on one W1701K, 2026-11-26, and
+  band 0 streams through the host's own load, `docs/boards/w1701k.md` "The 2.4 GHz die by
+  stages"): BRINGUP's argument (and
   PATCH_INIT's and XO_ID's) asks for the MT7975's bring-up up to a stage (`radio_cmd.h`
   `RADIO_MT7975_*`): TOP (the patch init's AFE pulse, TOP init and trims), INIT (band 0's PHY init
   with the MT7975 TOP-init branch, its RF init and RC calibration, the tail's FEM and E90 words),
-  ON (band 0 on: SETUP with the MT7975's channel-set A-die part and synthesizer, no DCOC; TUNE,
-  GAIN and BAND of the RF commands). Each is MediaTek's, decoded from the unit's stock firmware
+  ON (band 0 on: SETUP with the MT7975's channel-set A-die part and synthesizer, its DCOC, and
+  every RF command in the die's own form but HOLD, which is refused). Each is MediaTek's, decoded from the unit's stock firmware
   (`include/hw/adie/mt7975.h`), and the host test holds it access for access to the decodes from
   die 0's measured power-on image (`tests/data/mt7975`). Without the argument nothing changes.
 - Anything else is refused before any A-die write, with the strap or the word not taken in the

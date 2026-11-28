@@ -782,7 +782,8 @@ class MT7975Stages(unittest.TestCase):
     MediaTek's, access for access and value for value from the die's measured power-on image, as
     the static decodes of the unit's stock firmware give them (tests/data/mt7975, generated outside
     the repository from MediaTek's code and tables, not from ours); transmit stays off; and nothing
-    changes on any board unless a stage is asked. None of it has run on a unit."""
+    changes on any board unless a stage is asked. Each stage has since run on one W1701K
+    (docs/boards/w1701k.md)."""
 
     @classmethod
     def setUpClass(cls):

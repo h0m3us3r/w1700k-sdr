@@ -190,8 +190,12 @@ on the unit reads it. To take up later:
   patch and WM and checked on the host against those decodes from die 0's
   measured power-on image. Each stage has run on one unit, and band 0 streams
   through the host's own load at every sample rate (`docs/boards/w1701k.md`,
-  "The 2.4 GHz die by stages"). Still to come: DCOC, the filter and the other
-  RF commands, and its LO range beyond 2400..2500 MHz. A trace of MediaTek's load on the
+  "The 2.4 GHz die by stages"). Since then its DCOC, its filter and every RF
+  command but HOLD (refused: the synthesizer does not follow the frequency
+  words alone) run on the unit, and its lock range is measured (2210 to 2734
+  MHz by the die's own words). Still to come: a load on a power-cycled unit,
+  the DCOC on a cold die with its range check, and the lock edges confirmed
+  with a signal (`docs/boards/w1701k.md`, "Not yet measured"). A trace of MediaTek's load on the
   unit, if one is made, only with its stock ROM patch, which predates the
   ones that program eFuses on this strap.
 
