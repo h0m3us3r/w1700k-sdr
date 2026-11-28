@@ -256,10 +256,15 @@ The firmware's part has run on a unit [measured, 2026-11-26, one W1701K, by a de
 that set the controller's state by hand and left its lock check out]: stage on brought band 0
 up; SETUP at 2437 MHz in the 20 MHz class; TUNE at 2400..2500 MHz, the done flag set every time
 and the LO within 11 Hz; CAPTURE; and a 40 Msps raw stream at 2437 MHz arrived whole, with a
-Wi-Fi channel 6 in it. The host's part described here [not run on a unit]: the load with the
-key, its LOCKS of three bands, the LO range and grid, the sweep's choice, and its FILTER, TRIM,
-STATUS and REPHASE (firmware and host) are tested on the host alone, the host's against the
-simulated unit (`tests/host_fake.py`).
+Wi-Fi channel 6 in it. On 2026-11-27 [measured, the same unit] the host's own load with the key
+brought band 0 up with its SETUP, filter, DC-offset calibration and CAPTURE, and `make sweep` ran
+38 of 38 modes with no slice lost (23 of them at 2.4 GHz: every rate, the hand-set packings, two
+channels); FILTER read back every row, STATUS every word but the gain word under the AGC (now read
+as the AGC), REPHASE gave its two states, TRIM moved the corner, HOLD did not move the LO (it is
+refused now), and the lock edges were found by the words above. Not yet run on a unit: the lock
+span probed by the load (the edges came from a development script), the DCOC's range check, and
+this description's other host changes of that day, tested on the host against the simulated unit
+(`tests/host_fake.py`).
 
 ## Two ports
 
