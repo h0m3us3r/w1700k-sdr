@@ -260,13 +260,15 @@
  * filter takes a code from there, and what [16] would do on the bank that measures, is [unknown];
  * a write MediaTek never makes is not made: chain 1 keeps the code its own measurement gives it
  * (TRIM then moves three of the four chains).
- * On the unit [measured 2026-11-27, research mt7975-plan/controls/results/trim-1.json]: the
- * calibration gave 17 on k 0, 2, 3 and k 1 read 16; TRIM 11 wrote k 0, 2, 3 (0x0ce10b00) and left
- * k 1 (0x0ce01000), and under FILTER 80 at 160 Msps chain 0's noise floor fell 3 dB at +-15 MHz
- * where chain 1's (code 16) fell at -47.5..+50 MHz. So on this die a lower code is a lower corner,
- * and steeply (the MT7976's code runs the other way, larger lower: adie.h ADIE_RCTRIM). The codes
- * above the calibrated one were not reached: the run stopped there on a peak its test could not
- * tell from a signal on the air. */
+ * On the unit [measured 2026-11-27, research mt7975-plan/controls/results/trim-2.json]: the
+ * calibration gave 17 on k 0, 2, 3 and k 1 read 16; TRIM 11, 14, 17, 20 and 23 each wrote k 0, 2,
+ * 3 (11: 0x0ce10b00) and left k 1 (0x0ce01000), and the calibrated code went back afterwards.
+ * Which way the code moves the corner is NOT established: under FILTER 80 at 160 Msps chain 0's
+ * noise floor fell 3 dB at about +-48, +-54, +-45, +-45 and +-49 MHz at those five codes, and the
+ * untrimmed chain 1's at +-40 to +-52 MHz in the same runs, so the code's effect is within what
+ * the measurement scatters on a busy band. No line of chain 0's own appeared at any code (no
+ * oscillating filter). An earlier run (trim-1.json) read +-15 MHz at code 11: that was the DC line
+ * in a floor estimate that had not taken each slice's mean out, not the filter. */
 #define MT7975_RCTRIM_SKIP_BANK         MT7975_RCCAL_BANK
 #define MT7975_RCTRIM_CODE_MAX          31u	/* MT7975_RCCAL_CODE's 5 bits */
 

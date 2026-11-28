@@ -233,9 +233,10 @@ kept on the unit with the rest of the state):
   `include/hw/adie/mt7975.h`.
 - **Trim.** `trim` writes its RC code on chains 0, 2 and 3, where its RC calibration writes it;
   chain 1, the bank that calibration measures on and whose code MediaTek never writes, keeps its own
-  (its word is read and returned). On this die a smaller code is a lower corner, the other way
-  from the MT7976, and steeply: on the unit (2026-11-27) the calibration gave 17, and at 11 chain
-  0's floor fell 3 dB at +-15 MHz under `filter 80` where chain 1's fell at about +-50 MHz.
+  (its word is read and returned). Which way the code moves this die's corner is not established:
+  on the unit (2026-11-27) the calibration gave 17, and at codes 11 to 23 chain 0's floor fell
+  3 dB at +-45 to +-54 MHz under `filter 80`, the untrimmed chain 1's at +-40 to +-52 MHz in the
+  same runs. No code made the filter oscillate.
 - **Two channels.** `rephase` starts one chain's LO path again (the chain under software control
   as MediaTek's DC calibration takes it, receiving, off, handed back). It has no HOLD: its
   synthesizer does not follow its frequency words alone (on the unit, 2026-11-27, a move of 1 MHz
