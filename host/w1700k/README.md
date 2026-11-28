@@ -199,18 +199,21 @@ stage ...", and loads again once the key is out. EXPERIMENTAL.
 With it on, band 0 is that die for every session (the state's `radio.mt7975` is `"on"`; it is
 kept on the unit with the rest of the state):
 
-- **LO** 2400..2500 MHz, what our firmware's TUNE takes on it (MediaTek tunes it to 2412..2484).
-  Its lock edges are not known and not probed: that range is its `rf.lo_range_hz`. The LO
-  lands on a grid of 30 MHz / 2^20 = 28.6 Hz (N.F = LO / 30 MHz in Q20, rounded half up); the
+- **LO** what it locks at on the unit, found at load as on the other bands (`rf.lo_range_hz`):
+  2211..2733 MHz on the one W1701K measured (2026-11-27; MediaTek tunes it to 2412..2484). Our
+  firmware's TUNE takes 2150..2850 MHz on it, beyond those edges, so that another die's can be
+  found. The LO lands on a grid of 30 MHz / 2^20 = 28.6 Hz (N.F = LO / 30 MHz in Q20, rounded half up); the
   state reports the LO realised, as on the other bands.
 - **Sample rates** 40, 80, 160 and 320 Msps; no 640/2. Streams, band switches and gain (the AGC
   or forced) as on any band.
 - **Lock.** LOCKS reads its done word (k 0 `0xd7c`; bit 21 is the flag MediaTek polls after
   every tune, and the only synthesizer indication its code reads) where it reads the other
-  bands' synthesizer status, and its `0xd70`, whose upper half fell steadily with the LO on the
-  unit and is taken for a VCO band code, where it reads their tuning voltage. The done flag is
-  taken for the lock (`radio.synth_locked[0]`), and a tune that leaves it clear is reported as
-  band 0 unlocked. `status --rf` reads its STATUS: the LO its frequency word gives (`lo_hz`), `vt`,
+  bands' synthesizer status, and its `0xd70`, which holds its VCO band code, where it reads their
+  tuning voltage. The done flag was set at every LO tried, locked or not, so a lock is read from
+  the words as the unit showed them about its edges (`include/hw/adie/mt7975.h`
+  `MT7975_SX_D70_*`): the done flag set, `0xd70` [1:0] 0 (1 below the lock range, 2 above), the
+  band code `0xd70` [22:13] off its rails 1023 and 0, and, after a tune, `0xd78` 0. A tune or a
+  LOCKS that reads otherwise reports band 0 unlocked (`radio.synth_locked[0]`), saying which. `status --rf` reads its STATUS: the LO its frequency word gives (`lo_hz`), `vt`,
   `vco` done or not done, `done_word`, `vco_band_code`, every chain's filter row
   (`filter_codes`, 0..3, and `filter_mhz`) and `0xb00` field (`filter_b00`), and every chain's
   gain.

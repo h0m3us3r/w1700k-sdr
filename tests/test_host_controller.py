@@ -1659,8 +1659,9 @@ def mt7975_lo(hz):
 class W1701KWithItsMT7975(ControllerTest):
     """A W1701K whose configuration asks for its MT7975's bring-up ("mt7975": "on"): BRINGUP takes
     stage on, band 0 is up beside bands 1 and 2, and the controller drives it as that die (host_fake
-    FakeDevice.is_mt7975): TUNE's 2400..2500 MHz and its LO, LOCKS's done word, its filter given
-    after its SETUP and every RATE, every RF command in its own form but HOLD, refused first."""
+    FakeDevice.is_mt7975): its lock span probed in TUNE's 2150..2850 MHz, its LO, LOCKS's words,
+    its filter given after its SETUP and every RATE, every RF command in its own form but HOLD,
+    refused first."""
     M = 1_000_000
     MT7975 = r"is not available on band 0 of this board: its die is an MT7975 \(the W1701K's 2\.4 GHz die\)"
 
@@ -1678,15 +1679,22 @@ class W1701KWithItsMT7975(ControllerTest):
     def test_a_load_brings_band_0_up_on_it(self):
         """BRINGUP's argument the stage; every band set up as on a W1700K, but band 0's SETUP without
         its DCOC, then its FILTER (SETUP writes MediaTek's filter of the class), then its DCOC at
-        that filter, before its CAPTURE; the filter at most 160 MHz, and its lock span not probed: it
-        is TUNE's range there. LOCKS reads three bands."""
+        that filter, before its CAPTURE; the filter at most 160 MHz. Its lock span probed as the
+        other bands' by TUNE alone, within TUNE's 2150..2850 MHz, to the edges its words show (the
+        simulated unit's: the unit's), each LOCK_MARGIN_HZ inside; the band tuned back to its LO
+        after. LOCKS reads three bands."""
         self.ctl.load()
         band0 = [setup(0, 2_442_000_000, 3 | wm.RADIO_CHAN_NO_DCOC), ('dcoc', (0,))]
         self.assertEqual(self.dev.radio_commands, [('bringup', (3,))] + band0 + STOCK_LOAD[2:])
         self.assertEqual([o for o in self.dev.rf_ops if o[0] == rf.RF_FILTER],
                          [(rf.RF_FILTER, 0, 160, 0)] + [(rf.RF_FILTER, b, 320, 0) for b in (2, 1)])
-        self.assertEqual([o for o in self.dev.rf_ops if o[1] == 0 and o[0] != rf.RF_LOCKS], [(rf.RF_FILTER, 0, 160, 0)],
-                         'no probe')
+        band0 = [o for o in self.dev.rf_ops if o[1] == 0 and o[0] != rf.RF_LOCKS]
+        self.assertEqual(band0[0], (rf.RF_FILTER, 0, 160, 0))
+        self.assertEqual({o[0] for o in band0[1:]}, {rf.RF_TUNE}, 'the probe: tunes alone')
+        home = (rf.RF_TUNE, 0, mt7975_lo(2_442_000_000), 0)              # the LO its SETUP realised
+        self.assertEqual((band0[1], band0[-1]), (home, home), 'from its LO, and back to it')
+        self.assertTrue(all(2_150_000_000 <= o[2] <= 2_850_000_000 for o in band0[1:]))
+        self.assertEqual(self.dev.lo[0], mt7975_lo(2_442_000_000))
         at = self.dev.sequence.index(('rf', rf.RF_FILTER, 0, 160, 0))
         self.assertEqual(self.dev.sequence[at - 1:at + 3],
                          [('radio', 'setup') + setup(0, 2_442_000_000, 3 | wm.RADIO_CHAN_NO_DCOC)[1],
@@ -1697,7 +1705,11 @@ class W1701KWithItsMT7975(ControllerTest):
         self.assertEqual((state['radio']['loaded'], state['radio']['bands_up'], state['radio']['bands_ready'],
                           state['radio']['mt7975']), (True, [0, 1, 2], [0, 1, 2], 'on'))
         self.assertEqual(state['radio']['synth_locked'], [True, True, True])
-        self.assertEqual(self.ctl.lo_lock[0], (2_400_000_000, 2_500_000_000))
+        low, high = self.ctl.lo_lock[0]
+        _, rail, d78, _, _ = host_fake.MT7975_EDGES
+        margin, resolution = LOCK_MARGIN_HZ, LOCK_RESOLUTION_HZ
+        self.assertTrue(rail + margin <= low <= rail + margin + resolution, low)
+        self.assertTrue(d78 - margin - resolution <= high <= d78 - margin, high)
         self.assertEqual(sorted(self.ctl.lo_lock), [0, 1, 2])
         self.assertEqual((self.ctl.bands[0].lo_hz, self.dev.lo[0]), (mt7975_lo(2_442_000_000),) * 2)
         self.assertEqual(mt7975_lo(2_442_000_000), 2_441_999_989, 'not the MT7976 grid point (2441999999)')
@@ -1759,19 +1771,23 @@ class W1701KWithItsMT7975(ControllerTest):
         self.assertEqual(self.dev.rf_ops[-2], (rf.RF_STATUS, 1, 0, 0), 'the other bands as before')
 
     def test_its_lo_range_and_the_lo_it_realises(self):
+        """Its range is the lock span found at load (test_a_load_brings_band_0_up_on_it); a tune
+        outside it is refused as on the other bands, a configuration outside TUNE's 2150..2850 MHz
+        as before."""
         self.loaded(0)
-        self.assertEqual(self.ctl.state()['rf']['lo_range_hz'], [2_400_000_000, 2_500_000_000])
-        for hz in (2_400_000_000, 2_412_000_000, 2_437_000_000, 2_441_000_123, 2_484_000_000, 2_500_000_000):
+        low, high = span = self.ctl.lo_lock[0]
+        self.assertEqual(self.ctl.state()['rf']['lo_range_hz'], list(span))
+        for hz in (low, 2_412_000_000, 2_437_000_000, 2_441_000_123, 2_484_000_000, 2_700_000_000, high):
             self.ctl.tune(hz)
             self.assertEqual(self.dev.rf_ops[-1], (rf.RF_TUNE, 0, hz, 0))
             self.assertEqual((self.ctl.state()['rf']['lo_hz'], self.ctl.state()['radio']['lo_hz'], self.dev.lo[0]),
                              (mt7975_lo(hz),) * 3)
         self.dev.rf_ops.clear()
-        for hz in (2_399_999_999, 2_500_000_001, 2_300_000_000, 2_700_000_000):
-            with self.assertRaisesRegex(ValueError, r'band 0 tunes 2400\.0-2500\.0 MHz on its MT7975'):
+        for hz in (low - 1, high + 1, 2_150_000_000, 2_800_000_000):
+            with self.assertRaisesRegex(ValueError, rf'band 0 locks {low / 1e6:.1f}-{high / 1e6:.1f} MHz on this unit'):
                 self.ctl.tune(hz)
-        for hz in (2_399_999_999, 2_600_000_000):
-            with self.assertRaisesRegex(ValueError, r'band 0 tunes 2\.40-2\.50 GHz on its MT7975'):
+        for hz in (2_149_999_999, 2_900_000_000):
+            with self.assertRaisesRegex(ValueError, r'band 0 tunes 2\.15-2\.85 GHz on its MT7975'):
                 self.ctl.configure(0, lo_hz=hz)
         self.assertEqual((self.dev.rf_ops, self.dev.radio_commands), ([], []), 'refused before anything is sent')
         self.ctl.configure(0, sample_rate=80_000_000, lo_hz=2_462_000_000)
@@ -1949,11 +1965,11 @@ class W1701KWithItsMT7975(ControllerTest):
     def test_band_0_outside_what_it_tunes_is_set_up_at_its_default(self):
         """A band 0 LO from before (the MT7976 takes 2.07..2.75 GHz) that the MT7975 is not tuned to:
         SETUP at the default 2442 MHz instead, and said."""
-        self.ctl.bands[0] = radio.BandConfig(0, 2_300_000_000, 40_000_000).validate()
+        self.ctl.bands[0] = radio.BandConfig(0, 2_100_000_000, 40_000_000).validate()
         self.ctl.load()
         self.assertIn(setup(0, 2_442_000_000, 0 | wm.RADIO_CHAN_NO_DCOC), self.dev.radio_commands)
         self.assertEqual(self.ctl.state()['radio']['bands_ready'], [0, 1, 2])
-        self.assertTrue(any('band 0 was at 2300.000 MHz, which its MT7975 is not tuned to' in line
+        self.assertTrue(any('band 0 was at 2100.000 MHz, which its MT7975 is not tuned to' in line
                             for line in self.logs()), self.logs())
 
 

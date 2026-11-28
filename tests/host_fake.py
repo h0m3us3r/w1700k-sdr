@@ -65,10 +65,19 @@ def brought_up(off=()):
 # stage, nothing written), and on the W1701K's adds die 0's steps; band 0 is up from ON.
 MT7975_TOP, MT7975_INIT, MT7975_ON = (wm.RADIO_MT7975[s] for s in ('top', 'init', 'on'))
 HAL_FAIL_ARG = 4                                          # hal.h
-# Its synthesizer's words as our TUNE's health reads and LOCKS read them (mt7975.h "Synthesizer"):
-# the done word k 0 0xd7c (POR 0x40150000, [21] the done flag set after a tune), the VCO band
-# code word 0xd70, [31:16] falling with the LO (0x94e5 at 2400 MHz and 0x6559 at 2500 on the unit).
+# Its synthesizer's words as our TUNE's health reads and LOCKS read them (mt7975.h "Synthesizer",
+# MT7975_SX_D70_*): the done word k 0 0xd7c (POR 0x40150000, [21] the done flag, set after every
+# tune), 0xd70 = 0xd74 with the VCO band code [22:13] falling with the LO, by the codes the unit
+# read (MHz, code; 2026-11-26 / 27), its low 9 bits again in [31:23] and [12:0] 0x1840; and 0xd78.
 MT7975_DONE_WORD, MT7975_NOT_DONE_WORD = 0x40350002, 0x40150000
+MT7975_CODES = ((2210.05, 1022), (2225, 1005), (2250, 978), (2275, 945), (2300, 918), (2325, 886), (2350, 861),
+                (2375, 837), (2400, 809), (2425, 786), (2437, 777), (2450, 756), (2475, 736), (2500, 714), (2525, 689),
+                (2550, 668), (2575, 652), (2600, 627), (2625, 609), (2650, 594), (2675, 577), (2700, 556), (2725, 540),
+                (2733.98, 536), (2775, 516))
+# Its edges on the unit, Hz: below the first 0xd70 [1:0] = 1; below the second the code at its rail
+# 1023; above the third 0xd78 = 0x12; above the fourth the code at its rail 0; above the fifth
+# 0xd70 [1:0] = 2 (0xd74 then 0).
+MT7975_EDGES = (2_191_350_000, 2_210_000_000, 2_734_020_000, 2_790_000_000, 2_823_860_000)
 # Its filter rows (mt7975.h MT7975_RXF_ROWS, MediaTek's bandwidth classes): 0x160 [31:30], 0xb04
 # [7:6], 0xb00 [29:24], 0xe2c = 0xe30; its SETUP and RATE write the class's, FILTER its code's (320
 # MHz the 160 MHz row). The words' other bits as at power-on (tests/data/mt7975/die0-por.txt).
@@ -84,9 +93,30 @@ def mt7975_filter_words(row):
             [MT7975_B00_REST & ~0x3F000000 | fb00 << 24] * 4 + [e2c] * 4)
 
 
+def mt7975_sx_words(lo_hz, edges=MT7975_EDGES):
+    """0xd70, 0xd74 and 0xd78 after a tune to an LO, as the unit read them about its edges."""
+    state1, rail1023, d78, rail0, state2 = edges
+    if lo_hz < state1:
+        return 0xFFFFFFFD, 0xFFFFFFFC, 0
+    if lo_hz > state2:
+        return 0x00000002, 0, 0x09
+    if lo_hz < rail1023:
+        code = 0x3FF
+    elif lo_hz > rail0:
+        code = 0
+    else:
+        mhz = lo_hz / 1e6
+        pts = MT7975_CODES
+        i = max(0, min(len(pts) - 2, sum(1 for p in pts if p[0] <= mhz) - 1))
+        (f0, c0), (f1, c1) = pts[i], pts[i + 1]
+        code = max(1, min(0x3FE, round(c0 + (mhz - f0) * (c1 - c0) / (f1 - f0))))
+    d70 = (code & 0x1FF) << 23 | code << 13 | 0x1840
+    return d70, d70, 0x12 if lo_hz > d78 else 0
+
+
 def mt7975_band_code(lo_hz):
-    """The VCO band code 0xd70 [31:16] at an LO, between the two the unit read at the ends."""
-    return round(0x94E5 + (lo_hz / 1e6 - 2400) * (0x6559 - 0x94E5) / 100)
+    """The VCO band code word's [31:16] at an LO (rf.py's vco_band_code)."""
+    return mt7975_sx_words(lo_hz)[0] >> 16
 
 
 RADIO_OP_NAMES = {code: name for name, code in wm.RADIO_OPS.items()}
@@ -151,6 +181,7 @@ class FakeDevice:
         self.lo, self.gain, self.filter, self.trim = {}, {}, {}, {}
         self.lock_at = {}                 # band -> the LO its synthesizer last locked at (a HOLD moves from it)
         self.locks = [0, 0, 0]            # each band's full locks: each may turn the chains' phase half a turn
+        self.mt7975_edges = MT7975_EDGES  # band 0's MT7975: where its words leave a lock (mt7975_sx_words)
         self.hold_vtune = {}              # band -> the tuning-voltage reading its HOLDs settle at (13 otherwise)
         self.hold_reads = {}              # band -> the LOCKS reads its loop takes to settle after a HOLD (0 otherwise)
         self.settling = {}                # band -> the LOCKS reads its status flag still reads too high for
@@ -602,7 +633,7 @@ class FakeDevice:
                 return CTL_BAD_ARG, CTL_BAD_ARG
             self.sx_status[band] = self.unlocking.get(band, 0)       # here: its done flag clear
             self.lo[band] = lo = radio.actual_lo(band, hz, mt7975=True)
-            ops, outs = 70, self._mt7975_words() + [self._mt7975_words()[1], 0]   # 0xd7c, 0xd70, 0xd74, 0xd78
+            ops, outs = 87, [self._mt7975_words()[0], *mt7975_sx_words(lo, self.mt7975_edges)]   # 0xd7c, 0xd70, 0xd74, 0xd78
             self._locked(band)                    # nothing judged: never RF_UNLOCKED
         elif command == rf.RF_TUNE:
             hz = c << 32 | b
@@ -721,7 +752,7 @@ class FakeDevice:
     def _mt7975_words(self):
         """Band 0's MT7975 synthesizer as read now: its done word and its VCO band code word."""
         done = MT7975_NOT_DONE_WORD if self.sx_status[0] & 3 else MT7975_DONE_WORD
-        return [done, mt7975_band_code(self.lo.get(0, 2_442_000_000)) << 16 | 0x0002]
+        return [done, mt7975_sx_words(self.lo.get(0, 2_442_000_000), self.mt7975_edges)[0]]
 
     def _sx_words(self, band):
         """SX INT and FRAC for the band's LO (VCO = LO x 16/5 at 80 MHz on the MT7976, x 8/5 or 4/3

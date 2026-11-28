@@ -15,7 +15,7 @@ RF commands. Band 0's die is an MT7976 (LO 2.08-2.74 GHz), bands 1 and 2 are MT7
 (LO 4.65-7.41 GHz). On the W1701K band 0's die is an MT7975: its band is off there, and the
 firmware refuses every RF command of it, unless its bring-up was asked to stage on (BRINGUP's
 argument, wm.RADIO_MT7975). Then every command but HOLD takes it, each in that die's own form
-(firmware/radio/rfctl.h, include/hw/adie/mt7975.h): TUNE 2400..2500 MHz, FILTER and TRIM on its
+(firmware/radio/rfctl.h, include/hw/adie/mt7975.h): TUNE 2150..2850 MHz, FILTER and TRIM on its
 own words, STATUS and LOCKS reading them. HOLD refuses it: its synthesizer does not follow its
 frequency words alone (measured), so a move of it is a tune. The functions here that send or read
 it differently take `mt7975` (band 0 is that die, up).
@@ -61,6 +61,12 @@ RF_UNLOCKED = 8                   # an RF op's result: the tune's VCO did not lo
 MT7975_DONE = 1 << 21
 MT7975_BAND_CODE_SHIFT = 16
 NOT_DONE = 3                      # synth_health's flag for band 0's MT7975 with its done flag clear
+AT_RAIL = 4                       # and with its VCO band code at a rail
+# Its lock by its words (mt7975.h MT7975_SX_D70_*, measured 2026-11-27): the done flag set (it was
+# set at every LO, locked or not), 0xd70 [1:0] 0 (1 below its lock range, 2 above), its VCO band
+# code 0xd70 [22:13] off its rails (1023 and 0), and, of TUNE's health words, 0xd78 0.
+MT7975_D70_STATE = 3
+MT7975_D70_CODE_SHIFT, MT7975_D70_CODE_RAIL = 13, 0x3FF
 # Its filter (mt7975.h "The analog RX filter"): MediaTek's rows of the bandwidth classes, the
 # widest the 160 MHz one, which FILTER 320 gives too (MT7975_FILTER_MAX_MHZ).
 MT7975_FILTER_MAX_MHZ = 160
@@ -344,6 +350,37 @@ def rf_command(session, command, band=0, b=0, c=0, timeout=2.0):
     return res, words[4:4 + min(words[3], RF_OUT_MAX)], words[0] | words[1] << 32
 
 
+def mt7975_flag(done_word, d70):
+    """Band 0's MT7975 by its done word and 0xd70, as synth_health gives a band's flag: 0 locked,
+    NOT_DONE, 1 or 2 (0xd70 [1:0], below or above its lock range), AT_RAIL (the VCO band code)."""
+    if not done_word & MT7975_DONE:
+        return NOT_DONE
+    if d70 & MT7975_D70_STATE:
+        return d70 & MT7975_D70_STATE
+    if (d70 >> MT7975_D70_CODE_SHIFT & MT7975_D70_CODE_RAIL) in (0, MT7975_D70_CODE_RAIL):
+        return AT_RAIL
+    return 0
+
+
+def mt7975_why(flag):
+    """What a flag of mt7975_flag says, as a SynthUnlocked's reason."""
+    return {NOT_DONE: "its MT7975's done flag (0xd7c [21]) is clear",
+            1: "its MT7975's VCO state (0xd70 [1:0]) reads 1, below its lock range",
+            2: "its MT7975's VCO state (0xd70 [1:0]) reads 2, above its lock range",
+            AT_RAIL: "its MT7975's VCO band code (0xd70 [22:13]) is at a rail"}[flag]
+
+
+def mt7975_unlocked(words):
+    """Why band 0's MT7975 is not locked by TUNE's four health words (0xd7c, 0xd70, 0xd74, 0xd78),
+    or '' where it is: mt7975_flag 0 and 0xd78 0."""
+    if len(words) < 4:
+        return mt7975_why(NOT_DONE)
+    flag = mt7975_flag(words[0], words[1])
+    if flag:
+        return mt7975_why(flag)
+    return f"its MT7975's 0xd78 reads {words[3]:#x}, 0 at every lock" if words[3] else ''
+
+
 def _tunes(band, f_hz, mt7975):
     lo, hi = lo_range(band, mt7975)
     if not lo <= f_hz <= hi:
@@ -354,15 +391,15 @@ def _tunes(band, f_hz, mt7975):
 def tune(session, band, f_hz, mt7975=False):
     """Retune band's LO to f_hz (the synthesizer presets of its frequency group, INT/FRAC, the VCO
     band search, the locks): the LO the words give, Hz. Raises SynthUnlocked when the VCO does not
-    lock; on band 0's MT7975 (`mt7975`), where the firmware judges nothing, when the first of its
-    health words has the done flag clear."""
+    lock; on band 0's MT7975 (`mt7975`), where the firmware judges nothing, when its health words
+    do not read as a lock (mt7975_unlocked)."""
     f_hz = int(f_hz)
     _tunes(band, f_hz, mt7975)
     res, out, actual = rf_command(session, RF_TUNE, band, f_hz, f_hz >> 32)
     if mt7975 and band == 0:
-        if not out or not out[0] & MT7975_DONE:
-            raise SynthUnlocked(band, f'its MT7975\'s done flag (0xd7c [21]) is clear after the tune to '
-                                      f'{f_hz / 1e6:.3f} MHz')
+        why = mt7975_unlocked(out)
+        if why:
+            raise SynthUnlocked(band, f'{why} after the tune to {f_hz / 1e6:.3f} MHz')
         return actual
     if res == RF_UNLOCKED:
         vco = out[0] & 3
@@ -479,22 +516,22 @@ def locks_words(session, bands=BANDS):
 def synth_health(session, bands=BANDS, mt7975=False):
     """Each band's synthesizer: (its status flag: 0 locked, 1 the VCO too low, 2 too high; its
     tuning-voltage reading, VTUNE_WINDOW when the loop holds comfortably), by band; None for a band
-    not in `bands`, the bands that are up. Band 0 where it is a W1701K's MT7975 (`mt7975`): (0 where
-    its done flag is set, NOT_DONE where not; its VCO band code), which LOCKS reads in those places."""
+    not in `bands`, the bands that are up. Band 0 where it is a W1701K's MT7975 (`mt7975`): (its
+    done word and 0xd70 by mt7975_flag; 0xd70 [31:16]), which LOCKS reads in those places."""
     health = []
     for b, words in enumerate(locks_words(session, bands)):
         if words is None:
             health.append(None)
         elif mt7975 and b == 0:
-            health.append((0 if words[0] & MT7975_DONE else NOT_DONE, words[1] >> MT7975_BAND_CODE_SHIFT))
+            health.append((mt7975_flag(words[0], words[1]), words[1] >> MT7975_BAND_CODE_SHIFT))
         else:
             health.append((words[0] & 3, words[1] >> 12 & 0x1f))
     return health
 
 
 def synth_locks(session, bands=BANDS, mt7975=False):
-    """Whether each band's synthesizer reports lock (band 0's MT7975: its done flag); None for a
-    band not in `bands`."""
+    """Whether each band's synthesizer reports lock (band 0's MT7975: mt7975_flag); None for a band
+    not in `bands`."""
     return [None if h is None else h[0] == 0 for h in synth_health(session, bands, mt7975)]
 
 

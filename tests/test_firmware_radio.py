@@ -965,18 +965,21 @@ class MT7975Stages(unittest.TestCase):
         return [json.loads(line) for line in out.splitlines()]
 
     def test_of_the_rf_commands_band_0_takes_each_in_its_own_form(self):
-        """On the MT7975: TUNE within 2400..2500 MHz (nothing judged of its health words), GAIN and
+        """On the MT7975: TUNE within 2150..2850 MHz (nothing judged of its health words), GAIN and
         BAND as on any band, the others in its own forms (the tests below) but HOLD, refused; LOCKS
         reads band 0 by its done word k 0 0xd7c and its VCO band code k 0 0xd70, in the places of
         the other bands' status and tuning voltage. Bands 1 and 2 as on a 677 board."""
         m = 1_000_000
         tune, low, high, gain, band, hold, rephase, filt, trim, status, locks = self.rfctl(
-            (rf.RF_TUNE, 2437 * m, 0), (rf.RF_TUNE, 2399 * m, 0), (rf.RF_TUNE, 2501 * m, 0), (rf.RF_GAIN, 2, 9),
+            (rf.RF_TUNE, 2437 * m, 0), (rf.RF_TUNE, 2150 * m - 1, 0), (rf.RF_TUNE, 2850 * m + 1, 0), (rf.RF_GAIN, 2, 9),
             (rf.RF_BAND, 0, 0), (rf.RF_HOLD, 2438 * m, 0), (rf.RF_REPHASE, 1, 0), (rf.RF_FILTER, 20, 0),
             (rf.RF_TRIM, 7, 0), (rf.RF_STATUS, 0, 0), (rf.RF_LOCKS, 0, 0))
         self.assertEqual(tune['res'], 0)
         self.assertEqual(tune['check'], 0xFFFFFFFF)
         self.assertEqual([low['res'], high['res']], [CTL_BAD_ARG] * 2)
+        ends = self.rfctl((rf.RF_TUNE, 2150 * m, 0), (rf.RF_TUNE, 2850 * m, 0))
+        self.assertEqual([p['res'] for p in ends], [0, 0])
+        self.assertEqual([p['count'] for p in ends], [tune['count']] * 2, 'the same program, its words aside')
         q = round(2437 * m * (1 << 20) / 30_000_000)              # N.F = LO / 30 MHz in Q20
         self.assertEqual(tune['lo'] | tune['lo_hi'] << 32, round(q * 30_000_000 / (1 << 20)))
         ops = [tuple(o) for o in tune['ops']]
