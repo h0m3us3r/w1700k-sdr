@@ -38,16 +38,17 @@
  *
  * TRANSMIT. The chain-state words hold the per-mode block-enable templates of rfmodes.h's
  * encoding: at POR 0x1d4 = 0x000023c1 (ADIE_CHAIN_EN_STANDBY), 0x1d8 = 0x01e823c5 (the transmit
- * template: ADIE_CHAIN_EN_TX without bit 20), 0x1dc = 0x1e0 = 0x0003fbcb (ADIE_CHAIN_EN_RX), 0x250
- * = 0x000023c1, 0x1e4 = 0x1e8 = 0 (the software state and override, like the MT7976's 0x010 /
- * 0x011 at rest) [measured]. RF init writes the templates (0x1d8 = 0x01f823c5) on every chain as
- * MediaTek does at every boot: a transmit template exists from power-on, and writing it creates
- * no transmit state that was not there [measured POR, static tables]. What selects a template is
- * the D-die's TX / RX control [inferred]; our firmware keeps the MAC's transmit disabled and runs
- * no transmit calibration. Of ours only REPHASE and the DCOC write 0x1e4 / 0x1e8, with MediaTek's
- * receive values and 0 ("A chain under software control" below). The guard keeps a host's raw program,
- * and every RF program, from 0x1d8 and from a transmit bit in the others (stream/guard.h
- * ctl_mt7975_denied).
+ * template: ADIE_CHAIN_EN_TX without bit 20), 0x1dc = 0x1e0 = 0x0003fbcb (ADIE_CHAIN_EN_RX), 0x1e4
+ * = 0x1e8 = 0 (the software state and override, like the MT7976's 0x010 / 0x011 at rest)
+ * [measured]. RF init writes three templates on every chain as MediaTek does at every boot: 0x1d4
+ * = 0x001023c5, 0x1d8 = 0x01f823c5, 0x1dc = 0x0013fbcb [static tables, measured]. A transmit
+ * template exists from power-on, and writing it creates no transmit state that was not there.
+ * 0x250 is no template: it reads the state in force (MT7975_CHAIN_STATE_NOW below). What selects
+ * a template is the D-die's TX / RX control [inferred]; our firmware keeps the MAC's transmit
+ * disabled and runs no transmit calibration. Of ours only REPHASE and the DCOC write 0x1e4 /
+ * 0x1e8, with MediaTek's receive values and 0 ("A chain under software control" below). The guard
+ * keeps a host's raw program, and every RF program, from 0x1d8 and from the MT7976's transmit and
+ * detector bits in the others (stream/guard.h ctl_mt7975_denied; MT7975_CHAIN_STATE_TX_BITS).
  *
  * Confidence tags: [measured], [static], [inferred], [not run on a unit].
  */
@@ -490,11 +491,30 @@
 #define MT7975_CHAIN_STATE_RX2          0x1e0u
 #define MT7975_CHAIN_STATE_SW           0x1e4u	/* software state (the MT7976's ADIE_CHAIN_EN) */
 #define MT7975_CHAIN_STATE_OVR          0x1e8u	/* override (the MT7976's ADIE_CHAIN_OVR) */
-#define MT7975_CHAIN_STATE_STBY2        0x250u
+/* The chain's state in force, read: the template the D-die selects, or the software state under the
+ * override [inferred from these readings]. POR 0x000023c1 on every chain (the standby template).
+ * After the host's load (band 0 at 2437 MHz, its DCOC run) [measured 2026-11-27]:
+ * k 0..2 0x0013fbcb (RF init's receive template 0x1dc, bit 20 included), k 3 0x0013fb0b, its [7:6]
+ * clear; the same with band 1 selected. Why k 3's [7:6] read clear is [unknown]: no register of
+ * ours writes 0x250, the DCOC hands every chain back with 0x1e4 = 0x1e8 = 0 [measured] and clears
+ * [7:6] of 0x1e4 on k 1..3 alike while it runs (MT7975_DCOC_SW_LO), and the one k 3 word of ours
+ * that no other chain gets is TUNE's MT7975_CHAIN_240 [31:28] = 0xa (MediaTek's channel set, POR
+ * 0). The DCOC bench reads it at each step (research mt7975-plan/dcoc/dcoc_bench.py). */
+#define MT7975_CHAIN_STATE_NOW          0x250u
+/* The bits the guard keeps out of every chain-state write: the MT7976's transmit blocks and
+ * detectors (rfmodes.h ADIE_CHAIN_EN_TX_MASK, _TXDET_A, _TXDET_B). Stricter than this die needs:
+ * its bits 2 and 20 are in RF init's standby template as well and 20 in its receive template, so
+ * only 19 and 21..24 are the transmit template's alone (MT7975_CHAIN_STATE_TX_ONLY), the
+ * detectors in none [measured]. Kept: nothing of ours writes 2 or 20 to a chain-state word (the
+ * templates are RF init's, which the guard does not judge), MediaTek's own software receive states
+ * here (0x8003fbcb / 0x0003fbcb) have neither, and what 20 enables is [unknown]. */
 #define MT7975_CHAIN_STATE_TX_BITS      (ADIE_CHAIN_EN_TX_MASK | ADIE_CHAIN_EN_TXDET_A | ADIE_CHAIN_EN_TXDET_B)
-/* A chain-state word: one of the templates or the software pair. */
+/* Of a state read on this die (0x250, the templates): the transmit template's own bits; with a
+ * detector bit, a transmit state. */
+#define MT7975_CHAIN_STATE_TX_ONLY      0x01e80000u	/* bits 19, 21..24 */
+/* A chain-state word: one of the templates, the software pair or the state in force. */
 #define MT7975_IS_CHAIN_STATE(i) \
-	(((i) >= MT7975_CHAIN_STATE_STBY && (i) <= MT7975_CHAIN_STATE_OVR) || (i) == MT7975_CHAIN_STATE_STBY2)
+	(((i) >= MT7975_CHAIN_STATE_STBY && (i) <= MT7975_CHAIN_STATE_OVR) || (i) == MT7975_CHAIN_STATE_NOW)
 
 /* A chain under software control, as MediaTek takes one (the RX DC calibrations' bodies, WM
  * 0xe004e48e coarse and 0xe004e00c fine, on the chain they calibrate) [static, Ghidra]:
