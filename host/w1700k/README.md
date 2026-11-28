@@ -226,12 +226,16 @@ kept on the unit with the rest of the state):
   RATE write the class's row again, so the controller sends its filter after each of them (not
   before SETUP, as on the other bands): the rate's while filters follow the rate (`filter auto`,
   the default: 40 MHz at 40 Msps, one class wider than MediaTek's, as on the other bands), else the
-  one set by hand. Where its corners lie is not measured beyond the noise floor following the class
-  (2026-11-26): a bench script in the research notes (`mt7975-plan/controls/controls_bench.py`)
-  measures them.
+  one set by hand. On the unit (2026-11-27, a busy band, so rough) the rows widen in order, each
+  wider than its class's channel: at 320 Msps the quiet floor's -6 dB points lay at -37.5..+32.5
+  MHz for `filter 20`, -60..+60 for 40, -85..+65 for 80 and -115..+142.5 for 160 (and 320), so
+  a 320 Msps stream of band 0 is about 260 MHz wide at -6 dB; the widths at each rate are in
+  `include/hw/adie/mt7975.h`.
 - **Trim.** `trim` writes its RC code on chains 0, 2 and 3, where its RC calibration writes it;
   chain 1, the bank that calibration measures on and whose code MediaTek never writes, keeps its own
-  (its word is read and returned).
+  (its word is read and returned). On this die a smaller code is a lower corner, the other way
+  from the MT7976, and steeply: on the unit (2026-11-27) the calibration gave 17, and at 11 chain
+  0's floor fell 3 dB at +-15 MHz under `filter 80` where chain 1's fell at about +-50 MHz.
 - **Two channels.** `rephase` starts one chain's LO path again (the chain under software control
   as MediaTek's DC calibration takes it, receiving, off, handed back). It has no HOLD: its
   synthesizer does not follow its frequency words alone (on the unit, 2026-11-27, a move of 1 MHz
