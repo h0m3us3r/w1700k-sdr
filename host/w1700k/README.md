@@ -204,8 +204,9 @@ With it on, band 0 is that die for every session (the state's `radio.mt7975` is 
 kept on the unit with the rest of the state):
 
 - **LO** what it locks at on the unit, found at load as on the other bands (`rf.lo_range_hz`):
-  2211.0..2712.7 MHz by the load's probe on the one W1701K measured (2026-11-28; a finer sweep of
-  the die's words the day before put a clean lock at 2210.05..2733.98 MHz; MediaTek tunes it to
+  2211.2..2736.9 MHz by the load's probe right after a power cycle on the one W1701K measured, and
+  2211.0..2712.7 MHz on the same die warm (2026-11-28: the upper edge moves; a finer sweep of the
+  die's words the day before put a clean lock at 2210.05..2733.98 MHz; MediaTek tunes it to
   2412..2484). Our
   firmware's TUNE takes 2150..2850 MHz on it, beyond those edges, so that another die's can be
   found. The LO lands on a grid of 30 MHz / 2^20 = 28.6 Hz (N.F = LO / 30 MHz in Q20, rounded half up); the
@@ -273,7 +274,8 @@ edges were found by the words above. On 2026-11-28 [measured, the same unit, thi
 load probed band 0's lock span itself (2211.0..2712.7 MHz) and reported the three synthesizers
 locked by the words; STATUS passed every check (the done word's [4:0] is live: 0..7 over ten
 reads); a load without the key, after a session with band 0 captured, loaded bands 1 and 2 with its
-warning and captured band 1; and a load with the key again brought band 0 back. Not yet run on a
+warning and captured band 1; a load with the key again brought band 0 back; and the load ran on a
+power-cycled unit (6.2 s, every band up and locked, no warning, band 0 streaming after it). Not yet run on a
 unit: a DCOC whose codes are out of range (the firmware's range check reported nothing out of
 range on any band after that load; the warning the host makes of one is tested on the host against
 the simulated unit, `tests/host_fake.py`).
