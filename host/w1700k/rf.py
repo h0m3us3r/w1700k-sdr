@@ -301,8 +301,16 @@ def _mt7975_status(words):
             'gain': [_describe_gain(g) for g in words[4 + 2 * n:]]}
 
 
+# A chain's RXGAIN word (phy.h MT7996_PHY_RXGAIN): set C's enable and fields, which the captured
+# path does not follow.
+RXGAIN_SET_C = 0xF7000004
+
+
 def _describe_gain(word):
-    if not word:
+    """'agc' where neither set A nor set B is forced and nothing but set C is set: under the AGC
+    set C's fields may hold anything (band 0 of a W1701K reads 0xf4000000 there); 'lna N lpf M' of
+    the forced set; the word where it is neither."""
+    if not word & ~RXGAIN_SET_C:
         return 'agc'
     if word & 2:
         return f'lna {word >> 16 & 7} lpf {word >> 20 & 15}'

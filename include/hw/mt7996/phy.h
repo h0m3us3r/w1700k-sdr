@@ -123,7 +123,7 @@
 #define MT7996_PHY_CSD(band, chain, off)  MT7996_PHY_CHAIN_REG(band, chain, off)
 
 /*
- * RXGAIN (vendor AGC_311), +0xc4, RW, reset/AGC value 0. [measured]
+ * RXGAIN (vendor AGC_311), +0xc4, RW, reset/AGC value 0 (but see below). [measured]
  * Three force sets, each = one enable bit in [2:0], a 3-bit LNA index and a
  * 4-bit LPF index, eight bits apart. Write 0 to hand gain back to the AGC.
  *   Set A [0]/[10:8]/[15:12]: vendor names FORCE_GAIN_IDX / FORCE_LNA_IDX_5LVL
@@ -148,6 +148,12 @@
  * The TTG RX calibrations (phy_cal.h T1{18..23}) set [2], then [1], then
  * [0] on every chain, keeping the index fields (MediaTek's cold load:
  * 0xf4000000 -> 0xf4000007). [static][measured]
+ * Under the AGC set C's fields need not be 0: band 0 of a W1701K read
+ * 0xf4000000 on every chain after our load (set C LNA 4, LPF 15, no
+ * enable); our firmware writes set C nowhere, and a GAIN to the AGC
+ * writes 0, so none had been sent. Where that value comes from (reset or
+ * the ROM patch) is [unknown]. The AGC rules the captured path where
+ * [1:0] are clear. [measured 2026-11-27]
  */
 #define MT7996_PHY_RXGAIN(band, chain)    MT7996_PHY_CSD(band, chain, 0xc4u)
 #define   MT7996_PHY_RXGAIN_A_EN          HW_BIT(0)

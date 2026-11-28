@@ -255,7 +255,8 @@ class Commands(unittest.TestCase):
         self.assertAlmostEqual(out.pop('vco_hz'), 2_442_000_000 * 16 / 5, delta=10)   # MT7976: LO x 16/5
         self.assertEqual(out, {'band': 0, 'vco': 'locked', 'firmware_lo_khz': 2_442_000, 'filter_codes': [0] * 4,
                                'gain': ['lna 1 lpf 3'] * 4})
-        self.assertEqual([rf._describe_gain(w) for w in (0, 0x3101, 0x8)], ['agc', 'lna 1 lpf 3', '0x00000008'])
+        self.assertEqual([rf._describe_gain(w) for w in (0, 0x3101, 0x8, 0xF4000000, 0xF4000004, 0xF4933303)],
+                         ['agc', 'lna 1 lpf 3', '0x00000008', 'agc', 'agc', 'lna 3 lpf 9'])
 
     def test_band_switch(self):
         self.dev.ready()
