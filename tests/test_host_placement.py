@@ -119,6 +119,28 @@ class Placement(unittest.TestCase):
         out = subprocess.run([self.tool, 'off', '4000'], capture_output=True, text=True, check=True).stdout
         self.assertEqual([int(c) for c in out.split()], allowed, 'a CPU it does not have changes nothing')
 
+    def test_the_process_keeps_off_two_cpus(self):
+        """A stream by two adapters whose interrupts are on different CPUs: off both, as far as
+        three CPUs are left; a CPU named twice, or none (-1), changes nothing more."""
+        allowed = sorted(os.sched_getaffinity(0))
+        if len(allowed) < 5:
+            self.skipTest('needs five CPUs: two are given up and three are kept')
+        out = subprocess.run([self.tool, 'off2', str(allowed[-1]), str(allowed[-2])], capture_output=True, text=True,
+                             check=True).stdout
+        self.assertEqual([int(c) for c in out.split()], allowed[:-2])
+        out = subprocess.run([self.tool, 'off2', str(allowed[-1]), str(allowed[-1])], capture_output=True, text=True,
+                             check=True).stdout
+        self.assertEqual([int(c) for c in out.split()], allowed[:-1])
+
+    def test_the_interface_whose_network_holds_a_units_address(self):
+        """Serving every address, the service goes by its units: the stream from a unit arrives by
+        the interface whose own network the unit's address is in."""
+        toward = lambda ip: subprocess.run([self.tool, 'toward', ip], capture_output=True, text=True,
+                                           check=True).stdout.strip()
+        self.assertEqual(toward('127.0.0.9'), 'lo', 'loopback holds 127/8')
+        self.assertEqual(toward('not an address'), '')
+        self.assertEqual(toward('203.0.113.77'), '', 'an address in no local network (TEST-NET-3)')
+
 
 class Awake(unittest.TestCase):
     """host/stream/src/awake.cpp: the kernel is asked to keep the CPUs out of deep idle while a
