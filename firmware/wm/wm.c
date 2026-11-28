@@ -15,6 +15,7 @@
 
 #include "../stream/stream.h"
 #include "../stream/ctl.h"
+#include "../radio/dcoc.h"
 #include "../radio/hal.h"
 #include "../radio/radio.h"
 #include "../radio/radio_cmd.h"
@@ -129,6 +130,8 @@ static void radio_serve(void)
 	ST(WM_RADIO_FAIL_ARG) = hal_fail_rec.arg;
 	ST(WM_RADIO_FAILS) = hal_fail_rec.count;
 	ST(WM_RADIO_STATE) = state;
+	for (uint32_t b = 0; b < RADIO_BANDS; b++)
+		ST(WM_RADIO_DCOC(b)) = dcoc_fail[b];
 	asm volatile("fence" ::: "memory");
 	ST(WM_RADIO_ACK) = req;
 }

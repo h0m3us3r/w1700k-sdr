@@ -163,6 +163,7 @@ class FakeDevice:
         self.bands_off = set()            # the board's bands its bring-up leaves off: {0} is the W1701K's 577
         self.mt7975 = 0                   # the MT7975 stage our WM's identification took (a 577 board's; 0 until)
         self.channels = {}                # band -> (LO Hz, bw class) of its SETUP, the class after a RATE
+        self.dcoc_words = {}              # band -> the DCOC's out-of-range word (dcoc.h DCOC_FAIL_*), a test's
         # where each band's VCO locks (unit A's dies, 2026-10-11): the controller's probe finds it
         self.lock_span = {0: (2_080_781_250, 2_748_046_875), 1: (4_646_562_500, 7_509_048_461),
                           2: (4_707_151_793, 7_576_215_820)}
@@ -452,6 +453,8 @@ class FakeDevice:
         else:
             return RADIO_ERR_OP
         self.set_st('radio_state', state)
+        for band in range(3):                         # what each band's last DCOC found out of range
+            self.set_st(f'radio_dcoc{band}', self.dcoc_words.get(band, 0))
         return RADIO_OK
 
     # --- streams ---

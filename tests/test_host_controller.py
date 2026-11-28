@@ -1721,6 +1721,28 @@ class W1701KWithItsMT7975(ControllerTest):
     def kinds(self):
         return [op[0] for op in self.dev.rf_ops]
 
+    def test_dcoc_codes_out_of_range_are_said_once_and_kept(self):
+        """What a band's DC-offset calibration found out of range (the status block's radio_dcoc
+        words, firmware/radio/dcoc.h DCOC_FAIL_*) is a warning, once a band while it stays the
+        same, and part of the state: here band 0's fine codes on chains 0 and 1 (its MT7975 keeps
+        them as its engine left them) and band 1's coarse ones on chain 1."""
+        self.dev.dcoc_words = {0: 0b0101, 1: 0b1000}
+        self.ctl.load()
+        warnings = [t for t in self.logs() if 'DC-offset calibration' in t]
+        self.assertEqual(warnings, [
+            'band 0: its DC-offset calibration left codes out of range (chain 0 fine, chain 1 fine): '
+            'those chains keep a larger DC offset',
+            'band 1: its DC-offset calibration left codes out of range (chain 1 coarse): '
+            'those chains keep a larger DC offset'])
+        self.assertEqual(self.ctl.state()['rf']['dcoc_out_of_range'], [[1, 'coarse']], 'band 1 is the one captured')
+        self.events.clear()
+        self.ctl.configure(0)
+        self.assertEqual(self.ctl.state()['rf']['dcoc_out_of_range'], [[0, 'fine'], [1, 'fine']])
+        self.assertEqual([t for t in self.logs() if 'DC-offset calibration' in t], [], 'said already')
+        self.dev.dcoc_words = {}
+        self.ctl.load(0)
+        self.assertEqual(self.ctl.state()['rf']['dcoc_out_of_range'], [], 'a later calibration in range clears it')
+
     def test_a_load_brings_band_0_up_on_it(self):
         """BRINGUP's argument the stage; every band set up as on a W1700K, but band 0's SETUP without
         its DCOC, then its FILTER (SETUP writes MediaTek's filter of the class), then its DCOC at
