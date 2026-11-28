@@ -89,8 +89,12 @@ halves come out as one stream, in order. A path that stops (a cable pulled) cost
 was sent: each is waited for as any late slice is (250 ms, below) and then published as lost,
 and the other path's slices are published meanwhile. Each adapter needs its own address and a
 jumbo MTU (`sudo init/host/link keep IFACE ADDRESS/24 9216`, once for each). Bound to
-`0.0.0.0` the service finds no one interface to take its CPU from, so it stays off no adapter's
-interrupt CPU (`--share-irq-cpu` in effect). Run with a W1700K and with a W1701K
+`0.0.0.0` the service goes by its units: it stays off the interrupt CPU of every adapter whose
+network holds a `--unit` address (with no unit named it has nothing to go by, and stays off
+none). It once stayed off none in either case, and one of its threads on that CPU was then
+held up for tens of milliseconds at a time, the whole stream behind it: 4.6 stalls of 25 ms or
+more a second in what it published at 160 Msps on a busy host, 0.4 a second kept off
+[measured]. Run with a W1700K and with a W1701K
 (`host/w1700k/README.md`, "Two ports"; `docs/boards/w1701k.md`). What a host loses of such a
 stream before it reaches the service is counted in two places, which `tools/host_bench.py`
 reads each second: datagrams an adapter had no room for (`ethtool -S`), and packets the kernel

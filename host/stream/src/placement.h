@@ -8,6 +8,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace placement {
 
@@ -21,8 +22,15 @@ int receive_cpu(const std::string &interface, const std::string &sys = "/sys", c
 // The name of the interface that holds the IPv4 address `ip`; empty: none.
 std::string interface_of(const std::string &ip);
 
+// The name of the interface whose own network holds the IPv4 address `ip` (a unit's: the stream
+// from it arrives by that interface); empty: none.
+std::string interface_toward(const std::string &ip);
+
 // Every thread of this process on the CPUs it was started with, less `cpu` (-1: all of them).
 // Nothing happens where that would leave fewer than three CPUs.
 void keep_off(int cpu);
+
+// The same, less every CPU of `cpus` (those below 0 are passed over), as far as three CPUs are left.
+void keep_off(const std::vector<int> &cpus);
 
 }  // namespace placement

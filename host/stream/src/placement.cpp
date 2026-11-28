@@ -132,7 +132,28 @@ std::string interface_of(const std::string &ip)
     return name;
 }
 
-void keep_off(int cpu)
+std::string interface_toward(const std::string &ip)
+{
+    in_addr wanted;
+    ifaddrs *list = nullptr;
+    std::string name;
+    if (inet_pton(AF_INET, ip.c_str(), &wanted) != 1 || getifaddrs(&list)) return name;
+    for (ifaddrs *a = list; a; a = a->ifa_next) {
+        if (!a->ifa_addr || !a->ifa_netmask || a->ifa_addr->sa_family != AF_INET) continue;
+        const uint32_t own = reinterpret_cast<sockaddr_in *>(a->ifa_addr)->sin_addr.s_addr;
+        const uint32_t mask = reinterpret_cast<sockaddr_in *>(a->ifa_netmask)->sin_addr.s_addr;
+        if (mask && (own & mask) == (wanted.s_addr & mask)) {
+            name = a->ifa_name;
+            break;
+        }
+    }
+    freeifaddrs(list);
+    return name;
+}
+
+void keep_off(int cpu) { keep_off(std::vector<int>{cpu}); }
+
+void keep_off(const std::vector<int> &cpus)
 {
     static cpu_set_t started;
     static bool known = false;
@@ -141,10 +162,8 @@ void keep_off(int cpu)
         known = true;
     }
     cpu_set_t set = started;
-    if (cpu >= 0 && cpu < CPU_SETSIZE && CPU_ISSET(cpu, &set)) {
-        if (CPU_COUNT(&set) < 4) return;
-        CPU_CLR(cpu, &set);
-    }
+    for (const int cpu : cpus)
+        if (cpu >= 0 && cpu < CPU_SETSIZE && CPU_ISSET(cpu, &set) && CPU_COUNT(&set) >= 4) CPU_CLR(cpu, &set);
     if (DIR *d = opendir("/proc/self/task")) {
         while (dirent *e = readdir(d))
             if (const long tid = std::atol(e->d_name)) sched_setaffinity(pid_t(tid), sizeof(set), &set);

@@ -2,6 +2,7 @@
 // w1700k-stream: receives the W1700K's UDP export and serves it to every consumer on this host
 // through shared memory (include/w1700k_stream.h): in order, unpacked to complex int16, and on
 // request corrected for the radio's decimation roll-off (flatten.h).
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -193,7 +194,7 @@ int main(int argc, char **argv)
         auto last = std::chrono::steady_clock::now();
         // Looked at again every two seconds: the interface may appear, or its interrupt be
         // moved, after this service started.
-        int avoided = -1;
+        std::vector<int> avoided;
         unsigned tick = 0, plans_tick = 0;
         // The receive threads ask for the host to be kept awake when datagrams arrive; two
         // seconds without any, and it may sleep as it likes again.
@@ -206,17 +207,38 @@ int main(int argc, char **argv)
             if (quiet == 20 && !deep_idle && awake::state.load(std::memory_order_relaxed) != awake::kIdle)
                 awake::release();
             if (!share_irq_cpu && tick++ % 20 == 0) {
-                const std::string interface = placement::interface_of(bind);
-                const int cpu = placement::receive_cpu(interface);
-                if (cpu != avoided) {
-                    placement::keep_off(cpu);
-                    if (cpu >= 0)
-                        std::fprintf(stderr, "w1700k-stream: staying off CPU %d, which takes every packet of %s\n", cpu,
-                                     interface.c_str());
+                // The interfaces the stream arrives by: the one that holds the address served, or,
+                // serving every address, those whose networks hold the units' addresses (--unit).
+                // Served on every address with no unit named, there is none to go by.
+                std::vector<std::string> interfaces;
+                if (bind != "0.0.0.0") {
+                    interfaces.push_back(placement::interface_of(bind));
+                } else {
+                    for (const std::string &unit : units) {
+                        const std::string interface = placement::interface_toward(unit);
+                        if (!interface.empty() && std::find(interfaces.begin(), interfaces.end(), interface) == interfaces.end())
+                            interfaces.push_back(interface);
+                    }
+                }
+                std::vector<int> cpus;
+                std::string names;
+                for (const std::string &interface : interfaces) {
+                    const int cpu = placement::receive_cpu(interface);
+                    if (cpu < 0) continue;
+                    if (std::find(cpus.begin(), cpus.end(), cpu) == cpus.end()) cpus.push_back(cpu);
+                    names += (names.empty() ? "" : ", ") + interface + " (CPU " + std::to_string(cpu) + ")";
+                }
+                std::sort(cpus.begin(), cpus.end());
+                if (cpus != avoided) {
+                    placement::keep_off(cpus);
+                    if (!cpus.empty())
+                        std::fprintf(stderr, "w1700k-stream: staying off the CPU that takes every packet of %s\n",
+                                     names.c_str());
                     else
                         std::fprintf(stderr, "w1700k-stream: on every CPU again\n");
-                    avoided = cpu;
-                    __atomic_store_n(&shared.header()->receive_cpu, uint64_t(cpu + 1), __ATOMIC_RELEASE);
+                    avoided = cpus;
+                    __atomic_store_n(&shared.header()->receive_cpu, uint64_t(cpus.empty() ? 0 : cpus.front() + 1),
+                                     __ATOMIC_RELEASE);
                 }
             }
             if (!plans_measured && ++plans_tick % 5 == 0 && flatten_plans::refresh()) {
