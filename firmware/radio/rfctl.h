@@ -37,8 +37,9 @@
  *     column (_presets_needed): a second round trip, and a guess that no one else wrote them.
  *     Writing them always costs a retune within one bin the presets' SPI time (sx.h: 1.5 ms of WM
  *     time instead of 0.8 ms); the stream does not notice either.
- *     MT7975: 2400..2500 MHz, MediaTek's tune (mt7975.h "Synthesizer"), then four health reads,
- *     the done word first; nothing judged.
+ *     MT7975: 2150..2850 MHz (beyond its lock span: mt7975.h MT7975_LO_TUNE_*), MediaTek's tune
+ *     (mt7975.h "Synthesizer"), then four health reads, the done word first; nothing judged (the
+ *     host judges the lock by them, mt7975.h MT7975_SX_D70_*).
  * rfctl_hold(band, hz)     The LO of band to hz by the frequency words alone (INT, then FRAC with
  *     its load bit), the lock kept: no presets, no VCO search, no lock step, so the phases of the
  *     chains' LOs against each other stay as the last rfctl_tune left them (probe_page.h HOLD).

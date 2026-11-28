@@ -395,7 +395,7 @@
  *           synthesizer and the other chains are left alone
  * Band 0 of a W1701K with its MT7975 brought up (stage on) takes every
  * command but HOLD in that die's own form (firmware/radio/rfctl.h,
- * hw/adie/mt7975.h): TUNE 2400..2500 MHz, never RF_UNLOCKED; REPHASE b =
+ * hw/adie/mt7975.h): TUNE 2150..2850 MHz, never RF_UNLOCKED; REPHASE b =
  * chain 0..3, on its pair 0x1e4 / 0x1e8; FILTER its bandwidth-class words
  * (320 MHz the 160 MHz row); TRIM chains 0, 2 and 3; STATUS and LOCKS its
  * own words. HOLD refuses it (BAD_ARG): its synthesizer does not follow

@@ -70,14 +70,14 @@ class Bands(unittest.TestCase):
         self.assertEqual(radio.actual_lo(1, 5_530_000_007, mt7975=True), radio.actual_lo(1, 5_530_000_007),
                          'bands 1 and 2 are not the MT7975')
 
-    def test_the_mt7975_tunes_2400_to_2500_mhz(self):
-        self.assertEqual(radio.lo_range(0, mt7975=True), (2_400_000_000, 2_500_000_000))
+    def test_the_mt7975_tunes_2150_to_2850_mhz(self):
+        self.assertEqual(radio.lo_range(0, mt7975=True), (2_150_000_000, 2_850_000_000))
         self.assertEqual([radio.lo_range(b) for b in (0, 1, 2)], [radio.LO_RANGE[b] for b in (0, 1, 2)])
         self.assertEqual(radio.lo_range(1, mt7975=True), radio.LO_RANGE[1])
-        for hz in (2_400_000_000, 2_442_000_000, 2_500_000_000):
+        for hz in (2_150_000_000, 2_442_000_000, 2_850_000_000):
             self.assertEqual(BandConfig(0, hz, 40_000_000).validate(mt7975=True).lo_hz, hz)
-        for hz in (2_399_999_999, 2_500_000_001, 2_100_000_000, 2_700_000_000):
-            with self.assertRaisesRegex(ValueError, 'band 0 tunes 2.40-2.50 GHz on its MT7975'):
+        for hz in (2_149_999_999, 2_850_000_001, 2_100_000_000, 2_900_000_000):
+            with self.assertRaisesRegex(ValueError, 'band 0 tunes 2.15-2.85 GHz on its MT7975'):
                 BandConfig(0, hz, 40_000_000).validate(mt7975=True)
         BandConfig(0, 2_100_000_000, 40_000_000).validate()                 # the MT7976 tunes it
         with self.assertRaisesRegex(ValueError, '640/2 is band 2 only'):

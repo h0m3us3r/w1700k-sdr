@@ -407,7 +407,8 @@
  * VCO then runs 6432..6624 MHz over channels 1..14. MediaTek floors the LO to 500 kHz first; the
  * word resolves 30 MHz / 2^20 = 28.6 Hz [static field width]. The POR of the second instance at
  * 0xc28 / 0xc2c (0x06e99999 / 0x67b1) is exactly this code's words for 5530 MHz, which confirms
- * the layout [measured + static]. The LO range is [unknown]: MediaTek tunes 2412..2484 MHz.
+ * the layout [measured + static]. MediaTek tunes 2412..2484 MHz; the lock range on the unit, and
+ * what the words read at its edges, are below (MT7975_SX_D70_*, MT7975_LO_TUNE_*).
  * ------------------------------------------------------------------------ */
 #define MT7975_CHAIN_240                0x240u
 #define   MT7975_240_HI                 HW_GENMASK(31, 28)
@@ -461,6 +462,21 @@
 #define MT7975_SX_D70                   0xd70u
 #define MT7975_SX_D74                   0xd74u
 #define MT7975_SX_D78                   0xd78u
+/* 0xd70 and 0xd78 by the unit's tunes [measured 2026-11-26 / 27, 2150..2850 MHz, research
+ * mt7975-plan/loedges/results/sweep-1.json; roles inferred]. 0xd70 equals 0xd74 at every lock:
+ *   [1:0] 0 at every lock; 1 at every LO from 2191.3 MHz down, 2 from 2823.91 MHz up (the places of
+ *     the MT7976's VCO too low / too high, sx.h ADIE_SX_STATUS);
+ *   [22:13] the VCO band code, falling about one per MHz (1022 at 2210.05 MHz, 809 at 2400, 714 at
+ *     2500, 536 at 2733.98, 516 at 2775), at its rail 1023 from 2209.95 MHz down to 2191.4 and at 0
+ *     from 2800 MHz up to 2823.82; [31:23] its low 9 bits again; [12:0] 0x1840 at every lock.
+ * 0xd78 reads 0 at every LO up to 2733.98 MHz and 0x12 or 0x09 from 2734.07 MHz up (two 3-bit
+ * fields, 2 and 2 or 1 and 1; role [unknown]); at 2733.98 MHz one read of three gave 0x12, so its
+ * edge is not sharp. The done flag MT7975_SX_DONE_FLAG was set at every LO, locked or not: it says
+ * that the lock step ran, not that it locked. The host takes a lock as the done flag set, [1:0] = 0,
+ * the code off its rails and 0xd78 = 0 (host/w1700k/rf.py); the firmware judges none of it. */
+#define   MT7975_SX_D70_STATE           HW_GENMASK(1, 0)
+#define   MT7975_SX_D70_CODE            HW_GENMASK(22, 13)
+#define   MT7975_SX_D70_CODE_RAIL       0x3ffu	/* the low rail; the high one is 0 */
 #define MT7975_SX_DONE_SETTLE_US        10u
 #define MT7975_SX_DONE_ROUNDS           3u
 #define MT7975_SX_DONE_GAP_US           1u
@@ -470,10 +486,16 @@
 #define MT7975_RATIO_NUM                3u	/* LO = 3/8 VCO [inferred] */
 #define MT7975_RATIO_DEN                8u
 #define MT7975_LO_STEP_KHZ              30000u	/* N.F = f_LO / 30 MHz: PFD * num / den */
-/* The LO range our TUNE takes: MediaTek's channels 2412..2484 MHz with a margin [inferred]; to be
- * widened from the bench (the MT7976 covers 2.08..2.74 GHz). [not run on a unit] */
-#define MT7975_LO_TUNE_MIN_MHZ          2400u
-#define MT7975_LO_TUNE_MAX_MHZ          2500u
+/* The LO range our TUNE takes: beyond the die's lock span, which the host finds on each unit at load
+ * by the words above (host/w1700k/controller.py Controller._probe_lock), as on the MT7976. On the
+ * unit [measured 2026-11-27, MT7975_SX_D70_* above]: a lock from 2210.05 to 2733.98 MHz, the code
+ * at a rail down to 2191.4 and up to 2823.82 MHz, no lock state beyond; every LO tuned from 2150
+ * to 2850 MHz left band 0 to lock and stream normally after. The range is that tuned span: 41 MHz
+ * below the lowest LO any word reached and 26 MHz above the highest, room for other dies' edges
+ * (the MT7976's differ by tens of MHz from die to die), and no farther than was tuned on the unit.
+ * Not yet confirmed with a signal at the edges. */
+#define MT7975_LO_TUNE_MIN_MHZ          2150u
+#define MT7975_LO_TUNE_MAX_MHZ          2850u
 /* No HOLD on this die: rfctl.c rfctl_hold refuses band 0's MT7975. Its frequency words alone do
  * not move this synthesizer [measured 2026-11-27, research mt7975-plan/controls/results/hold-1.json]:
  * locked at 2437 MHz, then the SX mailbox word, VT and the INT word with its load strobe (0xc6c

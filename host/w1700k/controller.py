@@ -47,13 +47,14 @@ Rules the hardware imposes:
 - The W1701K's band 0 is an MT7975, off unless the configuration asks for its bring-up
   (config.mt7975, BRINGUP's argument). Brought up ("on"), the bring-up's state word says so
   (wm.STATE_MT7975 with band 0 up), and band 0 is that die from then on (Controller.mt7975): TUNE
-  takes 2400..2500 MHz on it and is its lock span (no probe), LOCKS reads its done word and its VCO
-  band code, and every RF command but HOLD takes it in that die's own form. Its filter is its
-  bandwidth class's words, which its SETUP and RATE write as MediaTek's: its FILTER comes after
-  each of them, not before SETUP as on the other bands, and is at most 160 MHz wide
-  (rf.MT7975_FILTER_MAX_MHZ). It has no HOLD (its synthesizer does not follow its frequency words
-  alone): a tune with the lock kept is refused here first, before anything is sent, and a tune
-  under two channels locks it again, saying so.
+  takes 2150..2850 MHz on it, and its lock span is found at load as the other bands' are, by its
+  health words (rf.mt7975_unlocked); LOCKS reads its done word and its VCO band code, and every RF
+  command but HOLD takes it in that die's own form. Its filter is its bandwidth class's words,
+  which its SETUP and RATE write as MediaTek's: its FILTER comes after each of them, not before
+  SETUP as on the other bands, and is at most 160 MHz wide (rf.MT7975_FILTER_MAX_MHZ). It has no
+  HOLD (its synthesizer does not follow its frequency words alone): a tune with the lock kept is
+  refused here first, before anything is sent, and a tune under two channels locks it again,
+  saying so.
 """
 import ipaddress
 import json
@@ -67,7 +68,7 @@ from . import config, firmware, occupancy, rf, wm
 from .config import local_link_for
 from dataclasses import dataclass, replace
 
-from .radio import (DEFAULT_BANDS, DEFAULT_FILTER_MHZ, LO_RANGE, MT7975_LO_RANGE, BandConfig, Radio, actual_lo,
+from .radio import (DEFAULT_BANDS, DEFAULT_FILTER_MHZ, MT7975_LO_RANGE, BandConfig, Radio, actual_lo,
                     eeprom_image, lo_range, unit_eeprom)
 from .stream import (CAP_EXPORT_PLAN, EXPORT_LINK, GO_ADDR, PACKED_SHARE, REDUCED, REDUCED_MAX_RATE,
                      SENDER_MAX_DATAGRAMS, SPLIT, Result, Stream, StreamError, check_host_mtu, datagram_rate,
@@ -690,9 +691,6 @@ class Controller:
     def _check_lock_range(self, band, hz):
         span = self.lo_lock.get(band)
         if span and not span[0] <= hz <= span[1]:
-            if self._mt7975(band):
-                raise ValueError(f'band {band} tunes {span[0] / 1e6:.1f}-{span[1] / 1e6:.1f} MHz on its MT7975 (what '
-                                 'our firmware tunes it to; its lock edges are not known)')
             raise ValueError(f'band {band} locks {span[0] / 1e6:.1f}-{span[1] / 1e6:.1f} MHz on this unit')
 
     def _locks_at(self, band, hz):
@@ -707,12 +705,13 @@ class Controller:
         """Band's lockable LO span on this unit: from its LO (locked) towards each end of TUNE's reach,
         bisected on TUNE's lock result to LOCK_RESOLUTION_HZ, LOCK_MARGIN_HZ inside the edges found
         (they differ from die to die by tens of MHz); the band is retuned to its LO afterwards. A
-        band whose LO does not lock keeps TUNE's reach."""
-        home = self.bands[band].lo_hz
+        band whose LO does not lock keeps TUNE's reach. Band 0's MT7975 by its health words
+        (rf.mt7975_unlocked), within its TUNE's reach."""
+        home, reach = self.bands[band].lo_hz, lo_range(band, self._mt7975(band))
         if not self._locks_at(band, home):
-            return tuple(LO_RANGE[band])
+            return tuple(reach)
         edges = []
-        for bound in LO_RANGE[band]:
+        for bound in reach:
             inward = 1 if bound < home else -1
             if self._locks_at(band, bound):
                 edges.append(bound)
@@ -748,15 +747,16 @@ class Controller:
     def _check_locks(self):
         """Every band's synthesizer lock; an unlocked band is an error that only a power cycle
         clears, not a reason to reload."""
-        self.synth_locked = rf.synth_locks(self._session(), self.bands_up, self._mt7975(0))
+        health = rf.synth_health(self._session(), self.bands_up, self._mt7975(0))
+        self.synth_locked = [None if h is None else h[0] == 0 for h in health]
         self._save()
-        unlocked = [self._unlocked(b) for b, ok in enumerate(self.synth_locked) if ok is False]
+        unlocked = [self._unlocked(b, health[b][0]) for b, ok in enumerate(self.synth_locked) if ok is False]
         if unlocked:
             self.error = str(unlocked[0])
             self._log('error', '; '.join(map(str, unlocked)))
 
-    def _unlocked(self, band):
-        return rf.SynthUnlocked(band, "its MT7975's done flag (0xd7c [21]) is clear" if self._mt7975(band) else '')
+    def _unlocked(self, band, flag):
+        return rf.SynthUnlocked(band, rf.mt7975_why(flag) if self._mt7975(band) else '')
 
     def _gain(self, agc, lna, lpf):
         self._require_loaded()
@@ -972,8 +972,7 @@ class Controller:
             self._set_band(self.bands[b])
             self.bands_ready.append(b)
         self._progress('lock ranges', 0.95)
-        # the MT7975's lock edges are not known: its span is what TUNE takes, and it is not probed
-        self.lo_lock = {b: MT7975_LO_RANGE if self._mt7975(b) else self._probe_lock(b) for b in self.bands_up}
+        self.lo_lock = {b: self._probe_lock(b) for b in self.bands_up}
         self._command('select', self.band)
         self.loaded = True
         self.rf = {b: default_rf(cfg, self._filter_of(b)) for b, cfg in self.bands.items()}

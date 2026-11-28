@@ -36,13 +36,13 @@ HALF_640_BANDS = (2,)             # bands with the 320 MHz class
 LO_RANGE = {0: (2_070_000_000, 2_750_000_000), 1: (4_640_000_000, 8_000_000_000),
             2: (4_640_000_000, 8_000_000_000)}
 # Band 0 of a W1701K with its MT7975 brought up (BRINGUP's stage on, wm.RADIO_MT7975): TUNE takes
-# 2400..2500 MHz there (include/hw/adie/mt7975.h MT7975_LO_TUNE_*: MediaTek's channels 2412..2484
-# MHz with a margin; the die's own lock edges are not known). Its frequency words are N.F = LO /
+# 2150..2850 MHz there (include/hw/adie/mt7975.h MT7975_LO_TUNE_*: beyond the lock span measured on
+# one unit, 2210..2734 MHz; the controller finds each die's at load). Its frequency words are N.F = LO /
 # 30 MHz in Q20 (MT7975_LO_STEP_KHZ, MT7975_SX_FRAC_BITS), rounded half up, so the LO moves in steps
 # of 30 MHz / 2^20 = 28.6 Hz (rfctl.c mt7975_tune). Every function below that takes `mt7975` means
 # by it that band 0 is that die, up, which the bring-up's state word says (wm.STATE_MT7975 with
 # band 0 up).
-MT7975_LO_RANGE = (2_400_000_000, 2_500_000_000)
+MT7975_LO_RANGE = (2_150_000_000, 2_850_000_000)
 MT7975_LO_STEP_HZ = 30_000_000
 MT7975_FRAC_BITS = 20
 EEPROM_BYTES, EEPROM_FILE_BYTES = 7680, 16384

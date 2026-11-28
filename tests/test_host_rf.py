@@ -57,6 +57,9 @@ class Mirrors(unittest.TestCase):
         self.assertEqual((radio.MT7975_LO_STEP_HZ, radio.MT7975_FRAC_BITS),
                          (h['MT7975_LO_STEP_KHZ'] * 1000, h['MT7975_SX_FRAC_BITS']))
         self.assertEqual(rf.NOT_DONE, 3, 'neither the VCO too low (1) nor too high (2)')
+        self.assertEqual((rf.AT_RAIL, rf.MT7975_D70_STATE, rf.MT7975_D70_CODE_RAIL << rf.MT7975_D70_CODE_SHIFT,
+                          rf.MT7975_D70_CODE_RAIL), (4, h['MT7975_SX_D70_STATE'], h['MT7975_SX_D70_CODE'],
+                                                     h['MT7975_SX_D70_CODE_RAIL']))
         self.assertEqual(rf.MT7975_FILTER_MAX_MHZ, h['MT7975_FILTER_MAX_MHZ'])
 
 
@@ -279,9 +282,9 @@ class Commands(unittest.TestCase):
 
 
 class MT7975Commands(unittest.TestCase):
-    """Band 0 on a W1701K whose MT7975 a load brought up (stage on): TUNE takes 2400..2500 MHz and
-    judges nothing, LOCKS reads its done word and VCO band code in the places of the other bands'
-    status and tuning voltage, GAIN and BAND as on any band, the other commands in its own forms
+    """Band 0 on a W1701K whose MT7975 a load brought up (stage on): TUNE takes 2150..2850 MHz and
+    judges nothing (the host judges its lock by its words), LOCKS reads its done word and VCO band
+    code in the places of the other bands' status and tuning voltage, GAIN and BAND as on any band, the other commands in its own forms
     where it has one (rfctl.c band_mt7975; host_fake FakeDevice.is_mt7975). `mt7975` tells rf.py
     so."""
 
@@ -294,21 +297,45 @@ class MT7975Commands(unittest.TestCase):
         self.dev.bands_off, self.dev.mt7975 = {0}, host_fake.MT7975_ON
         self.session = rf.CtlSession(self.unit, own_wm=True)
 
-    def test_tune_takes_2400_to_2500_mhz_and_gives_the_mt7975s_lo(self):
-        for mhz in (2400, 2437, 2484, 2500):
+    def test_tune_takes_2150_to_2850_mhz_and_gives_the_mt7975s_lo(self):
+        for mhz in (2400, 2437, 2484, 2500, 2700):
             hz = mhz * self.M
             self.assertEqual(rf.tune(self.session, 0, hz, mt7975=True), radio.actual_lo(0, hz, mt7975=True))
             self.assertEqual(self.dev.lo[0], radio.actual_lo(0, hz, mt7975=True))
         self.assertEqual(rf.tune(self.session, 0, 2_437_000_000, mt7975=True), 2_437_000_008)
-        self.assertEqual(len(self.dev.rf_ops), 5, 'one RF op each')
+        self.assertEqual(len(self.dev.rf_ops), 6, 'one RF op each')
         self.dev.rf_ops.clear()
-        for hz in (2_399_999_999, 2_500_000_001, 2_100_000_000, 2_700_000_000):
-            with self.assertRaisesRegex(ValueError, 'band 0 tunes 2.40-2.50 GHz on its MT7975'):
+        for hz in (2_149_999_999, 2_850_000_001, 2_100_000_000, 2_900_000_000):
+            with self.assertRaisesRegex(ValueError, 'band 0 tunes 2.15-2.85 GHz on its MT7975'):
                 rf.tune(self.session, 0, hz, mt7975=True)
         self.assertEqual(self.dev.rf_ops, [], 'refused on the host')
         with self.assertRaisesRegex(rf.RFRefused, 'refused'):
             rf.tune(self.session, 0, 2_100_000_000)          # told nothing, the host takes it for an MT7976's
         self.assertEqual(rf.tune(self.session, 1, 5_300_000_000, mt7975=True), 5_300_000_000)
+
+    def test_a_tune_is_locked_by_its_words(self):
+        """Its words as the unit read them about its lock range (mt7975.h MT7975_SX_D70_*), each a
+        SynthUnlocked with its reason: 0xd70 [1:0] 1 below it and 2 above, the VCO band code at a
+        rail, 0xd78 set; locked within it. LOCKS's two words give the same flags but 0xd78's."""
+        M = self.M
+        for hz, why in ((2_191_000_000, r"VCO state \(0xd70 \[1:0\]\) reads 1, below its lock range"),
+                        (2_200_000_000, r'VCO band code \(0xd70 \[22:13\]\) is at a rail'),
+                        (2_750_000_000, r"0xd78 reads 0x12, 0 at every lock"),
+                        (2_800_000_000, r'VCO band code \(0xd70 \[22:13\]\) is at a rail'),
+                        (2_830_000_000, r"VCO state \(0xd70 \[1:0\]\) reads 2, above its lock range")):
+            with self.assertRaisesRegex(rf.SynthUnlocked, rf"band 0 synthesizer unlocked: its MT7975's {why} after the "
+                                                          rf'tune to {hz / M:.3f} MHz'):
+                rf.tune(self.session, 0, hz, mt7975=True)
+        flags = []
+        for hz in (2_191_000_000, 2_200_000_000, 2_750_000_000, 2_800_000_000, 2_830_000_000):
+            self.dev.lo[0] = hz
+            flags.append(rf.synth_health(self.session, (0, 1, 2), mt7975=True)[0][0])
+        self.assertEqual(flags, [1, rf.AT_RAIL, 0, rf.AT_RAIL, 2], "LOCKS does not read 0xd78")
+        for hz in (2_211_000_000, 2_437_000_000, 2_733_000_000):
+            self.assertEqual(rf.tune(self.session, 0, hz, mt7975=True), radio.actual_lo(0, hz, mt7975=True))
+            self.assertEqual(rf.synth_health(self.session, (0, 1, 2), mt7975=True)[0][0], 0)
+        self.assertEqual(rf.mt7975_unlocked([host_fake.MT7975_DONE_WORD]), "its MT7975's done flag (0xd7c [21]) is clear",
+                         'too few words: not a lock')
 
     def test_a_tune_whose_done_flag_is_clear_is_unlocked(self):
         """The firmware judges nothing of the MT7975's health words (never RF_UNLOCKED): the host
@@ -323,9 +350,9 @@ class MT7975Commands(unittest.TestCase):
         rf.tune(self.session, 0, 2_400_000_000, mt7975=True)
         self.dev.sx_status[2] = 2
         code = host_fake.mt7975_band_code(2_400_000_000)
-        self.assertEqual(code, 0x94E5)
+        self.assertEqual((code, host_fake.mt7975_sx_words(2_400_000_000)[0]), (0x94E5, 0x94E53840), 'as the unit read')
         self.assertEqual(rf.locks_words(self.session),
-                         [(host_fake.MT7975_DONE_WORD, code << 16 | 2), (0, 15 << 12), (2, 15 << 12)])
+                         [(host_fake.MT7975_DONE_WORD, 0x94E53840), (0, 15 << 12), (2, 15 << 12)])
         self.assertEqual(rf.synth_health(self.session, (0, 1, 2), mt7975=True), [(0, code), (0, 15), (2, 15)])
         self.assertEqual(rf.synth_locks(self.session, (0, 1, 2), mt7975=True), [True, True, False])
         rf.tune(self.session, 0, 2_500_000_000, mt7975=True)
