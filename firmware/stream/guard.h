@@ -80,7 +80,9 @@ static int ctl_adie_denied(uint32_t reg, int write, uint32_t set, int whole, uin
  *     [measured], so the stages' results can be read back on a locked WM;
  *   - on: no write to the analog-interface nibbles TOP 0x070 (on the MT7976 a chain's transmit
  *     test mode, rfmodes.h), none to the transmit template 0x1d8, and none that sets a transmit
- *     block or detector in another chain-state word (MT7975_IS_CHAIN_STATE).
+ *     block or detector of the MT7976's encoding in another chain-state word (MT7975_IS_CHAIN_STATE,
+ *     MT7975_CHAIN_STATE_TX_BITS: bits 2 and 20 included, which this die's standby and receive
+ *     templates also have; mt7975.h says why the rule stays that strict).
  * `value` is what a write writes (an ARMW's write: the word it computed). */
 static int ctl_mt7975_denied(uint32_t k, uint32_t index, int read, uint32_t value, int off)
 {
@@ -98,6 +100,8 @@ static int ctl_mt7975_denied(uint32_t k, uint32_t index, int read, uint32_t valu
 		return 1;
 	return MT7975_IS_CHAIN_STATE(index) && (value & MT7975_CHAIN_STATE_TX_BITS) != 0;
 }
+_Static_assert(!(MT7975_CHAIN_STATE_TX_ONLY & ~MT7975_CHAIN_STATE_TX_BITS),
+	       "the guard keeps every bit only the MT7975's transmit template has out of its chain-state words");
 
 /* An A-die transaction (register reg, a read or a write of `value`) on a die that is off on this
  * board: our WM's radio state word `state` has the die's RADIO_STATE_OFF (radio_cmd.h; never on a
