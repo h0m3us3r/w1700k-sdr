@@ -22,7 +22,7 @@ STATUS_WORDS = ('magic', 'version', 'beats', 'state', 'entry_sp', 'entry_ra', 'e
                 'call', 'calls', 'arg0', 'arg1', 'arg2', 'arg3', 'ret', 'wa_start',
                 'radio_ee', 'radio_req', 'radio_ack', 'radio_op', 'radio_arg0', 'radio_arg1', 'radio_arg2',
                 'radio_arg3', 'radio_res', 'radio_fail_code', 'radio_fail_arg', 'radio_fails', 'radio_us',
-                'radio_state', 'rf_build', 'unlock', 'denied')
+                'radio_state', 'rf_build', 'unlock', 'denied', 'radio_dcoc0', 'radio_dcoc1', 'radio_dcoc2')
 MAGIC = 0x4D57574F                # 'OWWM'
 STATE_RUNNING, STATE_TRAPPED = 1, 2
 TRAPS = STATUS + 4 * STATUS_WORDS.index('traps')
@@ -51,6 +51,14 @@ RADIO_STEPS = {'patch_init': 1, 'common': 2, 'band': 3, 'rf_init': 4, 'dcoc': 5,
 RADIO_RESULTS = {0: 'ok', 1: 'unknown op', 2: 'bad argument', 3: 'a prerequisite has not run',
                  4: 'hardware access failed'}
 RADIO_ERR_HW = 4                  # radio_cmd.h: see the failure record
+
+
+def dcoc_out_of_range(word):
+    """A band's DCOC word (the status block's radio_dcoc0..2, firmware/radio/dcoc.h DCOC_FAIL_*) as
+    [(chain, 'fine' | 'coarse')]: the items whose codes its last DCOC found out of range."""
+    return [(bit // 2, 'coarse' if bit & 1 else 'fine') for bit in range(32) if word >> bit & 1]
+
+
 RADIO_SELFTEST_MAGIC = 0x52414449
 RADIO_FAILS = {1: 'poll timed out at', 2: 'A-die poll timed out at', 3: 'A-die transaction failed at',
                4: 'bad argument', 5: 'unexpected hardware state', 6: 'eFuse read failed at',
@@ -245,7 +253,8 @@ class Wm:
 
     def radio_wait(self, req, op='', timeout=60.0):
         """The outcome of a posted radio command as a dict (res, fail_code, fail_arg, fails, us,
-        state), once our WM has acknowledged it."""
+        state, and dcoc0..2: per band, what its last DCOC found out of range, dcoc_out_of_range),
+        once our WM has acknowledged it."""
         deadline = self.clock() + timeout
         while True:
             st = self.status()

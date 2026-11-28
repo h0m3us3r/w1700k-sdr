@@ -43,7 +43,7 @@ class Mirrors(unittest.TestCase):
         for i, name in enumerate(wm.STATUS_WORDS):
             if name in ('magic', 'version', 'beats', 'state'):
                 offset = h[f'WM_{name.upper()}_AT']
-            elif name[:-1] in ('arg', 'radio_arg'):
+            elif name[:-1] in ('arg', 'radio_arg', 'radio_dcoc'):
                 offset = h[f'WM_{name[:-1].upper()}'](int(name[-1]))
             else:
                 offset = h[f'WM_{name.upper()}']
@@ -228,6 +228,7 @@ class RadioCommands(unittest.TestCase):
     def test_command_and_outcome(self):
         out = self.w.radio('bringup')
         self.assertEqual(out, {'ee': EE_BUFFER, 'res': 0, 'fail_code': 0, 'fail_arg': 0, 'fails': 0, 'us': 1000,
+                               'dcoc0': 0, 'dcoc1': 0, 'dcoc2': 0,
                                'state': BROUGHT_UP})
         out = self.w.radio('setup', 1, 5_250_000_000 & 0xFFFFFFFF, 1, 3)
         self.assertEqual(self.dev.radio_commands[-1], ('setup', (1, 5_250_000_000 & 0xFFFFFFFF, 1, 3)))

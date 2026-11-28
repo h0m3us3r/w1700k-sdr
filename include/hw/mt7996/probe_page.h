@@ -240,6 +240,11 @@
 #define MT7996_PROBE_OWN_WM_RADIO_FAIL    (MT7996_PROBE_OWN_WM_STATUS + 0x84u)	/* code, arg, count */
 #define MT7996_PROBE_OWN_WM_RADIO_US      (MT7996_PROBE_OWN_WM_STATUS + 0x90u)
 #define MT7996_PROBE_OWN_WM_RADIO_STATE   (MT7996_PROBE_OWN_WM_STATUS + 0x94u)
+/* Per band 0..2, the chains and items whose codes its last DCOC found out of range (firmware/radio/
+ * dcoc.h DCOC_FAIL_*: bit 2 wf the fine item, bit 2 wf + 1 the coarse one), written with every radio
+ * command's result. On an MT7976 or MT7977 the item's defaults were written instead; on the
+ * W1701K's MT7975 nothing was, and the codes stay as the engine left them. */
+#define MT7996_PROBE_OWN_WM_RADIO_DCOC(n) (MT7996_PROBE_OWN_WM_STATUS + 0xa4u + 4u * (n))
 /* The address of our WM's RF command builder (firmware/radio/rfctl.h rfctl_build), which the
  * control interpreter calls for MT7996_PROBE_CTL_OP_RF: our WM's main loop and the stream
  * producer, which is linked separately, reach it through this word. Written at start. */
@@ -443,7 +448,7 @@
  *     LOCKS   the SX status of bands 0, 1 and 2, then their ADIE_SX_VTMON
  *     BAND    ICAP0 CR9 before, 0 three times (the CR8 writes), CR9 after
  *   Band 0's MT7975:
- *     TUNE, HOLD  k 0 0xd7c (done word), 0xd70, 0xd74, 0xd78
+ *     TUNE    k 0 0xd7c (done word), 0xd70, 0xd74, 0xd78 (HOLD is refused)
  *     FILTER  every chain's 0x160, then 0xb04, 0xb00, 0xe2c (16)
  *     TRIM    chain 0's 0xe20 as written, chain 1's read, chains 2, 3's
  *             as written

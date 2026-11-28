@@ -259,6 +259,7 @@ class Controller:
         # Each full lock leaves the band's chains at random in one of two phases half a turn apart
         # from each other: a comparison of two channels made under one count holds under that count.
         self.relocks = {b: 0 for b in BANDS}
+        self.dcoc_fail = {b: 0 for b in BANDS}   # per band, its last DCOC's out-of-range word
 
     # --- state ---
 
@@ -277,7 +278,8 @@ class Controller:
                        'needs': self.needs,
                        'sample_rate': cfg.sample_rate, 'center_hz': rfs['lo_hz'], 'channels': self.channels},
             'rf': dict(rfs, lo_range_hz=list(self.lo_lock.get(self.band, lo_range(self.band, self._mt7975(self.band)))),
-                       filter_follows_rate=self.filter_follows_rate, relocks=self.relocks[self.band]),
+                       filter_follows_rate=self.filter_follows_rate, relocks=self.relocks[self.band],
+                       dcoc_out_of_range=[list(x) for x in wm.dcoc_out_of_range(self.dcoc_fail[self.band])]),
             'error': self.error,
         }
 
@@ -915,11 +917,24 @@ class Controller:
             self._command('setup', cfg.band, cfg.lo_hz & 0xFFFFFFFF, cfg.lo_hz >> 32,
                           cfg.rate_code | wm.RADIO_CHAN_NO_DCOC)
             self._mt7975_filter(cfg)
-            self._command('dcoc', cfg.band)
+            res = self._command('dcoc', cfg.band)
         else:
-            self._command('setup', cfg.band, cfg.lo_hz & 0xFFFFFFFF, cfg.lo_hz >> 32, cfg.rate_code)
+            res = self._command('setup', cfg.band, cfg.lo_hz & 0xFFFFFFFF, cfg.lo_hz >> 32, cfg.rate_code)
+        self._dcoc_checked(cfg.band, res)
         self._command('capture', cfg.band, cfg.rate_code)
         self.bands[cfg.band] = replace(cfg, lo_hz=actual_lo(cfg.band, cfg.lo_hz, self._mt7975(cfg.band)))
+
+    def _dcoc_checked(self, band, res):
+        """What the band's DC-offset calibration found out of range (the result's dcoc word, wm.py
+        dcoc_out_of_range), kept for the state and said once as a warning: the band works, with a
+        larger offset on those chains (the MT7976 and MT7977 were given the item's default codes,
+        the W1701K's MT7975 keeps what its engine left)."""
+        word = res.get(f'dcoc{band}', 0)
+        if word and word != self.dcoc_fail[band]:
+            items = ', '.join(f'chain {chain} {item}' for chain, item in wm.dcoc_out_of_range(word))
+            self._log('warn', f'band {band}: its DC-offset calibration left codes out of range ({items}): '
+                              'those chains keep a larger DC offset')
+        self.dcoc_fail[band] = word
 
     def _set_rate(self, cfg):
         """A band's sample rate alone (RATE: no synthesizer, no DCOC; LO and filter stay, but band 0's

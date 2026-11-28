@@ -75,7 +75,10 @@
  * in our own image, on a locked WM). */
 #define WM_UNLOCK	0x9c
 #define WM_DENIED	0xa0
-#define WM_STATUS_WORDS	41
+/* The DCOC's range check, per band (radio/dcoc.h dcoc_fail, DCOC_FAIL_*): the chains and items
+ * whose codes the band's last DCOC found out of range. Written with every radio command's result. */
+#define WM_RADIO_DCOC(n)	(0xa4 + 4 * (n))	/* n 0..2 */
+#define WM_STATUS_WORDS	44
 
 #define WM_MAGIC	U32(0x4d57574f)		/* 'OWWM' */
 #define WM_VERSION	U32(7)
