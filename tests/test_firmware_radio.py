@@ -966,7 +966,7 @@ class MT7975Stages(unittest.TestCase):
 
     def test_of_the_rf_commands_band_0_takes_each_in_its_own_form(self):
         """On the MT7975: TUNE within 2400..2500 MHz (nothing judged of its health words), GAIN and
-        BAND as on any band, the others in its own forms where it has one (the tests below); LOCKS
+        BAND as on any band, the others in its own forms (the tests below) but HOLD, refused; LOCKS
         reads band 0 by its done word k 0 0xd7c and its VCO band code k 0 0xd70, in the places of
         the other bands' status and tuning voltage. Bands 1 and 2 as on a 677 board."""
         m = 1_000_000
@@ -988,8 +988,9 @@ class MT7975Stages(unittest.TestCase):
                           (o[1] & 3 or o[1] >> 12 & 15 not in (0, 1, 2, 3, 15) or o[1] >> 16)],
                          'die 0 alone, aligned, k 0..3 and TOP only')
         self.assertEqual(len([o for o in ops if o[0] & 0xFF == rf.APOLL]), 12, 'three rounds of the done poll on each chain')
-        for p in (gain, band, hold, rephase, filt, trim, status):
+        for p in (gain, band, rephase, filt, trim, status):
             self.assertEqual(p['res'], 0)
+        self.assertEqual(hold['res'], CTL_BAD_ARG, 'no HOLD of it (test_hold_refuses_it)')
         self.assertEqual([tuple(o) for o in locks['ops']],
                          [rf.ar(rf.reg(0, 0, 0xD7C)), rf.ar(rf.reg(1, 4, 0xCA4)), rf.ar(rf.reg(2, 4, 0xCA4)),
                           rf.ar(rf.reg(0, 0, 0xD70)), rf.ar(rf.reg(1, 4, 0xCD1)), rf.ar(rf.reg(2, 4, 0xCD1))])
@@ -1087,31 +1088,20 @@ class MT7975Stages(unittest.TestCase):
         self.assertFalse((0x0003FBCB | 0x80000000) & (0x01F80004 | 1 << 28 | 1 << 29), 'no transmit block or detector')
         self.assertEqual(self.rfctl((rf.RF_REPHASE, 4, 0))[0]['res'], CTL_BAD_ARG)
 
-    def test_hold_moves_its_frequency_words_alone_within_4_mhz_of_the_lock(self):
-        """HOLD on the MT7975 (ours): the SX mailbox word, VT and the INT word with its load strobe
-        (the words a TUNE to the same LO writes), 500 us, TUNE's four health reads; nothing of the
-        lock step. Within 4 MHz of where the band last locked (not of its last LO) and of TUNE's
-        range; refused with no lock."""
+    def test_hold_refuses_it(self):
+        """No HOLD on the MT7975: its synthesizer does not follow its frequency words alone (mt7975.h,
+        measured 2026-11-27), so HOLD refuses band 0 even right after a lock, within any reach, and
+        writes nothing; a TUNE moves it. Bands 1 and 2 HOLD as before."""
         m = 1_000_000
-        tune, hold, there = self.rfctl((rf.RF_TUNE, 2437 * m, 0), (rf.RF_HOLD, 2440_500_000, 0), (rf.RF_TUNE, 2440_500_000, 0))
-        words = {r: [o[2] for o in there['ops'] if o[0] == rf.AW and o[1] == rf.reg(0, 0, r)][-1] for r in (0xC6C, 0xC70)}
-        self.assertEqual([tuple(o) for o in hold['ops']],
-                         [rf.w32(0x8300FC00, 2_440_500), rf.aw(rf.reg(0, 0, 0xC70), words[0xC70]),
-                          rf.aw(rf.reg(0, 0, 0xC6C), words[0xC6C]), rf.delay(500)] +
-                         [rf.ar(rf.reg(0, 0, r)) for r in (0xD7C, 0xD70, 0xD74, 0xD78)])
-        self.assertTrue(words[0xC6C] >> 31, 'the load strobe')
-        self.assertEqual((hold['res'], hold['out'], hold['check']), (0, 4, 0xFFFFFFFF))
-        self.assertEqual(hold['lo'] | hold['lo_hi'] << 32, radio.actual_lo(0, 2_440_500_000, mt7975=True))
-        self.assertEqual(self.rfctl((rf.RF_HOLD, 2440 * m, 0))[0]['res'], CTL_BAD_ARG, 'never locked')
-        # (the lock's LO is the one its words give, 2437000008 Hz, and the reach allows 1 kHz for that)
-        self.assertEqual(radio.actual_lo(0, 2437 * m, mt7975=True), 2437 * m + 8)
-        res = [p['res'] for p in self.rfctl(
-            (rf.RF_TUNE, 2437 * m, 0), (rf.RF_HOLD, 2441 * m, 0), (rf.RF_HOLD, 2433 * m, 0), (rf.RF_HOLD, 2441 * m + 1009, 0),
-            (rf.RF_HOLD, 2433 * m - 993, 0), (rf.RF_HOLD, 2441 * m, 0), (rf.RF_HOLD, 2442 * m, 0),   # 1 from the LO, 5 from the lock
-            (rf.RF_TUNE, 2402 * m, 0), (rf.RF_HOLD, 2400 * m, 0), (rf.RF_HOLD, 2399 * m, 0),
-            (rf.RF_TUNE, 2498 * m, 0), (rf.RF_HOLD, 2500 * m, 0), (rf.RF_HOLD, 2501 * m, 0))]
-        self.assertEqual(res, [0, 0, 0, CTL_BAD_ARG, CTL_BAD_ARG, 0, CTL_BAD_ARG, 0, 0, CTL_BAD_ARG, 0, 0, CTL_BAD_ARG])
-        self.assertEqual(rf.MT7975_HOLD_REACH_HZ, 4 * m, 'the host says what the unit does')
+        tune, hold, near, other, held = self.rfctl((rf.RF_TUNE, 2437 * m, 0), (rf.RF_HOLD, 2438 * m, 0),
+                                                   (rf.RF_HOLD, 2437 * m + 8, 0),
+                                                   (rf.RF_TUNE | 1 << 8, 5250 * m & 0xFFFFFFFF, 5250 * m >> 32),
+                                                   (rf.RF_HOLD | 1 << 8, 5251 * m & 0xFFFFFFFF, 5251 * m >> 32))
+        for p in (tune, other, held):
+            self.assertEqual(p['res'], 0)
+        for p in (hold, near):
+            self.assertEqual((p['res'], p['count']), (CTL_BAD_ARG, 0))
+        self.assertFalse(hasattr(rf, 'MT7975_HOLD_REACH_HZ'))
 
     GUARD_CHECK = r'''
 #include <stdio.h>
@@ -1143,7 +1133,7 @@ int main(int argc, char **argv)
         subprocess.run([CC, '-std=c11', '-O2', '-Wall', '-Wno-unused-function', f'-I{ROOT / "include"}',
                         f'-I{ROOT / "firmware" / "stream"}', '-o', str(tool), str(source)], check=True)
         m = 1_000_000
-        commands = [(rf.RF_TUNE, 2437 * m, 0), (rf.RF_HOLD, 2440 * m, 0), (rf.RF_GAIN, 2, 9), (rf.RF_GAIN, rf.RF_GAIN_AGC, 0),
+        commands = [(rf.RF_TUNE, 2437 * m, 0), (rf.RF_GAIN, 2, 9), (rf.RF_GAIN, rf.RF_GAIN_AGC, 0),
                     (rf.RF_TRIM, 7, 0), (rf.RF_STATUS, 0, 0), (rf.RF_LOCKS, 0, 0), (rf.RF_BAND, 0, 0)]
         commands += [(rf.RF_FILTER, mhz, 0) for mhz in (20, 40, 80, 160, 320)] + [(rf.RF_REPHASE, k, 0) for k in range(4)]
         die = {}

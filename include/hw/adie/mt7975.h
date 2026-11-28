@@ -473,18 +473,13 @@
  * widened from the bench (the MT7976 covers 2.08..2.74 GHz). [not run on a unit] */
 #define MT7975_LO_TUNE_MIN_MHZ          2400u
 #define MT7975_LO_TUNE_MAX_MHZ          2500u
-/* HOLD (rfctl.c rfctl_hold): the LO moved by MT7975_SX_VT and then MT7975_SX_INT with its load
- * strobe alone, no presets and no lock step. Ours, EXPERIMENTAL: MediaTek's code always runs the
- * whole tune with its lock step on this die [static, Ghidra], so nothing says how far its loop
- * follows the words alone. The reach is conservative: the MT7976 followed 8 MHz everywhere and 12
- * except at the bottom of its range, its VCO at 16/5 of the LO, so 25.6 MHz of VCO (0.33 %)
- * always [measured, probe_page.h]; this VCO runs at 8/3 of the LO, so 4 MHz of LO is 10.7 MHz of
- * VCO, 0.17 %: half the relative move the MT7976 always followed [inferred]. After a HOLD the
- * health words are TUNE's four; the done flag is the lock step's and is not expected to change
- * (no lock step runs), so it tells little; the bench script measures the reach on the spectrum
- * and the two-channel phase (research/mt7975-plan/controls/controls_bench.py). [not run on a
- * unit] */
-#define MT7975_HOLD_REACH_MHZ           4u
+/* No HOLD on this die: rfctl.c rfctl_hold refuses band 0's MT7975. Its frequency words alone do
+ * not move this synthesizer [measured 2026-11-27, research mt7975-plan/controls/results/hold-1.json]:
+ * locked at 2437 MHz, then the SX mailbox word, VT and the INT word with its load strobe (0xc6c
+ * [31]) for 2438 MHz and 500 us: the band code (0xd70 [31:16] 0x84e1) and the done word as before,
+ * and the spectrum moved -39 kHz (one bin), not +1 MHz. MediaTek's code moves it only by the
+ * whole tune: every channel set runs it with its lock step on every chain [static, Ghidra]. A
+ * tune of band 0 locks again. */
 
 /* ------------------------------------------------------------------------
  * Chain-state words (TRANSMIT above) and the guard's rule for them.

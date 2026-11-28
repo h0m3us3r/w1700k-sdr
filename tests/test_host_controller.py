@@ -1660,8 +1660,9 @@ class W1701KWithItsMT7975(ControllerTest):
     """A W1701K whose configuration asks for its MT7975's bring-up ("mt7975": "on"): BRINGUP takes
     stage on, band 0 is up beside bands 1 and 2, and the controller drives it as that die (host_fake
     FakeDevice.is_mt7975): TUNE's 2400..2500 MHz and its LO, LOCKS's done word, its filter given
-    after its SETUP and every RATE, and every RF command in its own form."""
+    after its SETUP and every RATE, every RF command in its own form but HOLD, refused first."""
     M = 1_000_000
+    MT7975 = r"is not available on band 0 of this board: its die is an MT7975 \(the W1701K's 2\.4 GHz die\)"
 
     def setUp(self):
         super().setUp()
@@ -1840,29 +1841,21 @@ class W1701KWithItsMT7975(ControllerTest):
         self.ctl.rephase()
         self.assertEqual(self.kinds(), [rf.RF_FILTER, rf.RF_TRIM, rf.RF_REPHASE])
 
-    def test_a_tune_with_the_lock_kept_holds_it_within_4_mhz(self):
-        """`tune --keep-phase`: HOLD within 4 MHz of where it last locked (not counted as a lock),
-        refused farther with nothing sent but the refused HOLD; `relock` tunes."""
+    def test_a_tune_with_the_lock_kept_is_refused_first(self):
+        """No HOLD of it: `tune --keep-phase` is refused with a sentence, nothing sent, nothing
+        changed; a tune that locks again runs."""
         self.loaded(0)
         relocks = self.ctl.state()['rf']['relocks']
-        self.ctl.tune(2_445_000_000, 'keep')
-        self.assertEqual([o[0] for o in self.dev.rf_ops], [rf.RF_HOLD, rf.RF_LOCKS])
-        self.assertEqual((self.ctl.state()['rf']['lo_hz'], self.dev.lo[0], self.ctl.state()['rf']['relocks']),
-                         (mt7975_lo(2_445_000_000), mt7975_lo(2_445_000_000), relocks))
-        self.dev.rf_ops.clear()
-        with self.assertRaisesRegex(Refused, r'^band 0: 2447\.000 MHz is not reached from its lock \(within 4 MHz of where '
-                                             r'it locked\); a tune that locks again reaches it'):
-            self.ctl.tune(2_447_000_000, 'keep')
-        self.assertEqual(self.dev.rf_ops, [(rf.RF_HOLD, 0, 2_447_000_000, 0)])
-        self.assertEqual(self.ctl.state()['rf']['lo_hz'], mt7975_lo(2_445_000_000))
-        self.ctl.tune(2_447_000_000, 'relock')
-        self.assertEqual((self.dev.rf_ops[-1], self.ctl.state()['rf']['relocks']), ((rf.RF_TUNE, 0, 2_447_000_000, 0),
-                                                                                  relocks + 1))
+        with self.assertRaisesRegex(Refused, f'^a tune with the lock kept {self.MT7975}, and its synthesizer does not '
+                                             'follow its frequency words alone$'):
+            self.ctl.tune(2_440_000_000, 'keep')
+        self.assertEqual((self.dev.rf_ops, self.dev.radio_commands), ([], []))
+        self.assertEqual((self.ctl.state()['rf']['relocks'], self.ctl.state()['error']), (relocks, None))
+        self.ctl.tune(2_440_000_000, 'relock')
+        self.assertEqual(self.dev.rf_ops[-1][:2], (rf.RF_TUNE, 0))
 
-    def test_two_channels_of_band_0_keep_their_phase_within_its_reach(self):
-        """Under two channels a tune of it keeps the lock where its HOLD reaches (4 MHz), mid-stream;
-        farther it locks again, is counted, and says what that may do; a HOLD whose done flag reads
-        clear afterwards is locked again and said."""
+    def test_two_channels_of_band_0_lock_again_and_say_so(self):
+        """No HOLD of it: a tune under two channels locks again, is counted, and says what that may do."""
         self.loaded(0)
         self.ctl.configure(0, sample_rate=80_000_000)
         self.ctl.start(channels=2)
@@ -1870,24 +1863,11 @@ class W1701KWithItsMT7975(ControllerTest):
         self.dev.rf_ops.clear()
         self.events.clear()
         relocks = self.ctl.state()['rf']['relocks']
-        self.ctl.tune(2_445_000_000)
-        self.assertEqual(self.kinds(), [rf.RF_HOLD, rf.RF_LOCKS])
-        self.assertEqual((self.ctl.state()['rf']['relocks'], self.ctl.state()['rf']['lo_hz']), (relocks, mt7975_lo(2_445_000_000)))
-        self.assertFalse([line for line in self.logs() if 'half a turn' in line])
-        self.dev.rf_ops.clear()
         self.ctl.tune(2_450_000_000)
-        self.assertEqual(self.kinds(), [rf.RF_HOLD, rf.RF_TUNE])
+        self.assertEqual(self.kinds(), [rf.RF_TUNE])
         self.assertEqual(self.ctl.state()['rf']['relocks'], relocks + 1)
-        self.assertTrue(any('2450.000 MHz is beyond what its lock reaches; locked again' in line and
+        self.assertTrue(any('its MT7975 has no HOLD: locked again at 2450.000 MHz' in line and
                             'half a turn' in line for line in self.logs()), self.logs())
-        self.dev.hold_lost.add(0)
-        self.dev.rf_ops.clear()
-        self.ctl.tune(2_452_000_000)
-        self.assertEqual(self.kinds()[0], rf.RF_HOLD)
-        self.assertEqual(self.kinds()[-1], rf.RF_TUNE)
-        self.assertTrue(any("the lock did not follow to 2452.000 MHz (its MT7975's done flag (0xd7c [21]) is clear); "
-                            'locking again' in line for line in self.logs()), self.logs())
-        self.assertEqual(self.ctl.state()['rf']['relocks'], relocks + 2)
         self.assertTrue(self.dev.streaming)
 
     def test_its_done_flag_is_its_lock(self):

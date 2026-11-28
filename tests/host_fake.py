@@ -153,7 +153,6 @@ class FakeDevice:
         self.locks = [0, 0, 0]            # each band's full locks: each may turn the chains' phase half a turn
         self.hold_vtune = {}              # band -> the tuning-voltage reading its HOLDs settle at (13 otherwise)
         self.hold_reads = {}              # band -> the LOCKS reads its loop takes to settle after a HOLD (0 otherwise)
-        self.hold_lost = set()            # band 0's MT7975: its HOLDs leave its done flag clear
         self.settling = {}                # band -> the LOCKS reads its status flag still reads too high for
         self.vtune = [15, 15, 15]         # each band's tuning-voltage reading
         self.rephases = []                # (band, chain) of each REPHASE
@@ -591,9 +590,11 @@ class FakeDevice:
         n = rf.CHAINS.get(band)
         if (n is None or band in self.off()) and command != rf.RF_LOCKS:
             return CTL_BAD_ARG, CTL_BAD_ARG
-        # band 0's MT7975: every command, in its own form (rfctl.c band_mt7975)
+        # band 0's MT7975: every command in its own form (rfctl.c band_mt7975) but HOLD, refused
         if self.is_mt7975(band) and command in self.MT7975_FORMS:
             return self.MT7975_FORMS[command](self, b, c)
+        if self.is_mt7975(band) and command == rf.RF_HOLD:
+            return CTL_BAD_ARG, CTL_BAD_ARG
         lo, res = 0, CTL_OK
         if command == rf.RF_TUNE and self.is_mt7975(band):
             hz = c << 32 | b
@@ -683,18 +684,6 @@ class FakeDevice:
 
     # --- band 0's MT7975 (firmware/radio/rfctl.c: the mt7975_* programs) ---
 
-    def _mt7975_hold(self, b, c):
-        """HOLD: within MT7975_HOLD_REACH_HZ of the lock and TUNE's range. Its done flag stays as the
-        lock left it (no lock step runs), unless the band is in hold_lost."""
-        hz, at = c << 32 | b, self.lock_at.get(0)
-        if (not radio.MT7975_LO_RANGE[0] <= hz <= radio.MT7975_LO_RANGE[1] or at is None
-                or abs(hz - at) > rf.MT7975_HOLD_REACH_HZ + 1000):
-            return CTL_BAD_ARG, CTL_BAD_ARG
-        self.lo[0] = lo = radio.actual_lo(0, hz, mt7975=True)
-        if 0 in self.hold_lost:
-            self.sx_status[0] = 1
-        return self._rf_block(lo, 8, self._mt7975_words() + [self._mt7975_words()[1], 0])
-
     def _mt7975_filter(self, b, c):
         """FILTER: its code's row (320 MHz the 160 MHz one), every chain's four words read back."""
         if b not in rf.FILTER_CODE:
@@ -726,8 +715,8 @@ class FakeDevice:
         self.rephases.append((0, b))
         return self._rf_block(0, 5, [])
 
-    MT7975_FORMS = {rf.RF_HOLD: _mt7975_hold, rf.RF_FILTER: _mt7975_filter, rf.RF_TRIM: _mt7975_trim,
-                    rf.RF_STATUS: _mt7975_status, rf.RF_REPHASE: _mt7975_rephase}
+    MT7975_FORMS = {rf.RF_FILTER: _mt7975_filter, rf.RF_STATUS: _mt7975_status, rf.RF_TRIM: _mt7975_trim,
+                    rf.RF_REPHASE: _mt7975_rephase}
 
     def _mt7975_words(self):
         """Band 0's MT7975 synthesizer as read now: its done word and its VCO band code word."""

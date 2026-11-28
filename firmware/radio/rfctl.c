@@ -80,11 +80,12 @@ static int band_ok(uint32_t band)
 }
 
 /* Band 0 on with the W1701K's MT7975 (radio.h radio_mt7975 at RADIO_MT7975_ON): every program
- * here but GAIN and BAND (D-die words, which serve it as any band) has an MT7975 form on its own
- * registers (mt7975.h): TUNE and HOLD its synthesizer's words; LOCKS its done word, whose
- * MT7975_SX_DONE_FLAG is the only lock indication MediaTek uses, and its VCO band code word, in
- * place of the status and the tuning voltage; FILTER its bandwidth-class words; TRIM its RC code;
- * STATUS those words; REPHASE its software pair 0x1e4 / 0x1e8. */
+ * here but GAIN and BAND (D-die words, which serve it as any band) and HOLD (which refuses it: its
+ * synthesizer does not follow its frequency words alone) has an MT7975 form on its own registers
+ * (mt7975.h): TUNE its synthesizer's words; LOCKS its done word, whose MT7975_SX_DONE_FLAG is the
+ * only lock indication MediaTek uses, and its VCO band code word, in place of the status and the
+ * tuning voltage; FILTER its bandwidth-class words; TRIM its RC code; STATUS those words; REPHASE
+ * its software pair 0x1e4 / 0x1e8. */
 static int band_mt7975(uint32_t band)
 {
 	return band_ok(band) && band == MT7975_DIE && radio_is_mt7975(MT7975_DIE);
@@ -413,7 +414,7 @@ static int mt7975_words(uint64_t hz, uint32_t mhz, uint32_t *int_w, uint32_t *vt
 	return 1;
 }
 
-/* Our health reads of the MT7975 after a tune or a hold: the done word and three candidates for a
+/* Our health reads of the MT7975 after a tune: the done word and three candidates for a
  * lock or VCO state; *health the first. */
 static void mt7975_health(struct prog *p, uint32_t *health)
 {
@@ -553,32 +554,6 @@ uint32_t rfctl_tune(uint32_t band, uint64_t hz, struct rfctl_op *ops, uint32_t m
  * refused for that. */
 #define HOLD_REACH_SLACK_HZ	1000u
 
-/* The MT7975's (mt7975.h MT7975_HOLD_REACH_MHZ; ours, not MediaTek's): the SX mailbox word as a
- * TUNE writes it, VT, then the INT word with its load strobe last (should the strobe take both
- * words, VT is in place), the settling time, the D-die words that follow the LO and TUNE's health
- * reads. Within MT7975_HOLD_REACH_MHZ of the lock and TUNE's range. [not run on a unit] */
-static uint32_t mt7975_hold(uint64_t hz, uint64_t at, struct prog *p, uint64_t *actual_hz, uint32_t *health)
-{
-	const uint64_t reach = (uint64_t)MT7975_HOLD_REACH_MHZ * RFCTL_HZ_PER_MHZ + HOLD_REACH_SLACK_HZ;
-	uint32_t rem, mhz, khz, int_w, vt_w;
-
-	if (hz < (uint64_t)MT7975_LO_TUNE_MIN_MHZ * RFCTL_HZ_PER_MHZ ||
-	    hz > (uint64_t)MT7975_LO_TUNE_MAX_MHZ * RFCTL_HZ_PER_MHZ || (hz > at ? hz - at : at - hz) > reach)
-		return 0;
-	mhz = (uint32_t)rfctl_div64(hz, RFCTL_HZ_PER_MHZ, &rem);
-	khz = (uint32_t)div_round(hz, RFCTL_HZ_PER_KHZ);
-	if (!mt7975_words(hz, mhz, &int_w, &vt_w, actual_hz))
-		return 0;
-	w32(p, MT7996_PHY_SX0_FREQ_KHZ(MT7975_DIE), khz);
-	aw(p, MT7975_DIE, MT7975_K_SX, MT7975_SX_VT, vt_w);
-	aw(p, MT7975_DIE, MT7975_K_SX, MT7975_SX_INT, int_w);
-	put(p, MT7996_PROBE_CTL_OP_DELAY | HW_PREP(MT7996_PROBE_CTL_OP_ARG, HOLD_SETTLE_US), 0, 0, 0);
-	if (radio_band[MT7975_DIE].set)
-		freq_words(p, MT7975_DIE, mhz, radio_band[MT7975_DIE].bw);
-	mt7975_health(p, health);
-	return done(p);
-}
-
 uint32_t rfctl_hold(uint32_t band, uint64_t hz, struct rfctl_op *ops, uint32_t max, uint64_t *actual_hz,
 		    uint32_t *health)
 {
@@ -589,10 +564,9 @@ uint32_t rfctl_hold(uint32_t band, uint64_t hz, struct rfctl_op *ops, uint32_t m
 	uint32_t rem, mhz, khz, int_w, frac_w, ratio58, sx = sx_k(band);
 	uint64_t at, lo_min, lo_max;
 
-	if (!band_ok(band) || !(at = radio_band[band].lock_hz))
+	/* not band 0's MT7975: its synthesizer does not follow its frequency words alone (mt7975.h) */
+	if (!band_7677(band) || !(at = radio_band[band].lock_hz))
 		return 0;
-	if (band_mt7975(band))
-		return mt7975_hold(hz, at, &p, actual_hz, health);
 	lo_min = (uint64_t)(band == MT7976_DIE ? MT7976_LO_TUNE_MIN_MHZ : MT7977_LO_TUNE_MIN_MHZ) * RFCTL_HZ_PER_MHZ;
 	lo_max = (uint64_t)(band == MT7976_DIE ? MT7976_LO_TUNE_MAX_MHZ : MT7977_LO_TUNE_MAX_MHZ) * RFCTL_HZ_PER_MHZ;
 	if (hz < lo_min || hz > lo_max || (hz > at ? hz - at : at - hz) > reach)

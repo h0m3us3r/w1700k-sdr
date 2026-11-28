@@ -230,11 +230,11 @@ kept on the unit with the rest of the state):
   chain 1, the bank that calibration measures on and whose code MediaTek never writes, keeps its own
   (its word is read and returned).
 - **Two channels.** `rephase` starts one chain's LO path again (the chain under software control
-  as MediaTek's DC calibration takes it, receiving, off, handed back); `tune --keep-phase`, and a
-  tune under two channels, keep the lock by its HOLD within 4 MHz of where it last locked, and lock
-  it again farther, saying so. Its HOLD is ours, EXPERIMENTAL (MediaTek always locks this die
-  again): nothing reads whether its loop followed but the spectrum, and its done flag, which a HOLD
-  leaves alone, only says that the last lock step completed.
+  as MediaTek's DC calibration takes it, receiving, off, handed back). It has no HOLD: its
+  synthesizer does not follow its frequency words alone (on the unit, 2026-11-27, a move of 1 MHz
+  that way left the LO where it was), and MediaTek's code always locks it again. So `tune
+  --keep-phase` is refused for it, and a tune under two channels locks it again and says that the
+  phase between its channels may have turned half a turn.
 - **DC offset.** Where our firmware runs band 0's DC-offset calibration inside its SETUP, it runs
   at the class's filter, before the filter the controller gives it after: with a filter other than
   the class's row (the default one class wider, or one set by hand) the offset was measured at
@@ -248,7 +248,7 @@ up; SETUP at 2437 MHz in the 20 MHz class; TUNE at 2400..2500 MHz, the done flag
 and the LO within 11 Hz; CAPTURE; and a 40 Msps raw stream at 2437 MHz arrived whole, with a
 Wi-Fi channel 6 in it. The host's part described here [not run on a unit]: the load with the
 key, its LOCKS of three bands, the LO range and grid, the sweep's choice, and its FILTER, TRIM,
-STATUS, REPHASE and HOLD (firmware and host) are tested on the host alone, the host's against the
+STATUS and REPHASE (firmware and host) are tested on the host alone, the host's against the
 simulated unit (`tests/host_fake.py`).
 
 ## Two ports
