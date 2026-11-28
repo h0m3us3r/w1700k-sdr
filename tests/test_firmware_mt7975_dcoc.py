@@ -218,6 +218,32 @@ class MT7975Dcoc(unittest.TestCase):
                     self.assertFalse([line for line in dcoc if line.split()[2] == 'f'], 'no TOP word')
                     self.assertFalse([line for line in dcoc if line.split()[3] == '1d8'])
 
+    def test_its_fine_codes_are_checked_where_the_die_keeps_them(self):
+        """The fine item's result rows read after its body where this die keeps them (the MT7976's
+        rows at 0x9a0 + 4 (i - 0x8e0), found on the unit), in MediaTek's row order, and checked as
+        on the other dies: a code outside 0x18..0x68 sets the chain's DCOC_FAIL_FINE bit in
+        dcoc_fail[0] and writes nothing (MediaTek's defaults go to the MT7976's indices here); in
+        range, as at power-on, dcoc_fail[0] is 0. Nothing of the coarse item is checked."""
+        rows = [0x9A8, 0x9C0, 0x9A4, 0x9BC, 0x9A0, 0x9B8]
+        for line in die0(self.segments(self.run_('steps'), 'dcoc', 0)[0]):
+            kind, k, idx, value = fields(line)
+            self.assertFalse(kind == 'AW' and idx in rows, line)
+        reads = [fields(line)[1:3] for line in die0(self.segments(self.run_('steps'), 'dcoc', 0)[0])
+                 if fields(line)[0] == 'AR' and fields(line)[2] in rows]
+        self.assertEqual(reads, [(k, i) for k in range(4) for i in rows], 'each chain once, after its fine body')
+        self.assertEqual(self.results(self.run_('steps'), 'dcoc', 0)[0]['dcoc_fail'], (0, 0, 0))
+        por = Path(self.tmp.name) / 'die0-por-code.txt'
+        por.write_text((DATA / 'die0-por.txt').read_text() + '2 9a4 40407f40\n')
+        run = self.run_('steps', por=por)
+        first = self.results(run, 'dcoc', 0)[0]
+        self.assertEqual((first['res'], first['dcoc_fail'][0]), (0, 1 << 2 * 2), 'chain 2, the fine item')
+        self.assertFalse([line for line in die0(self.segments(run, 'dcoc', 0)[0])
+                          if fields(line)[0] == 'AW' and fields(line)[2] in rows])
+        off = self.run_('steps', off=1, por=por)                      # the coarse item off: the same
+        self.assertEqual(self.results(off, 'dcoc', 0)[0]['dcoc_fail'][0], 1 << 4)
+        fine_off = self.run_('steps', off=2, por=por)                 # the fine item off: nothing checked
+        self.assertEqual(self.results(fine_off, 'dcoc', 0)[0]['dcoc_fail'][0], 0)
+
     def test_a_chain_found_with_a_transmit_bit_is_not_touched(self):
         """Ours: should a chain-state word hold a transmit bit when the DCOC saves it (nothing of
         ours writes one), the DCOC stops at that chain's save, before any write to it, with the

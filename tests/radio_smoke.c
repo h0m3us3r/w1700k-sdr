@@ -59,6 +59,7 @@
 
 #include "hw/mt7996/phy_chan.h"
 
+#include "dcoc.h"
 #include "radio.h"
 #include "radio_cmd.h"
 #include "rfctl.h"
@@ -167,6 +168,10 @@ static void presets(void)
 			mock_preset(MT7996_PHY_RXGAIN(band, 0), (uint32_t)strtoul(gain, NULL, 0));
 }
 
+/* With an MT7975 stage asked, each result line also gives dcoc.h dcoc_fail of every band (the
+ * other runs' lines stay as they were). */
+static int show_dcoc_fail;
+
 static void command(const char *name, uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 {
 	const uint32_t arg[4] = { a0, a1, a2, a3 };
@@ -174,8 +179,11 @@ static void command(const char *name, uint32_t op, uint32_t a0, uint32_t a1, uin
 
 	printf("# step %s %u\n", name, shown);
 	res = radio_command(op, arg, &state);
-	fprintf(stderr, "result %s %u res %u fail %u %#x %u state %#010x\n", name, shown, res, hal_fail_rec.code,
+	fprintf(stderr, "result %s %u res %u fail %u %#x %u state %#010x", name, shown, res, hal_fail_rec.code,
 		hal_fail_rec.arg, hal_fail_rec.count, state);
+	if (show_dcoc_fail)
+		fprintf(stderr, " dcoc %#x %#x %#x", dcoc_fail[0], dcoc_fail[1], dcoc_fail[2]);
+	fputc('\n', stderr);
 }
 
 static void step(const char *name, uint32_t step, uint32_t arg)
@@ -187,6 +195,7 @@ static int radio(const char *eeprom, int steps)
 {
 	uint32_t b, mt7975 = env_word("RADIO_SMOKE_MT7975", RADIO_MT7975_NONE);
 
+	show_dcoc_fail = mt7975 != RADIO_MT7975_NONE;
 	mock_open("-");
 	mock_eeprom(eeprom);
 	presets();

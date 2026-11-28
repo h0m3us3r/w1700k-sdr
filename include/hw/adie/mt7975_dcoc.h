@@ -8,8 +8,11 @@
  * Sources: the W1701K's stock WM (build 20240726161530; WM addresses), decompiled and checked
  * against its listing [static, Ghidra]; decode, oracle and generator outside the repository
  * (research/mt7975-plan/dcoc: dcoc.md, dcoc_oracle.py, gen_dcoc.py). Die 0's power-on values
- * ("POR") from tests/data/mt7975/die0-por.txt [measured]. Nothing in this header has been written
- * to an MT7975 by our firmware: [not run on a unit].
+ * ("POR") from tests/data/mt7975/die0-por.txt [measured]. Run on the unit on 2026-11-27 (research
+ * mt7975-plan/dcoc/results/dcoc-1.json) [measured]: on a cold die, BRINGUP at stage ON, SETUP at
+ * 2437 MHz without its DCOC, then the DCOC command: result 0 in 10.5 ms; before it the 205 words
+ * read as the decode has them; after it every saved register back, 0x1e4 / 0x1e8 0, and 23 of the
+ * measured words changed (MT7975_DCOC_FINE_ROWS below, 0xbd4, 0xbe8), none at a rail.
  *
  * MediaTek's flow. Calibration mask bits 8 (fine) and 9 (coarse per gain step), table T1 entries
  * {0, 2, 4} and {1, 3, 5} (WM 0xe0031e5c), run by phyCalDo (WM 0xe00321fc) per chain WF 0..3,
@@ -69,11 +72,12 @@
  *     A-die type, so on this die they read and write the MT7976's result rows 0x8e0..0x8e2,
  *     0x8e6..0x8e8 (fine) and 0x8f0..0x8f2, 0x8f6..0x8f8 (coarse), eight of each twelve unaligned,
  *     the aligned four (0 at POR) of no known role here. Left out: no row of this die is read,
- *     checked or rewritten, and the codes stay where the engine leaves them (dcoc.c's model on
- *     every die). Where that is on the MT7975 is [unknown]; candidates [inferred from the POR
- *     pattern]: 0x9a0..0x9cc (the MT7976's 0x8e0..0x8eb at a 4-byte stride: 0x40404040,
- *     0x40404040, 0x40000000 per three words, the MT7976's fine rows' power-on pattern), 0xa40..0xa6c,
- *     0x9e0..0x9ec, 0xa80..0xa8c.
+ *     checked or rewritten by MediaTek's indices, and the codes stay where the engine leaves them
+ *     (dcoc.c's model on every die). Where that is on the MT7975 was found on the unit: the fine
+ *     item's rows are the MT7976's at 0x9a0 + 4 (i - 0x8e0) (MT7975_DCOC_FINE_ROWS below), and
+ *     the port reads and checks them there in place of MediaTek's result read. The coarse per-step
+ *     item's codes are in none of the words read (the MT7976's rows at the same stride, 0x9e0..,
+ *     kept their power-on values), so nothing of it is checked; 0xbd4 holds its last conversion's.
  *   - the synthesizer retune before each body (item 10: the channel set tuned it), phyCalDo's op
  *     0x10 (WM 0xe0036516: D-die words of the chain cleared) and bookkeeping, the log gate WM
  *     0xe0038ad0 (D-die reads only): as on the other dies.
@@ -88,6 +92,27 @@
 #include "dcoc.h"
 #include "mt7975.h"
 #include "rfmodes.h"
+
+/* ------------------------------------------------------------------------
+ * The fine item's result rows on this die: the MT7976's (adie.h ADIE_DCOC_FI* / ADIE_DCOC_FQ*)
+ * at MT7975_DCOC_ROW(i), with their fields, in MediaTek's row order (hw/adie/dcoc.h
+ * ADIE_DCOC_FINE_ROWS). On the unit after the DCOC [measured 2026-11-27]: k 0 0x9a4 0x44434443,
+ * 0x9a8 0x48000000, 0x9bc 0x3c3d3c3d, 0x9c0 0x3a000000; k 1 0x373a383a, 0x32000000, 0x43424342,
+ * 0x46000000; k 2, k 3 alike, every code within 0x32..0x48; 0x9a0 and 0x9b8 (slot 0) kept 0x40,
+ * their power-on code. POR 0x40404040 / 0x40000000. Range MediaTek's for the MT7976 (ADIE_DCOC_F_MIN
+ * .. _MAX), which these codes sit well inside. The codes survive a firmware reload, BRINGUP and a
+ * SETUP without the DCOC on a die that is not power-cycled (RF init does not reset them) [measured]:
+ * a warm die keeps its last DCOC. Out of range, dcoc.c records it in dcoc_fail and writes nothing:
+ * MediaTek's write-back of defaults on this die goes to the MT7976's indices.
+ * ------------------------------------------------------------------------ */
+#define MT7975_DCOC_ROW(i)              (0x9a0u + 4u * ((i) - ADIE_DCOC_FI0))
+#define MT7975_DCOC_FINE_ROWS(X) \
+	X(MT7975_DCOC_ROW(ADIE_DCOC_FI2), ADIE_DCOC_F_SLOT5) \
+	X(MT7975_DCOC_ROW(ADIE_DCOC_FQ2), ADIE_DCOC_F_SLOT5) \
+	X(MT7975_DCOC_ROW(ADIE_DCOC_FI1), ADIE_DCOC_F_SLOTS1_4) \
+	X(MT7975_DCOC_ROW(ADIE_DCOC_FQ1), ADIE_DCOC_F_SLOTS1_4) \
+	X(MT7975_DCOC_ROW(ADIE_DCOC_FI0), ADIE_DCOC_F_SLOT0) \
+	X(MT7975_DCOC_ROW(ADIE_DCOC_FQ0), ADIE_DCOC_F_SLOT0)
 
 /* ------------------------------------------------------------------------
  * The head of both bodies. Chain bank k = WF unless noted. [static]
