@@ -146,15 +146,18 @@ def pinned_rf_ops():
 # The W1700K's board (strap 677) as tests/radio_smoke.c runs it: the SHA-256 of the mock's access
 # log (stdout) and of its result lines (stderr) in both modes, and of the RF builder's programs of
 # pinned_rf_ops() in its three modes, as the tree made them before the 577 board was admitted
-# (commit ff95889). The bring-up and the RF commands of a 677 board stay these, access for access.
+# (commit ff95889), and since then with the gain hold alone added (phy.h MT7996_PHY_GAIN_HOLD_*):
+# one read of BN +0x8200 after each channel set, one of the band's gain word in each capture
+# set-up (ten reads in all), and GAIN's programs, which now take or give back the hold. The
+# bring-up and the RF commands of a 677 board stay these, access for access.
 PINNED_677 = {
-    'steps log': 'ae7ad48e32321661dd1cf36ec0a20cf783c3dbd87f8f168608404334c83a8738',
-    'steps results': '188264437cbbe6ff40f039309b3ace87faaa9c47684cd89d1d90ebe1193aadde',
-    'commands log': 'aaf6fc39b87dba185bae949a1ea1b89609fc8cddb2b6fd93d223f975a875dbe4',
-    'commands results': 'b10832de23f2e1a19870a8d02e9adce316b5244a9462db3afa17d1e35fd526ec',
-    'rfctl': 'ed295db208e8ba499b344264acba644993f62c0cc53c45ed8974cc1fcf1cf9fc',
-    'rfctl-uncal': '17472a48e8df4fd90ef3265c0aa5e0ba85f17e0248ca3141f5ecf3b4296caca1',
-    'rfctl-rc=13': 'cb03763bdc47ceffbd8ada3fc69daf907c8ff0ff71bfcc76875868db83dbf70a',
+    'steps log': 'ce233afef73b2ee718573d64f06c2ca662a8a4cef4bd69fb58f2a69da63a0bb8',
+    'steps results': 'acea6933320e1299651421a7fe5de9dc026895d9d609659322afe5718fee454a',
+    'commands log': '5b8268563649481e716fe5c390299fd938d174609f7718408be77e939ecfb2bc',
+    'commands results': '3039f67b7850de5809edd16e80945f755f38700a43ea6fe82ec4f91dada5d909',
+    'rfctl': '4ad4a71a55ff07313d5e7358dd4bc0ce1f02346d017885495075adce76ffb043',
+    'rfctl-uncal': '38452e81ca57a7c039a71cb3a0957208c878baf820ae6fe85a3a6feb6241a696',
+    'rfctl-rc=13': '6219ad095871501a903a72cc4f3e2537b847191540fe0f8dc7601e5ec62f0bf9',
 }
 
 
