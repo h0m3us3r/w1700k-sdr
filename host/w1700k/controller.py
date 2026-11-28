@@ -48,10 +48,12 @@ Rules the hardware imposes:
   (config.mt7975, BRINGUP's argument). Brought up ("on"), the bring-up's state word says so
   (wm.STATE_MT7975 with band 0 up), and band 0 is that die from then on (Controller.mt7975): TUNE
   takes 2400..2500 MHz on it and is its lock span (no probe), LOCKS reads its done word and its VCO
-  band code, and every RF command takes it in that die's own form. Its filter is its bandwidth
-  class's words, which its SETUP and RATE write as MediaTek's: its FILTER comes after each of them,
-  not before SETUP as on the other bands, and is at most 160 MHz wide (rf.MT7975_FILTER_MAX_MHZ).
-  Its HOLD (a tune with the lock kept) reaches rf.MT7975_HOLD_REACH_HZ, EXPERIMENTAL.
+  band code, and every RF command but HOLD takes it in that die's own form. Its filter is its
+  bandwidth class's words, which its SETUP and RATE write as MediaTek's: its FILTER comes after
+  each of them, not before SETUP as on the other bands, and is at most 160 MHz wide
+  (rf.MT7975_FILTER_MAX_MHZ). It has no HOLD (its synthesizer does not follow its frequency words
+  alone): a tune with the lock kept is refused here first, before anything is sent, and a tune
+  under two channels locks it again, saying so.
 """
 import ipaddress
 import json
@@ -570,6 +572,12 @@ class Controller:
         left it: config.mt7975 'on', wm.STATE_MT7975 and band 0 up)."""
         return band == 0 and self.mt7975 == 'on' and 0 in self.bands_up
 
+    def _refuse_on_mt7975(self, band, what, why):
+        """Refused before anything is sent: a command our firmware refuses for band 0's MT7975."""
+        if self._mt7975(band):
+            raise Refused(f'{what} is not available on band 0 of this board: its die is an MT7975 (the W1701K\'s '
+                          f'2.4 GHz die), and {why}')
+
     def _link(self):
         return self.link_mbps or DEFAULT_LINK_MBPS
 
@@ -636,6 +644,15 @@ class Controller:
         """Band b's LO, by tune()'s rule for the phase between its chains."""
         must = phase == 'keep'
         keep = must or phase is None and bool(self.packing) and self.channels == 2 and b == self.band
+        if keep and self._mt7975(b):
+            # no HOLD of the MT7975 (its synthesizer does not follow its words alone): a tune, which locks again
+            if must:
+                self._refuse_on_mt7975(b, 'a tune with the lock kept', 'its synthesizer does not follow its frequency '
+                                                                       'words alone')
+            self._log('warn', f'band {b}: its MT7975 has no HOLD: locked again at {hz / 1e6:.3f} MHz, '
+                              'and the phase between its channels may have turned half a turn')
+            self._tune_band(b, hz)
+            return
         if keep and self._hold_band(b, hz, must):
             return
         if keep:

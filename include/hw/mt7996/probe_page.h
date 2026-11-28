@@ -394,11 +394,12 @@
  *           does at a new lock. This is the least that switches them: the
  *           synthesizer and the other chains are left alone
  * Band 0 of a W1701K with its MT7975 brought up (stage on) takes every
- * command in that die's own form (firmware/radio/rfctl.h, hw/adie/mt7975.h):
- * TUNE 2400..2500 MHz, never RF_UNLOCKED; HOLD within MT7975_HOLD_REACH_MHZ
- * of its lock (ours, experimental); REPHASE b = chain 0..3, on its pair
- * 0x1e4 / 0x1e8; FILTER its bandwidth-class words (320 MHz the 160 MHz
- * row); TRIM chains 0, 2 and 3; STATUS and LOCKS its own words
+ * command but HOLD in that die's own form (firmware/radio/rfctl.h,
+ * hw/adie/mt7975.h): TUNE 2400..2500 MHz, never RF_UNLOCKED; REPHASE b =
+ * chain 0..3, on its pair 0x1e4 / 0x1e8; FILTER its bandwidth-class words
+ * (320 MHz the 160 MHz row); TRIM chains 0, 2 and 3; STATUS and LOCKS its
+ * own words. HOLD refuses it (BAD_ARG): its synthesizer does not follow
+ * its frequency words alone [measured]
  * res: MT7996_PROBE_CTL_OK; RF_UNLOCKED (TUNE); or a failure code | the
  * failing op of the expansion << 8 (MT7996_PROBE_CTL_STATUS_*), with BAD_OP
  * when our WM has not published its builder and BAD_ARG when it refuses

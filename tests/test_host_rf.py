@@ -58,7 +58,6 @@ class Mirrors(unittest.TestCase):
                          (h['MT7975_LO_STEP_KHZ'] * 1000, h['MT7975_SX_FRAC_BITS']))
         self.assertEqual(rf.NOT_DONE, 3, 'neither the VCO too low (1) nor too high (2)')
         self.assertEqual(rf.MT7975_FILTER_MAX_MHZ, h['MT7975_FILTER_MAX_MHZ'])
-        self.assertEqual(rf.MT7975_HOLD_REACH_HZ, h['MT7975_HOLD_REACH_MHZ'] * 10 ** 6)
 
 
 class Ops(unittest.TestCase):
@@ -358,31 +357,13 @@ class MT7975Commands(unittest.TestCase):
         self.assertEqual(rf.status(self.session, 0, mt7975=True)['vco'], 'not done')
         self.assertEqual(rf.status(self.session, 1)['band'], 1, 'the other bands as before')
 
-    def test_hold_moves_it_within_4_mhz_of_its_lock(self):
-        """Its HOLD (ours, experimental): within 4 MHz of where it last locked, refused farther with
-        nothing changed; lost where its done flag reads clear afterwards (it has no tuning voltage to
-        hold to a window). The other bands as they were."""
-        rf.tune(self.session, 0, 2_437_000_000, mt7975=True)
-        self.dev.rf_ops.clear()
-        self.assertEqual(rf.hold(self.session, 0, 2_440_000_000, sleep=lambda s: None, bands=(0, 1, 2), mt7975=True),
-                         radio.actual_lo(0, 2_440_000_000, mt7975=True))
-        self.assertEqual([op[0] for op in self.dev.rf_ops], [rf.RF_HOLD, rf.RF_LOCKS])
-        self.assertEqual(self.dev.lo[0], radio.actual_lo(0, 2_440_000_000, mt7975=True))
-        self.assertEqual(rf.hold_reach(0, mt7975=True), 4 * self.M)
-        with self.assertRaisesRegex(rf.HoldRefused, r'^band 0: 2442\.000 MHz is not reached from its lock \(within 4 MHz '
-                                                    r'of where it locked\)$'):
-            rf.hold(self.session, 0, 2_442_000_000, sleep=lambda s: None, bands=(0, 1, 2), mt7975=True)
-        self.assertEqual(self.dev.lo[0], radio.actual_lo(0, 2_440_000_000, mt7975=True), 'nothing changed')
-        self.dev.hold_lost.add(0)
-        with self.assertRaisesRegex(rf.HoldLost, r"band 0: the lock did not follow to 2436\.000 MHz \(its MT7975's done "
-                                                 r'flag \(0xd7c \[21\]\) is clear\)'):
-            rf.hold(self.session, 0, 2_436_000_000, sleep=lambda s: None, bands=(0, 1, 2), mt7975=True)
-        with self.assertRaisesRegex(ValueError, 'band 0 tunes 2.40-2.50 GHz on its MT7975'):
-            rf.hold(self.session, 0, 2_399_000_000, mt7975=True)
+    def test_no_hold_of_it_and_the_others_kept_as_they_were(self):
+        with self.assertRaisesRegex(rf.HoldRefused, 'its MT7975 has no HOLD'):
+            rf.hold(self.session, 0, 2_442_000_000, mt7975=True)
+        self.assertEqual(self.dev.rf_ops, [], 'nothing sent')
         rf.tune(self.session, 1, 5250 * self.M)
         self.assertEqual(rf.hold(self.session, 1, 5258 * self.M, sleep=lambda s: None, bands=(0, 1, 2), mt7975=True),
                          radio.actual_lo(1, 5258 * self.M))
-        self.assertEqual(rf.hold_reach(0), 12 * self.M, "the MT7976's")
 
     def test_gain_takes_it(self):
         self.assertEqual(rf.set_gain(self.session, 0, 2, 9), [0x929203] * 4)

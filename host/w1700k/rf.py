@@ -14,10 +14,11 @@ for development and register discovery (wm.py read/write/read_rf); regular opera
 RF commands. Band 0's die is an MT7976 (LO 2.08-2.74 GHz), bands 1 and 2 are MT7977
 (LO 4.65-7.41 GHz). On the W1701K band 0's die is an MT7975: its band is off there, and the
 firmware refuses every RF command of it, unless its bring-up was asked to stage on (BRINGUP's
-argument, wm.RADIO_MT7975). Then every command takes it, each in that die's own form
-(firmware/radio/rfctl.h, include/hw/adie/mt7975.h): TUNE 2400..2500 MHz, HOLD within
-MT7975_HOLD_REACH_HZ, FILTER and TRIM on its own words, STATUS and LOCKS reading them; the
-functions here that send or read it differently take `mt7975` (band 0 is that die, up).
+argument, wm.RADIO_MT7975). Then every command but HOLD takes it, each in that die's own form
+(firmware/radio/rfctl.h, include/hw/adie/mt7975.h): TUNE 2400..2500 MHz, FILTER and TRIM on its
+own words, STATUS and LOCKS reading them. HOLD refuses it: its synthesizer does not follow its
+frequency words alone (measured), so a move of it is a tune. The functions here that send or read
+it differently take `mt7975` (band 0 is that die, up).
 """
 import json
 import time
@@ -60,8 +61,6 @@ RF_UNLOCKED = 8                   # an RF op's result: the tune's VCO did not lo
 MT7975_DONE = 1 << 21
 MT7975_BAND_CODE_SHIFT = 16
 NOT_DONE = 3                      # synth_health's flag for band 0's MT7975 with its done flag clear
-# Its HOLD (ours, experimental; mt7975.h MT7975_HOLD_REACH_MHZ): how far from its last lock.
-MT7975_HOLD_REACH_HZ = 4_000_000
 # Its filter (mt7975.h "The analog RX filter"): MediaTek's rows of the bandwidth classes, the
 # widest the 160 MHz one, which FILTER 320 gives too (MT7975_FILTER_MAX_MHZ).
 MT7975_FILTER_MAX_MHZ = 160
@@ -374,18 +373,9 @@ class HoldLost(CtlError):
 
     def __init__(self, band, hz, flag, vtune):
         self.band, self.flag, self.vtune = band, flag, vtune
-        if flag == NOT_DONE:
-            what = "its MT7975's done flag (0xd7c [21]) is clear"
-        elif flag:
-            what = f'its VCO still reads {"too low" if flag == 1 else "too high"} after {HOLD_SETTLE * 1e3:.0f} ms'
-        else:
-            what = f'its tuning voltage reads {vtune}, held within {VTUNE_WINDOW[0]}..{VTUNE_WINDOW[1]}'
+        what = (f'its VCO still reads {"too low" if flag == 1 else "too high"} after {HOLD_SETTLE * 1e3:.0f} ms' if flag
+                else f'its tuning voltage reads {vtune}, held within {VTUNE_WINDOW[0]}..{VTUNE_WINDOW[1]}')
         super().__init__(f'band {band}: the lock did not follow to {hz / 1e6:.3f} MHz ({what})')
-
-
-def hold_reach(band, mt7975=False):
-    """How far from where it last locked the unit HOLDs the band's LO, Hz."""
-    return MT7975_HOLD_REACH_HZ if mt7975 and band == 0 else HOLD_REACH_HZ[band]
 
 
 def hold(session, band, f_hz, sleep=time.sleep, bands=BANDS, mt7975=False):
@@ -393,22 +383,22 @@ def hold(session, band, f_hz, sleep=time.sleep, bands=BANDS, mt7975=False):
     words give, Hz. A tune locks the synthesizer again, and each lock leaves the band's chains at
     random in one of two phases half a turn apart from each other; this leaves them as they are.
     Returns once the loop has settled on the words (at once for a few MHz, 30 ms after 16 MHz).
-    HoldRefused when the unit will not (f_hz farther than hold_reach() from where it last locked,
-    or across 5926 MHz from it, where the synthesizer changes ratio): nothing has changed.
+    HoldRefused when the unit will not (f_hz farther than HOLD_REACH_HZ[band] from where it last
+    locked, or across 5926 MHz from it, where the synthesizer changes ratio): nothing has changed.
     HoldLost when the loop does not settle, or settles with its tuning voltage outside the window.
-    `bands`: the bands that are up, and `mt7975` (synth_health). Band 0's MT7975 (`mt7975`): its
-    HOLD is ours and EXPERIMENTAL (MediaTek always locks it again), within MT7975_HOLD_REACH_HZ; it
-    has no tuning-voltage reading, and its done flag is the lock step's, which a HOLD does not run:
-    HoldLost only where that flag reads clear afterwards. Whether its loop followed shows in the
-    spectrum, not in its words (the bench measures its reach)."""
+    `bands`: the bands that are up, and `mt7975` (synth_health). Band 0's MT7975 has no HOLD (its
+    synthesizer does not follow its frequency words alone): it is refused here, before anything is
+    sent."""
     f_hz = int(f_hz)
+    if mt7975 and band == 0:
+        raise HoldRefused('band 0: its MT7975 has no HOLD (its synthesizer does not follow its frequency words '
+                          'alone); a tune locks it again')
     _tunes(band, f_hz, mt7975)
     try:
         _, _, actual = rf_command(session, RF_HOLD, band, f_hz, f_hz >> 32)
     except RFRefused as exc:
-        across = '' if band == 0 else ', and not across 5926 MHz'
         raise HoldRefused(f'band {band}: {f_hz / 1e6:.3f} MHz is not reached from its lock (within '
-                          f'{hold_reach(band, mt7975) / 1e6:g} MHz of where it locked{across})') from exc
+                          f'{HOLD_REACH_HZ[band] / 1e6:g} MHz of where it locked{"" if band == 0 else ", and not across 5926 MHz"})') from exc
     waited = 0.0
     while True:
         flag, vtune = synth_health(session, bands, mt7975)[band]
@@ -416,7 +406,7 @@ def hold(session, band, f_hz, sleep=time.sleep, bands=BANDS, mt7975=False):
             break
         sleep(HOLD_POLL)
         waited += HOLD_POLL
-    if flag or not (mt7975 and band == 0) and not VTUNE_WINDOW[0] <= vtune <= VTUNE_WINDOW[1]:
+    if flag or not VTUNE_WINDOW[0] <= vtune <= VTUNE_WINDOW[1]:
         raise HoldLost(band, f_hz, flag, vtune)
     return actual
 
