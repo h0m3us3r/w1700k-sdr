@@ -574,6 +574,31 @@ class SpectrumServerTest(unittest.TestCase):
         s.wait_op(lambda r: sum(o["op"] == "stop" for o in s.ops()) > stops, what="a stop")
         ws.wait(lambda: not self.controller(ws)["state"]["stream"]["running"], what="the stream to stop")
 
+    def test_the_pages_apply_switches_a_running_streams_channels(self):
+        """The page's Apply beside "Two channels": a channels message asks the controller for a
+        start that names the number, which a running stream takes as a switch (1 is named too).
+        With no stream running there is nothing to switch, and it says so."""
+        s = ServerFixture(self)
+        ws = s.ws
+        ws.wait(lambda: self.controller(ws).get("state"), what="the controller's state")
+        ws.send({"t": "channels", "channels": 2})
+        ws.wait_notice("no stream is running")
+        ws.send({"t": "run", "on": True})
+        ws.wait(lambda: self.controller(ws)["state"]["stream"]["running"], what="the stream to run")
+        starts = sum(o["op"] == "start" for o in s.ops())
+        ws.send({"t": "channels", "channels": 2})
+        s.wait_op(lambda r: sum(o["op"] == "start" for o in s.ops()) > starts, what="a start that names two channels")
+        self.assertEqual([o for o in s.ops() if o["op"] == "start"][-1].get("channels"), 2)
+        ws.wait(lambda: ws.status["receiver"]["channels"] == 2, what="two channels in the status")
+        starts = sum(o["op"] == "start" for o in s.ops())
+        ws.send({"t": "channels", "channels": 2})          # what it has already: nothing is asked
+        ws.send({"t": "channels", "channels": 1})
+        s.wait_op(lambda r: sum(o["op"] == "start" for o in s.ops()) > starts, what="a start that names one channel")
+        self.assertEqual([o.get("channels") for o in s.ops() if o["op"] == "start"][starts:], [1])
+        ws.wait(lambda: ws.status["receiver"]["channels"] == 1, what="one channel in the status")
+        ws.send({"t": "channels", "channels": 3})
+        ws.wait_notice("channels must be 1 or 2")
+
     def test_a_two_channel_stream_is_started_from_the_page_and_either_channel_is_shown(self):
         """The run message asks for two channels; the controller's state then says the stream has
         them, the stream service is told (here by the server, as it would be again after a
