@@ -6,6 +6,8 @@
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
 #endif
 
 void IqSums::add(const int16_t *iq, unsigned count)
@@ -49,6 +51,29 @@ void IqSums::add(const int16_t *iq, unsigned count)
     aa += int64_t(d[0] + d[1] + d[2] + d[3]);
     bb += int64_t(d[4] + d[5] + d[6] + d[7]);
     ab += int64_t(d[8] + d[9] + d[10] + d[11]);
+    k = whole;
+#elif defined(__aarch64__)
+    // four pairs at a time, I and Q apart: the plain sums in 32-bit lanes (2^15 a pair, so a chunk of 2^15 loads
+    // stays inside them), the products (2^30 at most) added pairwise into 64-bit lanes
+    int64x2_t s2[3] = {vdupq_n_s64(0), vdupq_n_s64(0), vdupq_n_s64(0)};
+    const unsigned whole = count & ~3u, chunk = 4u * 32768u;
+    for (unsigned at = 0; at < whole; at += chunk) {
+        const unsigned end = at + chunk < whole ? at + chunk : whole;
+        int32x4_t li = vdupq_n_s32(0), lq = vdupq_n_s32(0);
+        for (k = at; k < end; k += 4) {
+            const int16x4x2_t x = vld2_s16(iq + 2 * k);
+            li = vaddw_s16(li, x.val[0]);
+            lq = vaddw_s16(lq, x.val[1]);
+            s2[0] = vpadalq_s32(s2[0], vmull_s16(x.val[0], x.val[0]));
+            s2[1] = vpadalq_s32(s2[1], vmull_s16(x.val[1], x.val[1]));
+            s2[2] = vpadalq_s32(s2[2], vmull_s16(x.val[0], x.val[1]));
+        }
+        a += vaddlvq_s32(li);
+        b += vaddlvq_s32(lq);
+    }
+    aa += vaddvq_s64(s2[0]);
+    bb += vaddvq_s64(s2[1]);
+    ab += vaddvq_s64(s2[2]);
     k = whole;
 #endif
     for (; k < count; ++k) {
@@ -118,6 +143,23 @@ uint64_t iq_apply(const IqParams &p, int16_t *iq, unsigned count)
         const int over = _mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi16(y, top), _mm_cmpeq_epi16(y, bottom)));
         if (over) clipped += unsigned(__builtin_popcount(unsigned(over))) / 2;
         _mm_storeu_si128(reinterpret_cast<__m128i *>(iq + 2 * k), y);
+    }
+#elif defined(__aarch64__)
+    const float m1v[4] = {1.0f, p.gain, 1.0f, p.gain}, m2v[4] = {0.0f, gc, 0.0f, gc}, cv[4] = {off_i, off_q, off_i, off_q};
+    const float32x4_t m1 = vld1q_f32(m1v), m2 = vld1q_f32(m2v), c = vld1q_f32(cv);
+    const int16x8_t top = vdupq_n_s16(32767), bottom = vdupq_n_s16(-32768);
+    for (; k + 4 <= count; k += 4) {  // four pairs: eight int16
+        const int16x8_t x = vld1q_s16(iq + 2 * k);
+        const float32x4_t v0 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(x)));   // I0 Q0 I1 Q1
+        const float32x4_t v1 = vcvtq_f32_s32(vmovl_s16(vget_high_s16(x)));  // I2 Q2 I3 Q3
+        const float32x4_t i0 = vtrn1q_f32(v0, v0), i1 = vtrn1q_f32(v1, v1);  // I0 I0 I1 I1
+        const float32x4_t y0 = vaddq_f32(vaddq_f32(vmulq_f32(v0, m1), vmulq_f32(i0, m2)), c);
+        const float32x4_t y1 = vaddq_f32(vaddq_f32(vmulq_f32(v1, m1), vmulq_f32(i1, m2)), c);
+        // to the nearest, ties to even, then saturating: as the SSE2 form
+        const int16x8_t y = vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(y0)), vqmovn_s32(vcvtnq_s32_f32(y1)));
+        const uint16x8_t over = vorrq_u16(vceqq_s16(y, top), vceqq_s16(y, bottom));
+        if (vmaxvq_u16(over)) clipped += vaddvq_u16(vshrq_n_u16(over, 15));
+        vst1q_s16(iq + 2 * k, y);
     }
 #endif
     for (; k < count; ++k) {
