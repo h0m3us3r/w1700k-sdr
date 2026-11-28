@@ -25,7 +25,17 @@ constexpr uint64_t kHorizon = 1024;        // a slot this far behind the newest 
 // and 0.14 s and 0.21 s while the unit's senders still shared their CPUs). A slot is given up at
 // once when the newest completion is half the receive ring ahead of it, before its place there is
 // written again.
+//
+// That is the longest it is waited for. Every slot behind a missing one waits with it, so one lost
+// slice held the whole stream back for this long: a quarter of a second in which nothing is
+// published, which a display shows as a stall [measured: one or two a minute at 160 Msps on a busy
+// host, each with slices counted lost just after]. So the wait follows what late slices need: the
+// longest an overdue slot that did arrive was waited for in the last two windows of kLateWindowNs,
+// half as much again, and kLateFloorNs. A run begins at kLateNs and comes down as its slices show
+// how late they come; a slice that arrives after it was given up puts the wait back to kLateNs.
 constexpr uint64_t kLateNs = 250000000;
+constexpr uint64_t kLateFloorNs = 20000000;
+constexpr uint64_t kLateWindowNs = 10000000000;
 constexpr uint64_t kIdleNs = 5000000;      // nothing new for this long: publish what has arrived
 constexpr uint64_t kReportNs = 100000000;  // heartbeat and counters
 
@@ -195,7 +205,8 @@ void Publisher::report()
 }
 
 // One thread walks the receive ring in order: a slot is resolved when its completion (samples or
-// an event) is in, or when it is given up as lost: kHorizon newer ones have been in for kLateNs
+// an event) is in, or when it is given up as lost: kHorizon newer ones have been in for the wait
+// that late slices now need (at most kLateNs, above)
 // (one wait covers every slot that was overdue when it began), or half the ring is newer.
 // Whole chunks of resolved
 // slots go to the workers, with one more resolved slot after them when the correction needs
@@ -206,6 +217,15 @@ void Publisher::schedule()
     uint64_t run = 0, resolved = 0, dispatched = 0, published = 0, sequence = 0, next_publish = 0;
     uint64_t seen_newest = 0, seen_at = 0, reported = 0, restarts = load(&out_->restart_requests);
     uint64_t late_since = 0, late_newest = 0;  // the wait for overdue slots: its start, and the newest then
+    // How long an overdue slot is waited for now (late_wait), from the longest such waits that ended
+    // in the slot's arrival in this window and the one before (late_seen), and what the receiver had
+    // counted as arriving too late when it was last looked at (late_count).
+    uint64_t late_wait = kLateNs, late_seen[2] = {kLateNs, kLateNs}, late_window = 0, late_count = 0;
+    bool late_out = false;                  // the wait under way has run out: what follows it did not arrive in it
+    auto late_again = [&](uint64_t t) {     // back to the longest wait: a run's start, or a slice that came after its wait
+        late_seen[0] = late_seen[1] = late_wait = kLateNs;
+        late_window = t;
+    };
     const Flatten *active = nullptr;
     // A run is of one channel or of two, as the control said when it began; a change of that word
     // makes the next completion a new run's first, so that no run is of both.
@@ -243,6 +263,8 @@ void Publisher::schedule()
             resolved = dispatched = published = 0;
             seen_newest = 0;
             late_since = 0;
+            late_again(t);
+            late_count = ingest_.stats().late;
             publish_position(run, 0, channels);
         }
         if (p.newest != seen_newest) {
@@ -278,10 +300,27 @@ void Publisher::schedule()
             publish_position(run, published, channels);
         }
 
+        if (t - late_window >= kLateWindowNs) {  // the wait follows the last two windows' late arrivals
+            const uint64_t late = ingest_.stats().late;
+            if (late != late_count) {            // some came after they were given up: the wait was too short
+                late_count = late;
+                late_again(t);
+            } else {
+                late_seen[1] = late_seen[0];
+                late_seen[0] = 0;
+                late_window = t;
+                const uint64_t seen = std::max(late_seen[0], late_seen[1]);
+                late_wait = std::min(kLateNs, std::max(kLateFloorNs, seen + seen / 2 + kLateFloorNs));
+            }
+        }
         bool overdue = false;
         while (resolved < p.newest) {
             const uint64_t tag = raw_.tag(resolved);
             if (tag == SampleRing::tag_of(run, resolved) || tag == SampleRing::event_tag_of(run, resolved)) {
+                if (late_since && !late_out) {  // the overdue slot the wait was for has come: this is how late
+                    late_seen[0] = std::max(late_seen[0], t - late_since);
+                    late_since = 0;
+                }
                 ++resolved;
                 continue;
             }
@@ -294,14 +333,17 @@ void Publisher::schedule()
             if (!late_since) {
                 late_since = t;
                 late_newest = p.newest;
+                late_out = false;
             }
-            if (t - late_since < kLateNs) break;
+            if (t - late_since < late_wait) break;
             if (late_newest > resolved + kHorizon) {  // overdue for the whole wait: lost
+                late_out = true;
                 ++resolved;
                 continue;
             }
             late_since = t;  // it fell overdue during the last wait: its own begins
             late_newest = p.newest;
+            late_out = false;
             break;
         }
         if (!overdue) late_since = 0;
