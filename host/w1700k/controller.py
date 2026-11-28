@@ -467,17 +467,50 @@ class Controller:
         self._check_lock_range(band, cfg.lo_hz)
         return self.run('configuring', self._configure, cfg)
 
-    def start(self, packing=None, channels=1):
+    def start(self, packing=None, channels=None):
         """Start streaming; `packing` sets it by hand, as export.packing does for every stream.
         `channels` 2 streams two receive chains of the band (chains 0 and 1, the radio's two
         capture paths), sampled at the same instants, each at the band's sample rate: together
         they cost what one channel costs at twice that rate. The host's stream service is told
-        first, and lays every slot out by channel (w1700k_stream.h)."""
+        first, and lays every slot out by channel (w1700k_stream.h). None: one channel.
+
+        A stream that runs is left as it is, unless `channels` names another number than it has:
+        then it is stopped and started again with that many (a stream cannot change its channels
+        as it runs: its chunks do not say how many they hold). Whether the radio and the link
+        carry it is found out first, so a number they refuse leaves the stream running."""
         if packing is not None and packing not in PACKINGS:
             raise ValueError(f'packing: one of {", ".join(PACKINGS)}')
-        if channels not in (1, 2):
+        if channels not in (None, 1, 2):
             raise ValueError('channels: 1 or 2')
-        return self.run('starting', self._start, packing, channels)
+        return self.run('starting', self._start_or_switch, packing, channels)
+
+    def _start_or_switch(self, packing, channels):
+        if self.packing and channels is not None and channels != self.channels:
+            return self._switch_channels(channels)
+        return self._start(packing, channels)
+
+    def _switch_channels(self, channels):
+        """The running stream stopped and started again with `channels` channels, its packing set
+        by hand kept. Refused before anything changes where that many are not streamed at this
+        rate or do not fit the link; a start that fails after the stop is tried again with the
+        channels the stream had, and the failure is raised either way."""
+        before, manual = self.channels, self.packing_manual
+        self._packing_at(self._stream_rate(self.bands[self.band], channels), manual)
+        self._log('info', f'the stream is started again with {"two channels" if channels == 2 else "one channel"}')
+        self._stop()
+        if before == 2 and self.gain_was_agc:   # one channel has its AGC again, as after a stop that was asked
+            self.gain_was_agc = False
+            self._gain(True, None, None)
+        self.channels = 1
+        try:
+            return self._start(manual, channels)
+        except Exception:
+            self._log('warn', f'it did not start with {channels}: started again as it was')
+            try:
+                self._start(manual, before)
+            except Exception as again:
+                self._log('error', f'and not as it was either: {again}')
+            raise
 
     def stop(self):
         return self.run('stopping', self._stop_asked)
@@ -1404,8 +1437,8 @@ def handle(controller, request):
                              _require(request, 'lo_hz', (int, float), True),
                              _require(request, 'capture_rate', int, True))
     elif op == 'start':
-        channels = _require(request, 'channels', int, optional=True)
-        controller.start(_require(request, 'packing', str, optional=True), 1 if channels is None else channels)
+        controller.start(_require(request, 'packing', str, optional=True),
+                         _require(request, 'channels', int, optional=True))
     elif op == 'stop':
         controller.stop()
     elif op == 'tune':
