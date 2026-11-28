@@ -274,10 +274,13 @@ private:
         };
     }
 
-    // `channels` 2: chains 0 and 1 of the band together (host/w1700k: start, channels).
-    Controller::Op start_op(unsigned channels = 1)
+    // `channels` 2: chains 0 and 1 of the band together (host/w1700k: start, channels). `named`:
+    // the number goes with the request also when it is 1, which a stream that runs takes as a
+    // switch to that many (host/w1700k Controller.start).
+    Controller::Op start_op(unsigned channels = 1, bool named = false)
     {
-        return {"start", channels == 2 ? ",\"channels\":2" : "", [this] { stream_.restart_run(); }, report("start")};
+        const std::string more = channels == 2 ? ",\"channels\":2" : named ? ",\"channels\":1" : "";
+        return {"start", more, [this] { stream_.restart_run(); }, report(named ? "switching channels" : "start")};
     }
 
     Controller::Op stop_op() { return {"stop", "", nullptr, report("stop")}; }
@@ -293,6 +296,19 @@ private:
             return;
         }
         controller_->submit({start_op(channels)});
+    }
+
+    // The running stream started again with `channels` channels (the page's Apply beside "Two
+    // channels"): one request, which the controller refuses before it stops anything where that
+    // many do not fit. A stream that is not running takes its channels with its start.
+    void receiver_channels(unsigned channels)
+    {
+        require_controller();
+        require_idle();
+        if (channels != 1 && channels != 2) throw std::runtime_error("channels must be 1 or 2");
+        if (!streaming_) throw std::runtime_error("no stream is running: its channels are chosen with its start");
+        if (channels == stream_channels_) return;
+        controller_->submit({start_op(channels, true)});
     }
 
     // One `set` message may carry several groups of settings, applied in this order; the first
@@ -545,6 +561,8 @@ private:
                 receiver_set(m);
             } else if (type == "run") {
                 receiver_run(m.boolean_or("on", !streaming_), unsigned(m.number_or("channels", 1)));
+            } else if (type == "channels") {
+                receiver_channels(unsigned(m.number_or("channels", 0)));
             } else if (type == "fft") {
                 SpectrumSettings s = engine_.settings();
                 s.size = unsigned(m.number_or("size", s.size));

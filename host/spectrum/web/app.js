@@ -1362,12 +1362,8 @@ function showReceiver(s) {
         showGainOutputs();
     }
     showConfigNote();
-    // A running stream shows what it is; a stopped one, what the next start asks for.
     const two = r?.channels === 2;
-    if (streaming()) showValue($('two-channels'), two);
-    $('two-channels').disabled = streaming();
-    $('channels-note').textContent = two ? 'The stream is of two channels: chains 0 and 1, one gain on both.'
-        : streaming() && $('two-channels').checked ? '' : !streaming() && $('two-channels').checked ? 'Applies from the next start.' : '';
+    showChannels();
     $('fft-channel-row').hidden = !two;
     $('flatten-note').textContent = !r?.flatten ? ''
         : r.flatten_active ? 'The stream is corrected: the decimation\'s roll-off is divided out of the samples.'
@@ -1388,6 +1384,35 @@ function showReceiver(s) {
     note.textContent = parts.join(' ');
     note.classList.toggle('bad', bad);
 }
+
+// "Two channels". A stopped stream takes what is ticked with its start. A running one shows what
+// it has; ticking the other is a draft (channelsDraft) that Apply sends, since it stops the stream
+// and starts it again, about a second without samples: nothing is lost to a slip of the pointer.
+let channelsDraft = null;   // the number ticked for a running stream and not applied yet, or null
+function showChannels() {
+    const two = status?.receiver?.channels === 2, box = $('two-channels');
+    if (!streaming()) channelsDraft = null;
+    else if (channelsDraft === (two ? 2 : 1)) channelsDraft = null;      // applied: the stream has it now
+    if (streaming() && channelsDraft === null) showValue(box, two);
+    const pending = streaming() && channelsDraft !== null;
+    $('apply-channels').hidden = !pending;
+    $('apply-channels').classList.toggle('changed', pending);
+    $('channels-note').textContent =
+        pending ? `Not applied yet: Apply stops the stream and starts it again with ${channelsDraft === 2 ? 'two channels' : 'one channel'}.`
+        : two ? 'The stream is of two channels: chains 0 and 1, one gain on both.'
+        : !streaming() && box.checked ? 'Applies from the next start.' : '';
+}
+$('two-channels').addEventListener('change', () => {
+    if (streaming()) {
+        const has = status?.receiver?.channels === 2 ? 2 : 1, ticked = $('two-channels').checked ? 2 : 1;
+        channelsDraft = ticked === has ? null : ticked;
+    }
+    showChannels();
+});
+$('apply-channels').addEventListener('click', () => {
+    if (channelsDraft === null) return;
+    if (!send({t: 'channels', channels: channelsDraft})) toast('Not connected.', 'bad');
+});
 
 function enableControls() {
     const live = link.state === 'live', idle = receiverReady() && !busy();

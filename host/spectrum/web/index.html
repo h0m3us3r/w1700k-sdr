@@ -53,7 +53,8 @@
       <div class="row check"><label title="The filter is as wide as the sample rate, on every band. It is what keeps signals 320 MHz away from folding onto the band: the wider it is than the rate needs, the stronger those ghosts (about 19 dB down at 320 MHz, 32 at 160, 45 at 80). Choosing a width by hand unticks this"><input id="filter-follow" type="checkbox"> Follow the sample rate</label></div>
       <div class="row check"><label title="Divides the decimation's roll-off out of the IQ stream itself (w1700k-stream), for every consumer; it applies where the filter is as wide as the sample rate, and not at 640/2, which is flat already"><input id="flatten" type="checkbox"> Flatten the passband</label></div>
       <p class="note" id="flatten-note"></p>
-      <div class="row check"><label title="Chains 0 and 1 of the band, sampled at the same instants, each at the sample rate (up to 160 Msps). It applies from the next start; both chains then get one fixed gain."><input id="two-channels" type="checkbox"> Two channels</label></div>
+      <div class="row check"><label title="Chains 0 and 1 of the band, sampled at the same instants, each at the sample rate (up to 160 Msps). A stopped stream takes it with its start; a running one is stopped and started again with it when you press Apply. Both chains then get one fixed gain."><input id="two-channels" type="checkbox"> Two channels</label>
+        <button id="apply-channels" type="button" hidden title="Stops the stream and starts it again with the channels ticked (about a second without samples)">Apply</button></div>
       <p class="note" id="channels-note"></p>
       <div class="row check"><label><input id="agc" type="checkbox"> Automatic gain control</label></div>
       <div class="row slider"><label for="lna" title="Low-noise amplifier, about 6 dB a step">LNA</label><input id="lna" type="range" min="0" max="4" step="1" value="2"><output for="lna" class="wide"></output></div>
