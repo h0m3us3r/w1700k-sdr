@@ -90,6 +90,20 @@ void IqSums::add(const int16_t *iq, unsigned count)
     sii += aa;
     sqq += bb;
     siq += ab;
+    if (count) {  // the same about this add's own means
+        const double m = double(count), da = double(a), db = double(b);
+        const double ci = double(aa) - da * da / m, cq = double(bb) - db * db / m, cx = double(ab) - da * db / m;
+        cii += ci;
+        cqq += cq;
+        ciq += cx;
+        cii_cii += ci * ci;
+        cqq_cqq += cq * cq;
+        ciq_ciq += cx * cx;
+        cii_cqq += ci * cq;
+        cii_ciq += ci * cx;
+        cqq_ciq += cq * cx;
+        ++parts;
+    }
 }
 
 void IqSums::add(const IqSums &o)
@@ -100,6 +114,16 @@ void IqSums::add(const IqSums &o)
     sii += o.sii;
     sqq += o.sqq;
     siq += o.siq;
+    cii += o.cii;
+    cqq += o.cqq;
+    ciq += o.ciq;
+    cii_cii += o.cii_cii;
+    cqq_cqq += o.cqq_cqq;
+    ciq_ciq += o.ciq_ciq;
+    cii_cqq += o.cii_cqq;
+    cii_ciq += o.cii_ciq;
+    cqq_ciq += o.cqq_ciq;
+    parts += o.parts;
     for (unsigned k = 0; k < kBins; ++k) spec[k] += o.spec[k];
     frames += o.frames;
 }
@@ -194,12 +218,41 @@ bool IqEstimator::estimate(const IqSums &s, IqParams *out)
     return true;
 }
 
+bool IqEstimator::measure(const IqSums &s, Measure *out)
+{
+    if (s.parts < 2 || !(s.cii > 1e-3) || !(s.cqq > 1e-3)) return false;
+    const double A = s.cii, cross = -s.ciq / A, rest = s.cqq - s.ciq * s.ciq / A;
+    if (!(rest > 0)) return false;
+    const double g2 = A / rest, gain = std::sqrt(g2);
+    if (!(gain >= kGainMin && gain <= kGainMax) || std::fabs(cross) > kCrossMax) return false;
+    // A ratio of sums over the slots has, to first order, the error of the sum of its residuals:
+    // for the cross term e = ciq + cross cii, for the squared gain e = cii - gain^2 (cqq + 2 cross ciq
+    // + cross^2 cii), each a weighting w of a slot's (cii, cqq, ciq), whose squares sum to w' M w.
+    auto spread = [&](double wi, double wq, double wx) {
+        const double v = wi * wi * s.cii_cii + wq * wq * s.cqq_cqq + wx * wx * s.ciq_ciq +
+                         2 * (wi * wq * s.cii_cqq + wi * wx * s.cii_ciq + wq * wx * s.cqq_ciq);
+        return std::sqrt(std::max(v, 0.0) * double(s.parts) / double(s.parts - 1));
+    };
+    // The scatter of a handful of slots says little (four that carry the power agree by chance now and then), so the
+    // error is never taken for less than what as many slots of white noise would leave: one over the root of the
+    // samples in the slots that count, their number being the power's participation (sum^2 / sum of squares).
+    const double counting = A * A / s.cii_cii, least = 1 / std::sqrt(counting * double(s.n) / double(s.parts));
+    out->gain = gain;
+    out->cross = cross;
+    out->cross_error = std::max(spread(cross, 0, 1) / A, least);
+    out->gain_error = std::max(gain * spread(1 - g2 * cross * cross, -g2, -2 * g2 * cross) / (2 * A), least);
+    return true;
+}
+
 void IqEstimator::reset()
 {
     std::lock_guard<std::mutex> lock(mutex_);
     acc_ = IqSums();
     params_ = IqParams();
-    estimates_ = imbalance_estimates_ = 0;
+    gain_ = 1;
+    cross_ = gain_var_ = cross_var_ = 0;
+    odd_ = 0;
+    estimates_ = imbalance_estimates_ = restarts_ = 0;
 }
 
 IqParams IqEstimator::params() const
@@ -220,22 +273,61 @@ uint64_t IqEstimator::imbalance_estimates() const
     return imbalance_estimates_;
 }
 
+uint64_t IqEstimator::restarts() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return restarts_;
+}
+
 void IqEstimator::add(const IqSums &s)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     acc_.add(s);
     if (acc_.n < kSamples) return;
     IqParams e;
+    Measure m;
     if (estimate(acc_, &e)) {
-        float w = estimates_ ? float(kWeight) : 1.0f;
+        const float w = estimates_ ? float(kWeight) : 1.0f;
         params_.dc_i += w * (e.dc_i - params_.dc_i);
         params_.dc_q += w * (e.dc_q - params_.dc_q);
         ++estimates_;
-        if (!acc_.frames || acc_.signal()) {   // the imbalance only from a signal (IqSums::signal)
-            w = imbalance_estimates_ ? float(kWeight) : 1.0f;
-            params_.gain += w * (e.gain - params_.gain);
-            params_.cross += w * (e.cross - params_.cross);
-            ++imbalance_estimates_;
+        // the imbalance only from a signal (IqSums::signal), by what the estimate's own errors allow
+        if ((!acc_.frames || acc_.signal()) && measure(acc_, &m)) {
+            const double rg = kErrorScale * m.gain_error, rc = kErrorScale * m.cross_error;
+            const double gain_r = rg * rg + kErrorFloor * kErrorFloor, cross_r = rc * rc + kErrorFloor * kErrorFloor;
+            auto start = [&] {
+                gain_ = m.gain;
+                cross_ = m.cross;
+                gain_var_ = gain_r;
+                cross_var_ = cross_r;
+                odd_ = 0;
+            };
+            if (!imbalance_estimates_) {
+                start();
+                ++imbalance_estimates_;
+            } else {
+                gain_var_ += kDrift * kDrift;
+                cross_var_ += kDrift * kDrift;
+                const double dg = m.gain - gain_, dc = m.cross - cross_;
+                const double sg = gain_var_ + gain_r, sc = cross_var_ + cross_r;
+                if (dg * dg / sg + dc * dc / sc > kOdd) {
+                    if (++odd_ >= 2) {  // twice in a row: the imbalance is another now
+                        start();
+                        ++restarts_;
+                        ++imbalance_estimates_;
+                    }
+                } else {
+                    odd_ = 0;
+                    const double kg = gain_var_ / sg, kc = cross_var_ / sc;
+                    gain_ += kg * dg;
+                    cross_ += kc * dc;
+                    gain_var_ *= 1 - kg;
+                    cross_var_ *= 1 - kc;
+                    ++imbalance_estimates_;
+                }
+            }
+            params_.gain = float(gain_);
+            params_.cross = float(cross_);
         }
     }
     acc_ = IqSums();

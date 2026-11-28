@@ -248,11 +248,18 @@ covariance of I and Q, and makes Q orthogonal to I and of I's power (a Gram-Schm
 offsets are taken from every estimate; the gain and the cross term only from one in which a
 signal stands out of the noise (the strongest bin of a 512-point spectrum, taken now and then,
 at least 10 dB over the median bin): the receiver's own noise, at the lowest gains made mostly in
-the two baseband chains apart, does not carry the RF path's imbalance. Each estimate counts a
-quarter towards the parameters in use, so they settle in about 0.1 s at 160 Msps (0.4 s at 40)
-and follow a change of gain or LO as quickly. A new run starts from no correction. The header
-reports what applies (`iq_active`) and the parameters per channel (`iq_dc_i_milli`,
-`iq_dc_q_milli`, `iq_gain_ppb`, `iq_cross_ppb`, `iq_estimates`, `iq_imbalance_estimates`).
+the two baseband chains apart, does not carry the RF path's imbalance. The offsets take a quarter
+of each estimate, so they settle in about 0.1 s at 160 Msps (0.4 s at 40). The gain and the cross
+term take of each estimate what its own uncertainty allows: its standard errors are worked out
+from the scatter of its slots (and never taken for less than the slots that carry the power
+would leave were they white noise), and it is folded in as a Kalman step. On a steady signal
+that is nearly all of it; on a band where a few frames carry most of an estimate's power it is
+little, since single estimates there scatter by tens of thousandths (below). An estimate far
+outside what the errors allow is left out, and a second one in a row is believed: a retune, a
+gain change or another signal is followed within two or three estimates. A new run starts from
+no correction. The header reports what applies (`iq_active`) and the parameters per channel
+(`iq_dc_i_milli`, `iq_dc_q_milli`, `iq_gain_ppb`, `iq_cross_ppb`, `iq_estimates`,
+`iq_imbalance_estimates`, `iq_imbalance_restarts`).
 `iq_correct` 0 (or `--iq-correct off`) gives the samples as the radio made them.
 
 What it does and does not do, measured on that unit (a tone at a dozen offsets over +-68 MHz from
@@ -288,6 +295,16 @@ and within 3 counts with it (they wander by about that much from one estimate to
   an estimate of the imbalance from noise alone is the noise's, at the lowest gain the baseband's
   own, and was measured to leave a weak signal's image worse than none (6 GHz radio, LNA 0 /
   filter 0: -37.6 against -41.5 dBc; at LNA 2 / filter 9 -32.9 against -38.3), so it is not used.
+- **A band of bursts.** On a W1701K's 2.4 GHz radio at 40 Msps, on air, two thirds to four fifths
+  of an estimate's power lay in 1 % of its slots (a few Wi-Fi frames), and single estimates read
+  gain errors of -55 to +88 thousandths where the receiver's own imbalance was 3. Counting a
+  quarter of each, as the correction first did, made the image worse than none there: -39.6 to
+  -53.5 dBc in five runs against -53.9 to -70.6 without. Folded in by their errors: -55.0 to
+  -69.1 dBc in five runs (-65.2 without, the same hour), and no estimate started the parameters
+  over. Replayed on 12 s of raw samples against slots the estimate did not see, the parameters'
+  own error was a median -62 dBc and at worst -58 (a quarter of each: -50 and -34); a change of
+  imbalance of 30 and 20 thousandths put into the same samples was followed within 6 estimates,
+  one of 5 and 5 within 8.
 - **It removes a signal exactly at the LO**, as any DC correction does (within about a hertz).
 - **Cost**: about a quarter of a core at 160 Msps on an Intel N350, 1.5 to 1.7 ns a sample: on
   the live stream the service took 1.14 of a core with the correction against 0.87 without (five

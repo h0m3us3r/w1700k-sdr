@@ -231,6 +231,7 @@ void Publisher::report()
     store(&out_->last_any_ns, uint64_t(s.last_any * 1e9));
     store(&out_->iq_estimates, iq_[0].estimates());
     store(&out_->iq_imbalance_estimates, iq_[0].imbalance_estimates());
+    store(&out_->iq_imbalance_restarts, iq_[0].restarts());
     for (unsigned c = 0; c < W1700K_STREAM_MAX_CHANNELS; ++c) {
         const IqParams p = iq_[c].params();
         store(&out_->iq_dc_i_milli[c], uint64_t(int64_t(std::lround(double(p.dc_i) * 1e3))));
