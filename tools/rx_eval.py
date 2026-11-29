@@ -41,7 +41,12 @@ say what it is set to):
   Spectral purity. A 50-ohm terminator on the input, the highest gain: `spurs`.
 
 Levels are in dBFS: 0 dBFS is a tone of the radio's full scale (8192 counts). A level in dBm needs
-a generator: `nf` reports the gain from dBm to dBFS it finds. The stream's own corrections change
+a generator: `nf` reports the gain from dBm to dBFS it finds. --seconds is how much signal is
+measured, not how long it takes: up to 40 Msps a measurement keeps up with the stream, above that
+it takes the newest block each time and passes over what came meanwhile (2 s of a 160 Msps stream:
+about 25 s on an 8-core arm64 host). On antennas the readings move with what is on the air (the
+noise beside a channel by half a dB to 3 dB from one second to the next on a 5 GHz band): the
+report's figures are for a generator or a terminator on the input. The stream's own corrections change
 what is measured (the roll-off correction the level away from the LO, the DC and I/Q correction
 the image and the LO's line): each record says whether they were on. A stream must be running and
 w1700k-stream serving it on this host. Needs numpy.
