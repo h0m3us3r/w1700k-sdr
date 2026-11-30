@@ -136,21 +136,18 @@ def _free_index(bitmap_lo, bitmap_hi):
 def _assemble(source, defines):
     """Assemble a hook body to raw bytes. llvm-objcopy applies no relocations, so a relocation
     left in the object would reach the MCU as a branch to itself: refuse any."""
-    tools = {t: shutil.which(t) for t in ('clang', 'llvm-objcopy', 'llvm-readobj')}
-    missing = [t for t, path in tools.items() if not path]
-    if missing:
-        raise SystemExit('the ROM patch build needs ' + ', '.join(missing))
+    import toolchain
+    tools = toolchain.find_tools(('clang', 'llvm-objcopy'))
+    asm_flags = toolchain.adapt_cflags(['--target=riscv32', '-march=rv32imc', '-mno-relax'], tools['zig'])
     with tempfile.TemporaryDirectory() as tmp:
         obj, raw = Path(tmp, 'hook.o'), Path(tmp, 'hook.bin')
-        subprocess.run([tools['clang'], '--target=riscv32', '-march=rv32imc', '-mno-relax',
+        subprocess.run([*tools['clang'], *asm_flags,
                         '-x', 'assembler-with-cpp', *[f'-D{k}={v}' for k, v in defines.items()],
                         '-c', str(HERE / source), '-o', str(obj)], check=True)
-        relocs = subprocess.run([tools['llvm-readobj'], '--relocations', str(obj)],
-                                check=True, capture_output=True, text=True).stdout
-        if '.rela.text' in relocs or '.rel.text' in relocs:
+        if toolchain.has_text_relocations(obj.read_bytes()):
             raise SystemExit(f'{source}: relocations against .text; keep every address an '
                              'assembled-in constant')
-        subprocess.run([tools['llvm-objcopy'], '-O', 'binary', '--only-section=.text', str(obj), str(raw)],
+        subprocess.run([*tools['llvm-objcopy'], '-O', 'binary', '-j', '.text', str(obj), str(raw)],
                        check=True)
         code = raw.read_bytes()
     if not code or len(code) > CODE_LIMIT:
