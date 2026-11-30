@@ -2,5 +2,8 @@
 ::sysinit:/etc/init.d/rcS
 console::respawn:/bin/sh
 ::respawn:/usr/sbin/w1700k-keyslot serve
+# DHCP on the IQ export port (10.77.0.1) and management port (192.168.1.1).
+::respawn:/usr/sbin/w1700k-dhcp
+::respawn:/usr/sbin/w1700k-dhcp serve mgmt
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/bin/umount -a -r

@@ -75,6 +75,10 @@ class Unit:
                                                                  else 'serial-only'),
                 ('staged', self.staged), ('previous', self.previous), ('tried', self.tried), ('failed', self.failed)))
         if verb == 'stage':
+            self.no_rollback = False
+            if arguments and arguments[0] == '--no-rollback':
+                self.no_rollback = True
+                arguments = arguments[1:]
             path, digest = arguments
             moved = self.files.get(path + '.part')
             if moved is not None:
@@ -136,12 +140,20 @@ class Remote(unittest.TestCase):
         unit = Unit()
         self.assertEqual(self.run_update(unit), 0)
         self.assertEqual((unit.running, unit.staged), (self.new, ''))
+        self.assertFalse(unit.no_rollback)
         self.assertEqual(self.verbs(unit),
                          ['status', 'cat', 'stage', 'reboot', '/usr/sbin/verify-storage', 'status', 'confirm'],
                          'the storage check before anything opens durable storage again')
         self.assertIn('runs and is confirmed', self.said())
         unit.reboot()
         self.assertEqual((unit.running, unit.tried), (self.new, ''), 'and it stays')
+
+    def test_no_rollback_stages_without_keeping_rootfs_old(self):
+        unit = Unit()
+        self.assertEqual(self.run_update(unit, no_rollback=True), 0)
+        self.assertTrue(unit.no_rollback)
+        self.assertEqual((unit.running, unit.staged), (self.new, ''))
+        self.assertIn('--no-rollback', self.said())
 
     def test_a_root_with_no_login_key_goes_to_a_unit_that_has_its_own_key(self):
         unit = Unit()
@@ -427,6 +439,11 @@ class JointUnit:
                 ('second_loader', self.second), ('loader_staged', self.lstaged), ('loader_tried', self.ltried),
                 ('loader_booted', self.lbooted), ('loader_failed', self.lfailed)))
         if verb in ('stage', 'stage-loader'):
+            if verb == 'stage':
+                self.no_rollback = False
+                if arguments and arguments[0] == '--no-rollback':
+                    self.no_rollback = True
+                    arguments = arguments[1:]
             path, digest = arguments
             self.files[path] = self.files.get(path + '.part', self.files.get(path))
             assert hashlib.sha256(self.files[path]).hexdigest() == digest
@@ -585,6 +602,13 @@ class RemoteJoint(unittest.TestCase):
         unit = JointUnit(loader_takes=False)
         with self.assertRaisesRegex(StepFailed, 'the new loader did not start'):
             self.run_update(unit)
+
+    def test_joint_no_rollback_passes_flag_to_rootfs_stage_only(self):
+        unit = JointUnit()
+        self.assertEqual(self.run_update(unit, no_rollback=True), 0)
+        self.assertTrue(unit.no_rollback)
+        self.assertEqual((unit.running, unit.second), (self.root, self.loader))
+        self.assertIn('--no-rollback', self.said())
 
 
 if __name__ == '__main__':

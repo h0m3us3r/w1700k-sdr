@@ -16,6 +16,7 @@ against exactly that key, and the line to keep is printed.
 import base64
 import binascii
 import hashlib
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -160,7 +161,7 @@ def login(address, host_line, key_path, run=subprocess.run):
         known = Path(temporary) / 'known_hosts'
         known.write_text(host_line + '\n')
         command = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', f'UserKnownHostsFile={known}',
-                   '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'StrictHostKeyChecking=yes']
+                   '-o', f'GlobalKnownHostsFile={os.devnull}', '-o', 'StrictHostKeyChecking=yes']
         private = Path(str(key_path)[:-4]) if str(key_path).endswith('.pub') else None
         if private is not None and private.is_file():
             command += ['-o', 'IdentitiesOnly=yes', '-i', str(private)]

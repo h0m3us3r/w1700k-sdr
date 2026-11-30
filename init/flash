@@ -12,6 +12,7 @@
     init/flash --fit               # FIT only
     init/flash --rootfs            # the unit's root only
     init/flash --rootfs --ssh      # the same over the network alone, no serial console
+    init/flash --rootfs --ssh --no-rollback  # omit rootfs.old backup (W25N04LV)
     init/flash --loader            # our U-Boot in the loader partition (the one stock boots)
     init/flash --loader --ssh      # a newer U-Boot over the network alone: beside the first,
                                    # which starts it, and removes it again if it is not confirmed
@@ -21,7 +22,7 @@
     init/flash --recovery          # boot the recovery system from RAM; writes nothing
     init/flash --detect-only       # report where the unit is; transmits one Ctrl-C
 
-Run `make` first. See init/README.md.
+Run `uv run build.py` first. See docs/platform-and-firmware.md.
 """
 import argparse
 from pathlib import Path
@@ -65,6 +66,9 @@ def main():
     parser.add_argument('--no-login-key', action='store_true',
                         help='build no login key into the root: the unit takes its key from its '
                              'reset button alone (init/key)')
+    parser.add_argument('--no-rollback', action='store_true',
+                        help='with --ssh or --bundle: stage rootfs.new without keeping a rootfs.old '
+                             'rollback copy in durable storage (needed on W25N04LV 256 KiB-block NAND)')
     args = parser.parse_args()
     targets = (args.system, args.fit, args.rootfs, args.loader, args.durable)
     if args.bundle and (args.ssh or args.recovery or args.detect_only or args.no_boot or any(targets)):
@@ -79,18 +83,21 @@ def main():
     if args.ssh and (not (args.rootfs or args.loader) or args.system or args.fit or args.durable
                      or args.detect_only or args.no_boot):
         parser.error('--ssh updates the root or the loader: use it with --rootfs, --loader or both')
+    if args.no_rollback and not (args.bundle or (args.ssh and args.rootfs)):
+        parser.error('--no-rollback applies only to network rootfs updates (--rootfs --ssh, --ssh, or --bundle)')
     settings = session.settings_from(args)
     try:
         if args.detect_only:
             return update.detect(settings)
         if args.bundle or (args.ssh and args.loader and args.rootfs):
             return remote.run_joint(settings, args.unit, authorized_key=args.authorized_key,
-                                    bundle_path=args.bundle, no_login_key=args.no_login_key)
+                                    bundle_path=args.bundle, no_login_key=args.no_login_key,
+                                    no_rollback=args.no_rollback)
         if args.ssh and args.loader:
             return remote.run_loader(settings, args.unit, authorized_key=args.authorized_key)
         if args.ssh:
             return remote.run(settings, args.unit, authorized_key=args.authorized_key,
-                              no_login_key=args.no_login_key)
+                              no_login_key=args.no_login_key, no_rollback=args.no_rollback)
         return update.run(settings, args.unit, fit=args.fit or args.system,
                           rootfs=args.rootfs or args.system, durable=args.durable,
                           loader=args.loader, recovery=args.recovery,

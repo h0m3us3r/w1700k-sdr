@@ -77,6 +77,8 @@ def run(settings, output=None):
         console, log = session.console, session.log
         unit.to_stock(console, log, unit.identify(console, log), fresh=True)
         print('rawdump: booting the write-free dumper')
+        if settings.stock_transport == 'tftp':
+            session.wait_for_tftp('tftp-stock')
         stock.stage(console, log, settings, config.DUMPER, session.served)
         stock.boot(console, 'dumper')
         listing = backup.list_chip(console, log)
@@ -106,6 +108,7 @@ def run(settings, output=None):
         if output.exists():
             raise StepFailed(f'{output} exists; a raw dump is never overwritten')
         dump_bytes = size + size // page * oob
+        session.wait_for_tftp('tftp-transfer')
         backup.set_network(console, settings)
         print(f'  reading all {dump_bytes >> 20} MiB raw, ECC off (about two minutes, silent)')
         text = console.must_run(f'mtd read.raw.oob.dontskipbad spi-nand0 {BUFFER:#x} 0 '

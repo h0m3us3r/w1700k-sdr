@@ -88,6 +88,8 @@ def boot_restorer(session, state):
     Stock's own boot is seen, for the vendor pool it reports."""
     console, log = session.console, session.log
     unit.to_stock(console, log, state, fresh=True)
+    if session.settings.stock_transport == 'tftp':
+        session.wait_for_tftp('tftp-stock')
     stock.stage(console, log, session.settings, RESTORER, session.served)
     stock.boot(console, 'restorer')
     log.event('transition', frm='stock', to='restorer')
@@ -140,6 +142,7 @@ def choose_backup(settings, serial, backup_path=None, expected=None, force=False
 
 def load_backup(session, backup_path, digest):
     """The backup, gzip-compressed over TFTP, unpacked into BUFFER and checked."""
+    session.wait_for_tftp('tftp-transfer')
     console, size = session.console, backup.DUMP_BYTES
     packed = gzip.compress(backup_path.read_bytes(), 6, mtime=0)
     (session.served / PACKED_NAME).write_bytes(packed)

@@ -8,15 +8,20 @@ RUN/tx.fifo hands the console to the operator for the rest of the run.
 
 Driving a port requires pyserial.
 """
-import fcntl
 import os
 from pathlib import Path
 import re
 import secrets
 import select
-import termios
+import sys
 import threading
 import time
+
+try:
+    import fcntl
+    import termios
+except ImportError:                             # Windows has neither; Win32 CreateFile is exclusive
+    fcntl = termios = None
 
 
 MAX_RX = 16 * 1024 * 1024
@@ -305,16 +310,20 @@ class ConsoleSession:
     def open(self):
         import serial                       # pyserial, needed only to drive a port
         self.raw = (self.dir / 'rx.bin').open('xb', buffering=0)
-        os.mkfifo(self.fifo, 0o600)
-        self.control = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK)
-        uart = serial.Serial(port=None, baudrate=self.baud, timeout=0,
-                            write_timeout=1, exclusive=True,
-                            xonxoff=False, rtscts=False, dsrdtr=False)
+        use_select = sys.platform != 'win32' and hasattr(os, 'mkfifo')
+        if use_select:
+            os.mkfifo(self.fifo, 0o600)
+            self.control = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK)
+        uart = serial.Serial(port=None, baudrate=self.baud,
+                             timeout=0 if use_select else KEY_INTERVAL,
+                             write_timeout=1, exclusive=True,
+                             xonxoff=False, rtscts=False, dsrdtr=False)
         uart.dtr = False
         uart.rts = False
         uart.port = self.device
         uart.open()
-        fcntl.ioctl(uart.fileno(), termios.TIOCEXCL)
+        if fcntl is not None and termios is not None and hasattr(termios, 'TIOCEXCL'):
+            fcntl.ioctl(uart.fileno(), termios.TIOCEXCL)
         self.uart = uart
         self.arm()
         self.event('armed', device=self.device, baud=self.baud, pid=os.getpid(),
@@ -341,33 +350,45 @@ class ConsoleSession:
                 self.event('console_close_error', message=str(exc))
 
     # -- the reader thread --------------------------------------------------
+    def _record_rx(self, data, now):
+        self.raw.write(data)
+        offset = self.count
+        self.count += len(data)
+        self.event('rx', offset=offset, bytes=len(data))
+        with self.changed:
+            self.buffer += data
+            self.last_rx = now
+            self.changed.notify_all()
+        self.catcher.receive(data, now)
+        if self.count >= self.max_rx:
+            raise RuntimeError(f'{self.max_rx} byte UART limit reached; '
+                               'start a new run')
+
     def _reader(self):
+        use_select = self.control is not None and sys.platform != 'win32' and hasattr(self.uart, 'fileno')
         try:
             while not self.stopping.is_set():
-                readable, _, _ = select.select([self.uart.fileno(), self.control],
-                                               [], [], KEY_INTERVAL)
-                now = time.monotonic()
-                if self.uart.fileno() in readable:
+                if use_select:
+                    readable, _, _ = select.select([self.uart.fileno(), self.control],
+                                                   [], [], KEY_INTERVAL)
+                    now = time.monotonic()
+                    if self.uart.fileno() in readable:
+                        data = self.uart.read(min(self.uart.in_waiting or 1, 4096))
+                        if not data:
+                            raise RuntimeError('UART disconnected or returned no data')
+                        self._record_rx(data, now)
+                    if self.control in readable:
+                        data = os.read(self.control, 4096)
+                        if data:
+                            self.catcher.manual()
+                            self._transmit(data, 'operator FIFO')
+                else:
+                    # Windows (no select() on serial handles): read() blocks up to
+                    # timeout=KEY_INTERVAL, returning b'' on a normal idle slice and
+                    # raising SerialException on disconnect.
                     data = self.uart.read(min(self.uart.in_waiting or 1, 4096))
-                    if not data:
-                        raise RuntimeError('UART disconnected or returned no data')
-                    self.raw.write(data)
-                    offset = self.count
-                    self.count += len(data)
-                    self.event('rx', offset=offset, bytes=len(data))
-                    with self.changed:
-                        self.buffer += data
-                        self.last_rx = now
-                        self.changed.notify_all()
-                    self.catcher.receive(data, now)
-                    if self.count >= self.max_rx:
-                        raise RuntimeError(f'{self.max_rx} byte UART limit reached; '
-                                           'start a new run')
-                if self.control in readable:
-                    data = os.read(self.control, 4096)
                     if data:
-                        self.catcher.manual()
-                        self._transmit(data, 'operator FIFO')
+                        self._record_rx(data, time.monotonic())
                 self.catcher.tick(time.monotonic())
         except Exception as exc:              # the flow must see this, not hang
             self.failure = exc
