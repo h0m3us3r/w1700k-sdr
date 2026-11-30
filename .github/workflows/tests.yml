@@ -5,13 +5,13 @@
 # is opened. A pull request from a fork runs it here as well; one from a branch of this repository
 # does not, since the push to that branch already has.
 #
-# What runs: `make check`, after building the two things the tests cannot do without, the radio
-# firmware and the host programs (seconds each). That is every test that needs no unit and no
-# full platform build. The tests that need the kernel, the root filesystem or the boot images
-# built skip here and say so: those builds take hours and gigabytes, and `make` then `make check`
-# on a development machine is where they run.
+# What runs: `python3 build.py check`, after building the two things the tests cannot do without,
+# the radio firmware and the host programs (seconds each). That is every test that needs no unit
+# and no full platform build. The tests that need the kernel, the root filesystem or the boot images
+# built skip here and say so: those builds take hours and gigabytes, and `uv run build.py` then
+# `uv run build.py check` on a development machine is where they run.
 #
-# The page `make check` writes, every test with its outcome, time and reason if skipped, is kept
+# The page `build.py check` writes, every test with its outcome, time and reason if skipped, is kept
 # with each run as an artifact.
 #
 # What runs here that is not this repository's is named exactly: each action by the commit its
@@ -59,13 +59,13 @@ jobs:
           python3 -m pip install --require-hashes -r .github/requirements.txt
 
       - name: Build the firmware and the host programs
-        run: make firmware host
+        run: python3 build.py --native firmware host
 
       - name: Run the tests
         id: check
         run: |
           set -o pipefail
-          make check 2>&1 | tee check.log
+          python3 build.py --native check 2>&1 | tee check.log
       # GitHub lists jobs and steps, not tests. This puts the tests on the run's summary page: the
       # count, a line a module, the skipped ones with their reasons, the failed ones with what
       # they said; and each failed test as an annotation, which a pull request's checks show.
