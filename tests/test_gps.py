@@ -106,7 +106,7 @@ class Gps(unittest.TestCase):
         self.assertEqual(sorted(re.findall(r'"([^"]+)"', named)), without)
 
     def test_it_is_built_for_the_unit_and_put_in_its_root(self):
-        self.assertIn('gps:w1700k-gps-line', (ROOT / 'platform/linux/Makefile').read_text())
+        self.assertIn("'gps': 'w1700k-gps-line'", (ROOT / 'platform/linux/sdr.py').read_text())
         self.assertIn("'w1700k-gps-line'", (ROOT / 'platform/rootfs/build.py').read_text())
         self.assertTrue(os.access(COMMAND, os.X_OK))
 

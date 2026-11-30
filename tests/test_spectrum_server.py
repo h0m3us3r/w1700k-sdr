@@ -11,6 +11,7 @@ controller's state relabels the status and the frames, that no frame across a re
 mislabelled, and that a controller that dies is reported and restarted.
 """
 import base64
+import host_build
 import collections
 import fcntl
 import glob
@@ -50,8 +51,8 @@ DUMP_BEHIND = 64     # slices a snapshot ends short of the newest (serve.cpp)
 
 def build_problem():
     """Why the server cannot be built here, or None."""
-    if not shutil.which("make") or not shutil.which(os.environ.get("CXX", "c++")):
-        return "no make or C++ compiler"
+    if not shutil.which(os.environ.get("CXX", "c++")):
+        return "no C++ compiler"
     probe = subprocess.run([os.environ.get("CXX", "c++"), "-x", "c++", "-fsyntax-only", "-"],
                            input="#include <fftw3.h>\n#include <zlib.h>\n", text=True, capture_output=True)
     if probe.returncode:
@@ -434,10 +435,7 @@ class ServerFixture:
 class SpectrumServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for directory in (STREAM, SPECTRUM):
-            result = subprocess.run(["make", "-C", directory, "-j4"], capture_output=True, text=True)
-            if result.returncode:
-                raise AssertionError("build failed:\n" + result.stdout[-3000:] + result.stderr[-3000:])
+        host_build.build("stream", "spectrum")
 
     def controller(self, ws):
         return ws.status.get("controller") or {}
@@ -687,9 +685,7 @@ class WhoIsAnswered(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        result = subprocess.run(["make", "-C", SPECTRUM], capture_output=True, text=True)
-        if result.returncode:
-            raise AssertionError("build failed:\n" + result.stdout + result.stderr)
+        host_build.build("spectrum")
 
     def serve(self, *options, listen="127.0.0.1:0", token=None):
         """A passive server (no stream, no controller); its port, and what it said as it started."""
@@ -919,9 +915,7 @@ class PlansMeasuredApart(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        result = subprocess.run(["make", "-C", SPECTRUM], capture_output=True, text=True)
-        if result.returncode:
-            raise AssertionError("build failed:\n" + result.stdout + result.stderr)
+        host_build.build("spectrum")
 
     def setUp(self):
         self.cache = tempfile.mkdtemp()

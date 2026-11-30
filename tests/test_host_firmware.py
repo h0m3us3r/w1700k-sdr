@@ -62,7 +62,7 @@ class Manifest(unittest.TestCase):
 
     def test_missing_or_unreadable(self):
         with host_fake.temp_dir() as empty:
-            with self.assertRaisesRegex(firmware.FirmwareError, 'make -C firmware'):
+            with self.assertRaisesRegex(firmware.FirmwareError, 'uv run build.py firmware'):
                 firmware.load(empty)
         (self.dir / 'firmware.json').write_text('{')
         with self.assertRaises(firmware.FirmwareError):

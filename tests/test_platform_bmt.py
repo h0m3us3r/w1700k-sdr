@@ -10,7 +10,7 @@ host and drive them:
 * the table-writing and transaction code, with the C harnesses in
   platform/bmt/tests (needs OpenSSL's libcrypto headers);
 * the U-Boot and Linux bindings, together with the real UBI and SPI-NAND
-  functions extracted from the prepared U-Boot and Linux trees (needs `make`
+  functions extracted from the prepared U-Boot and Linux trees (needs `uv run build.py`
   to have prepared them).
 """
 import ctypes
@@ -336,7 +336,7 @@ PREPARED = LINUX_SRC.is_dir() and UBOOT_SRC.is_dir()
 
 
 @unittest.skipUnless(CC and LIBCRYPTO and PREPARED,
-                     'needs a host C compiler, OpenSSL headers and the trees `make` prepares')
+                     'needs a host C compiler, OpenSSL headers and the trees `uv run build.py` prepares')
 class Bindings(unittest.TestCase):
     """The U-Boot and Linux MTD bindings, driven through fault-injecting NAND callbacks.
 
@@ -415,7 +415,7 @@ class Bindings(unittest.TestCase):
                            'CONFIG_AIROHA_SDR_BMT_WRITE')
 
 
-@unittest.skipUnless(CC and PREPARED, 'needs a host C compiler and the trees `make` prepares')
+@unittest.skipUnless(CC and PREPARED, 'needs a host C compiler and the trees `uv run build.py` prepares')
 class IoGuards(unittest.TestCase):
     """A NAND DMA error must reset the SoC, not release buffers the controller may
     still write; a NAND command whose completion is unknown must stop the caller.

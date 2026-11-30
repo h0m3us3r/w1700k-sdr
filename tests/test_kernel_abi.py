@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Driver ABI layout, the unit-side clients, and source hygiene."""
+import ast
 import json
 import re
 import subprocess
@@ -117,9 +118,9 @@ class KernelSourceTests(unittest.TestCase):
                             re.S).group(1).replace('\\', ' ').split()
         for obj in objects:
             self.assertTrue((SDR / obj.replace('.o', '.c')).is_file(), obj)
-        clients = re.search(r'SDR_CLIENTS := (.*?)\nmodule:',
-                            (ROOT / 'platform/linux/Makefile').read_text(), re.S).group(1)
-        pairs = dict(p.split(':') for p in clients.replace('\\', ' ').split())
+        # the unit-side build (platform/linux/sdr.py) names the same clients
+        clients = re.search(r'SDR_CLIENTS = (\{.*?\})', (ROOT / 'platform/linux/sdr.py').read_text(), re.S).group(1)
+        pairs = ast.literal_eval(clients)
         self.assertEqual(pairs, CLIENTS)
         self.assertFalse(set(pairs) & {o[:-2] for o in objects})
 

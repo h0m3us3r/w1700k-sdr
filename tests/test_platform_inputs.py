@@ -3,6 +3,7 @@
 from whichever of its addresses gives the pinned file and unpacked whole on every Python the
 project promises, a source checkout kept between builds, and the host tools built from a pinned
 source."""
+import contextlib
 import io
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest import mock
+import warnings
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'platform'))
@@ -142,7 +144,7 @@ class Download(unittest.TestCase):
                                 f'{name}: {address}')
 
 
-REAL_FILTER = tarfile.data_filter
+REAL_FILTER = getattr(tarfile, 'data_filter', None)
 
 
 def filter_of_3_10_12(member, path):
@@ -167,6 +169,91 @@ def filter_of_3_10_13(member, path):
 
 
 class Extract(unittest.TestCase):
+    """Source archives unpack on every Python the project runs on, including Pythons without
+    tarfile extraction filters (Debian 12's 3.11.2 in the build container)."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.dest = self.dir / 'src/thing'
+
+    def archive(self, members, name='thing-1.0.tar.xz'):
+        path = self.dir / name
+        with tarfile.open(path, 'w:xz') as tar:
+            for member, (kind, value, mode) in members.items():
+                info = tarfile.TarInfo(member)
+                info.type, info.mode, info.uid, info.gid, info.uname, info.gname = kind, mode, 0, 0, 'root', 'root'
+                if kind == tarfile.SYMTYPE:
+                    info.linkname = value
+                    tar.addfile(info)
+                elif kind == tarfile.DIRTYPE:
+                    tar.addfile(info)
+                else:
+                    info.size = len(value)
+                    tar.addfile(info, io.BytesIO(value))
+        return path
+
+    # as a release's archive is: one directory, everything in it, group-writable as `git archive` leaves it
+    TREE = {
+        'thing-1.0': (tarfile.DIRTYPE, None, 0o775),
+        'thing-1.0/Makefile': (tarfile.REGTYPE, b'all:\n\ttrue\n', 0o664),
+        'thing-1.0/scripts': (tarfile.DIRTYPE, None, 0o775),
+        'thing-1.0/scripts/run.sh': (tarfile.REGTYPE, b'#!/bin/sh\n', 0o775),
+        'thing-1.0/scripts/again': (tarfile.SYMTYPE, 'run.sh', 0o777),
+    }
+
+    def unpacked(self):
+        self.assertEqual(sorted(p.relative_to(self.dest).as_posix() for p in self.dest.rglob('*')),
+                         ['Makefile', 'scripts', 'scripts/again', 'scripts/run.sh'])
+        self.assertEqual((self.dest / 'Makefile').read_bytes(), b'all:\n\ttrue\n')
+        self.assertEqual((self.dest / 'scripts/again').read_bytes(), b'#!/bin/sh\n')
+        if sys.platform != 'win32':
+            self.assertTrue((self.dest / 'scripts/again').is_symlink())
+            self.assertTrue((self.dest / 'scripts/run.sh').stat().st_mode & 0o100, 'a script stays one')
+            self.assertFalse((self.dest / 'Makefile').stat().st_mode & 0o100)
+        self.assertEqual([p.name for p in self.dest.parent.iterdir()], ['thing'], 'nothing else is left there')
+
+    def test_its_one_directory_becomes_the_source_tree(self):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(fetch.extract(self.archive(self.TREE), self.dest), self.dest)
+        self.unpacked()
+        # with the filter where there is one, and where there is none that is said
+        self.assertEqual(fetch.EXTRACTION_FILTERS, hasattr(tarfile, 'data_filter'))
+        self.assertEqual('has no extraction filters' in said.getvalue(), not fetch.EXTRACTION_FILTERS)
+
+    def test_a_python_without_extraction_filters_unpacks_it_too(self):
+        # tarfile.extractall(filter=...) is a TypeError there. (Where there are filters, this is
+        # the other branch run all the same; tests under such a Python run it in earnest.)
+        said = io.StringIO()
+        with mock.patch.object(fetch, 'EXTRACTION_FILTERS', False), contextlib.redirect_stdout(said), \
+                warnings.catch_warnings():
+            warnings.simplefilter('ignore', DeprecationWarning)     # 3.12 and 3.13: "no filter was named"
+            fetch.extract(self.archive(self.TREE), self.dest)
+        self.unpacked()
+        self.assertIn('has no extraction filters: thing-1.0.tar.xz, the pinned file, is unpacked as it is', said.getvalue())
+
+    def test_an_archive_that_is_not_one_directory_is_refused(self):
+        for members in ({'one': (tarfile.DIRTYPE, None, 0o755), 'two': (tarfile.DIRTYPE, None, 0o755)},
+                        {'README': (tarfile.REGTYPE, b'x', 0o644)}):
+            with self.assertRaisesRegex(buildlib.BuildError, 'does not hold a single top-level directory'), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                fetch.extract(self.archive(members), self.dest)
+            self.assertEqual(list(self.dest.parent.iterdir()), [], 'nothing of it is kept')
+
+    @unittest.skipUnless(hasattr(tarfile, 'data_filter'), "this Python's tarfile has no extraction filters")
+    def test_where_there_are_filters_nothing_is_written_outside(self):
+        bad = self.archive({'thing-1.0': (tarfile.DIRTYPE, None, 0o755),
+                            'thing-1.0/../../outside': (tarfile.REGTYPE, b'x', 0o644)})
+        with self.assertRaises(tarfile.FilterError):
+            fetch.extract(bad, self.dest)
+        self.assertFalse((self.dir / 'outside').exists())
+        self.assertFalse((self.dir / 'src/outside').exists())
+        self.assertEqual(list(self.dest.parent.iterdir()), [])
+
+
+@unittest.skipUnless(hasattr(tarfile, 'data_filter'), "this Python's tarfile has no extraction filters")
+class ExtractLinks(unittest.TestCase):
     """A source archive is unpacked whole, links that climb within it included, by every Python:
     3.10.12 and 3.11.4 refuse such a link (issue 43: Linux's arch/arm64/tools/syscall_64.tbl, on
     Ubuntu 22.04), and nothing that leaves the archive is unpacked by any."""

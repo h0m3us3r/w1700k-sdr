@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """sdr-recv as a consumer of w1700k-stream: a fake export over loopback into the service, the
 recorder reading its shared memory. What it keeps, in order, and what it counts."""
+import host_build
 import json
 import os
 import shutil
@@ -27,10 +28,7 @@ class SdrRecvTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        for directory in (STREAM, RECV):
-            result = subprocess.run(["make", "-C", directory], capture_output=True, text=True)
-            if result.returncode:
-                raise AssertionError("build failed:\n" + result.stdout + result.stderr)
+        host_build.build("stream", "recv")
 
     def setUp(self):
         SdrRecvTest.counter += 1
@@ -146,10 +144,7 @@ class NotTheServicesRing(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        for directory in (STREAM, RECV):
-            result = subprocess.run(["make", "-C", directory], capture_output=True, text=True)
-            if result.returncode:
-                raise AssertionError("build failed:\n" + result.stdout + result.stderr)
+        host_build.build("stream", "recv")
 
     def setUp(self):
         self.name = "/w1700k-ftest-%d-%s" % (os.getpid(), self._testMethodName[-12:])
