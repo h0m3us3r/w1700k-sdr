@@ -4,21 +4,21 @@ This document consolidates the technical internals of the W1700K/W1700K2/XR1710G
 
 ---
 
-## 1. Build System (`Makefile`)
+## 1. Build System (`build.py`)
 
-`make` orchestrates all targets in dependency order with pinned SHA-256 upstream archives ([`platform/sources.json`](../platform/sources.json)):
+`uv run build.py` orchestrates all targets in dependency order with pinned SHA-256 upstream archives ([`platform/sources.json`](../platform/sources.json)). On macOS or Windows (or anywhere with `--docker`), Linux-only targets automatically run inside the Debian container defined by [`platform/docker/Dockerfile`](../platform/docker/Dockerfile) and copy built artifacts back into the checkout.
 
-| Target | Command / Script | Output |
+| Target | Script | Output |
 | --- | --- | --- |
 | `toolchain` | `platform/rootfs/build.py toolchain` | Buildroot musl cross-toolchain + host tools (`bison`, `flex`, `mtd-utils`) |
 | `linux` | `platform/linux/build.py` | Linux 6.18 `Image` + `an7581-w1700k-sdr.dtb` |
-| `sdr` | `make -C platform/linux module reader` | `w1700k_sdr.ko` and static `mt7996-*` / `w1700k-*` unit clients |
-| `firmware` | `make -C firmware` | `firmware/build/`: `w1700k_rom_patch.bin`, `w1700k_wm.bin`, `w1700k_dsp.bin`, `w1700k_wa.bin`, `firmware.json` |
+| `sdr` | `platform/linux/sdr.py` | `w1700k_sdr.ko` and static `mt7996-*` / `w1700k-*` unit clients |
+| `firmware` | `firmware/build.py` | `firmware/build/`: `w1700k_rom_patch.bin`, `w1700k_wm.bin`, `w1700k_dsp.bin`, `w1700k_wa.bin`, `firmware.json` |
 | `rootfs` | `platform/rootfs/build.py image` | `rootfs.squashfs` (128 KiB block zstd) |
 | `loader` | `platform/loader/build.py` | `w1700k-loader.itb` & `w1700k-loader-b.itb` |
 | `images` | `platform/images.py` | `w1700k-system.itb`, `w1700k-recovery.itb`, `rootfs.squashfs`, `durable-*.ubifs`, `w1700k-update.tar` |
 | `dumper` / `restorer` | `platform/{dumper,restorer}/build.py` | Write-free NAND dumper and stock restorer FIT images |
-| `host` | `make -C host/{stream,spectrum,recv,soapy}` | `w1700k-stream`, `w1700k-spectrum`, `sdr-recv`, `libw1700kSupport.so` |
+| `host` | `host/build.py` | `w1700k-stream`, `w1700k-spectrum`, `sdr-recv`, `libw1700kSupport.so` |
 | `check` / `sweep` / `bench` | `tools/{check_hw_names,test_report,unit_sweep,host_bench}.py` | Full unit test suite (`tests/build/report.html`), live unit sweep, and host stream benchmark |
 
 Build-time safety assertions reject dropped Kconfig options, mismatched DTS wiring/partitions, OpenWrt's `mtk_bmt` (which corrupts vendor tables), NAND write paths linked into `dumper`, `bmtdetach` in any writable stage, or oversized images.
@@ -132,7 +132,7 @@ GPL-2.0-only driver (`w1700k_sdr.ko`, ABI in `include/uapi/w1700k_sdr.h`) bindin
 
 ### Static Unit Clients & Streaming Modes
 
-Compiled statically against musl (`make -C platform/linux reader`) and installed in `/usr/sbin/`:
+Compiled statically against musl (`uv run platform/linux/sdr.py clients`) and installed in `/usr/sbin/`:
 
 - `mt7996-probe`, `mt7996-download`, `mt7996-ctl` (`--serve` line-oriented JSON mode), `mt7996-stream`
 - `w1700k-led` (50 FPS front status LED daemon), `w1700k-key`, `w1700k-gps-line`, `w1700k-efr32-line`, `w1700k-port-link`
@@ -175,4 +175,4 @@ Plain-C, dependency-free register datasheet headers shared by firmware, kernel d
 - **MT7996 (`include/hw/mt7996/`):** `host.h`, `wfdma.h`, `conn.h`, `mac.h`, `secure.h`, `mcu_cmd.h`, `fw_format.h`, `mcu_map.h`, `mcu_irq.h`, `mcu_dic.h`, `mcu_periph.h`, `mcu_dma.h`, `rom_patch.h`, `probe_page.h`, `dsp.h`, `icap.h`, `cap_route.h`, `dfe.h`, `spectrum_cmd.h`, `capture_setup.h`, `iq_format.h`, `iq_reduce.h`, `phy.h`, `phy_map.h`, `phy_init.h`, `phy_chan.h`, `phy_cal.h`.
 - **RF A-Dies (`include/hw/adie/`):** `adie.h`, `sx.h`, `rfmodes.h`, `mt7976.h` (2.4 GHz), `mt7977.h` (5/6 GHz), `rfinit.h`, `rfchan.h`, `sxchan.h`, `dcoc.h`, `adie_init.h`.
 - **AN7581 SoC (`include/hw/an7581/`):** `memmap.h`, `scu.h`, `pcie.h`, `eth.h`, `npu.h`, `snfi.h`, `w1700k_board.h`, `xr1710g_board.h`.
-- **Conventions:** `<CHIP>_<BLOCK>_<REG>` naming, confidence tags (`[measured]`, `[static]`, `[inferred]`), and `HAZARD:` warnings. `tools/check_hw_names.py` enforces globally unique macro definitions across all headers.
+- **Conventions:** `<CHIP>_<BLOCK>_<REG>` naming, confidence tags (`[measured]`, `[static]`, `[inferred]`), and `HAZARD:` warnings. `uv run tools/check_hw_names.py` enforces globally unique macro definitions across all headers.

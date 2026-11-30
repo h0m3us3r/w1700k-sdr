@@ -13,9 +13,11 @@ For full technical details, see [host-tools.md](host-tools.md) and [platform-and
   - Ethernet cable from host to `lan3` (management port, `192.168.1.1`)
   - Ethernet cable from host to `wan` / `eth1` (10 GbE IQ export port, `10.77.0.1`)
   - 3.3 V USB-UART serial adapter (`115200 8N1`) — required only for the initial install, kernel updates, or NAND backup/restore
-- **Host (Linux)**
-  - Python 3.10+ (`pyserial` for `init/`), OpenSSH key pair (`~/.ssh/id_ed25519.pub`, `id_ecdsa.pub`, or `id_rsa.pub`)
-  - `gcc`, `g++`, `clang` (≥ 17), `lld`, `llvm-objcopy`, `llvm-readobj`, `make`, `git`, `patch`, `perl`, `rsync`, `bc`, `cpio`, `unzip`, `xxd`, `openssl`, `squashfs-tools`, `libfftw3-dev`, `zlib1g-dev`, `libssl-dev`, GNU coreutils `install`, and optionally `libsoapysdr-dev` for SoapySDR / GNU Radio
+- **Host**
+  - [`uv`](https://docs.astral.sh/uv/) (Python 3.10+) — runs `build.py` on **Linux, macOS, and Windows** (PEP 723 handles Python dependencies automatically)
+  - OpenSSH key pair (`~/.ssh/id_ed25519.pub`, `id_ecdsa.pub`, or `id_rsa.pub`)
+  - On native Linux: `gcc`, `g++`, `clang` (≥ 17), `lld`, `llvm-objcopy` (or `zig` / `ziglang`), `make`, `git`, `patch`, `perl`, `rsync`, `bc`, `cpio`, `unzip`, `xxd`, `openssl`, `squashfs-tools`, `libfftw3-dev`, `zlib1g-dev`, `libssl-dev`, GNU coreutils `install`, and optionally `libsoapysdr-dev` for SoapySDR / GNU Radio
+  - On macOS/Windows (or anywhere with `--docker`): Docker or Podman (`build.py` automatically runs Linux-only targets inside `platform/docker/Dockerfile`)
 
 ---
 
@@ -24,18 +26,18 @@ For full technical details, see [host-tools.md](host-tools.md) and [platform-and
 From the repository root:
 
 ```sh
-make
+uv run build.py
 ```
 
 - The first build downloads ~500 MB of SHA-256-pinned sources and compiles the Buildroot cross-toolchain (~10 minutes on a multi-core machine). Incremental builds take seconds.
-- Limit parallelism with `JOBS=N`.
+- Limit parallelism with `--jobs N` (or `JOBS=N`).
 - Useful targeted commands:
 
 ```sh
-make sdr rootfs images   # unit driver/clients + SquashFS rootfs + update bundle
-make firmware            # rebuild MT7996 RISC-V firmware set only
-make host                # rebuild host stream/spectrum/recv/SoapySDR tools only
-make check               # run full test suite -> tests/build/report.html
+uv run build.py sdr rootfs images   # unit driver/clients + SquashFS rootfs + update bundle
+uv run build.py firmware            # rebuild MT7996 RISC-V firmware set only
+uv run build.py host                # rebuild host stream/spectrum/recv/SoapySDR tools only
+uv run build.py check               # run full test suite -> tests/build/report.html
 ```
 
 Built images are written to `platform/build/images/`:
@@ -86,7 +88,7 @@ ssh root@192.168.1.1
 ### B. Subsequent Updates Over SSH (No Serial Needed)
 
 ```sh
-make sdr rootfs images
+uv run build.py sdr rootfs images
 init/flash --ssh                                               # loader + rootfs in one reboot (~1 min)
 init/flash --rootfs --ssh                                      # rootfs only
 init/flash --bundle platform/build/images/w1700k-update.tar    # from an update archive
@@ -110,7 +112,7 @@ The MT7996 streams up to **320 Msps** of 14-bit complex IQ across **2.4 GHz (ban
 ### Step 1 — Start the Host Stream Receiver (`w1700k-stream`)
 
 ```sh
-make host
+uv run build.py host
 host/stream/build/w1700k-stream --bind 10.77.0.10 --port 7700 --report 2
 ```
 
@@ -153,7 +155,7 @@ Each `.ci16` file stores interleaved little-endian `int16` pairs `[I0, Q0, I1, Q
 #### D. SoapySDR & GNU Radio (`driver=w1700k`)
 
 ```sh
-make -C host/soapy
+uv run host/build.py soapy
 export SOAPY_SDR_PLUGIN_PATH="$PWD/host/soapy/build"
 export W1700K_CONTROLLER="$PWD/host/bin/w1700k serve"
 

@@ -1,6 +1,6 @@
 # Host Tools & Utilities Reference
 
-All host-side SDR software lives under [`host/`](../host/) and builds with `make host` (or individually via `make -C host/stream`, `make -C host/spectrum`, `make -C host/recv`, `make -C host/soapy`). Hardware-tuning and DSP helper tools live under [`tools/`](../tools/).
+All host-side SDR software lives under [`host/`](../host/) and builds with `uv run build.py host` (or individually via `uv run host/build.py stream|spectrum|recv|soapy`). Hardware-tuning and DSP helper tools live under [`tools/`](../tools/).
 
 ```text
 W1700K (10.77.0.1) ──UDP 7700──▶ w1700k-stream ──/dev/shm/w1700k-stream──┬──▶ w1700k-spectrum (browser UI :8073)
@@ -66,7 +66,7 @@ Override path with `$W1700K_CONFIG` or `--config`. Every key is optional:
 `w1700k-stream` is the single host process that receives the unit's UDP export, reorders/unpacks slices, validates export integrity, and publishes complex `int16` IQ to POSIX shared memory (`/dev/shm/w1700k-stream`, owner-only permissions) for any number of simultaneous consumers.
 
 ```sh
-make -C host/stream   # or make -C host/stream CXXFLAGS="-O3 -march=native"
+uv run host/build.py stream   # or CXXFLAGS="-O3 -march=native" uv run host/build.py stream
 host/stream/build/w1700k-stream --bind 10.77.0.10 --port 7700 --report 2
 ```
 
@@ -92,7 +92,7 @@ host/stream/build/w1700k-stream --bind 10.77.0.10 --port 7700 --report 2
 `w1700k-spectrum` reads `/dev/shm/w1700k-stream`, computes multi-threaded FFTW spectra (up to 262,144-pt at 100 FPS), serves an embedded browser UI over HTTP + permessage-deflate WebSocket (`/ws`), and drives `w1700k serve` for live RF control.
 
 ```sh
-make -C host/spectrum
+uv run host/build.py spectrum
 PATH="$PWD/host/bin:$PATH" host/spectrum/build/w1700k-spectrum --listen 127.0.0.1:8073
 ```
 
@@ -119,7 +119,7 @@ Enforces strict `Host` / `Origin` checks (returning `421` to DNS-rebinding attem
 `sdr-recv` (GPL-2.0-only) records complex `int16` IQ directly from `w1700k-stream`'s shared memory ring (or counts slices without writing to disk):
 
 ```sh
-make -C host/recv
+uv run host/build.py recv
 host/recv/build/sdr-recv --seconds 10 --out capture.ci16
 ```
 
@@ -139,8 +139,8 @@ iq = (raw[0::2].astype(np.float32) + 1j * raw[1::2].astype(np.float32)) / 8192.0
 Exposes the W1700K as `driver=w1700k` to GNU Radio (`gr-soapy`), `SoapySDRUtil`, and any SoapySDR client by reading `/dev/shm/w1700k-stream` and controlling `w1700k serve`:
 
 ```sh
-make -C host/soapy
-sudo make -C host/soapy install   # or export SOAPY_SDR_PLUGIN_PATH=$PWD/host/soapy/build
+uv run host/build.py soapy
+sudo "$(command -v uv)" run host/build.py soapy --install   # or export SOAPY_SDR_PLUGIN_PATH=$PWD/host/soapy/build
 export W1700K_CONTROLLER="$PWD/host/bin/w1700k serve"
 
 SoapySDRUtil --find="driver=w1700k"
@@ -162,12 +162,12 @@ Hosts without native 10 GbE can use a Realtek **RTL8159** USB 3.2 adapter (`0bda
 
 - **Out-of-tree driver (GPL-2.0-only, Linux v7.3 `r8152.c`):** Needed on older kernels that fall back to `cdc_ncm` (1504 MTU cap):
   ```sh
-  make -C tools/r8152-rtl8159
-  sudo make -C tools/r8152-rtl8159 install
+  uv run tools/r8152-rtl8159/build.py
+  sudo "$(command -v uv)" run tools/r8152-rtl8159/build.py install
   ```
 - **Missing `rtl_nic/rtl8159-1.fw`:** Logged as `-2` when absent from `linux-firmware`; the adapter still binds and runs cleanly at 5 Gbit/s with jumbo MTU `9216`.
 - **Host setup:** Always run `sudo init/host/link keep IFACE 10.77.0.10/24 9216` — this persists MTU 9216 in NetworkManager, pins the USB controller IRQ to a dedicated CPU, enables RPS across other CPUs, grants `/dev/cpu_dma_latency` to prevent deep-idle drops at 40/80 Msps, and grants `hard nice -10` for `w1700k-stream`. Avoid running `ethtool -G` or `ethtool -C` while streaming.
-- **Benchmarks:** Use `make sweep` (`tools/unit_sweep.py`), `make bench` (`tools/host_bench.py`), and `tools/host_rx_trial`.
+- **Benchmarks:** Use `uv run build.py sweep` (`tools/unit_sweep.py`), `uv run build.py bench` (`tools/host_bench.py`), and `tools/host_rx_trial`.
 
 ### MT7996 DSP MEM_DMA Harness (`tools/dsp/`)
 
