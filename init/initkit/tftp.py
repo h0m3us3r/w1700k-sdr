@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """A TFTP server for the installer: unprivileged, one directory, one peer at a time.
 
 It serves the images U-Boot fetches and receives the backups and raw dumps U-Boot

@@ -1,5 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Run every stream mode on a real unit, briefly, and say which ones work.
 
     tools/unit_sweep.py [--seconds S] [--out DIR] [--only TEXT]

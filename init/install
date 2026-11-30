@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "pyserial>=3.5",
+# ]
+# ///
 """Back up a unit running stock firmware and install the SDR system on it.
 
 Connect the unit's console (115200 8N1) and its lan3 port to this host, then run
