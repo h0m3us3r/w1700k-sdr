@@ -35,7 +35,7 @@ goes on from where it was, and once it has filled, the next time starts from low
 ## The reset button
 
 The button behind the paperclip hole changes the unit's one slot for a login key
-([init/README.md](../init/README.md#the-paperclip-key)). While it is held, and for a moment after,
+([platform-and-firmware.md](platform-and-firmware.md#the-paperclip-login-key-initkey)). While it is held, and for a moment after,
 the LED is the button's: it shows what letting go would do, and then what was done. The receiver's
 look returns when that is over.
 

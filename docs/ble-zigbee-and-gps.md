@@ -36,7 +36,7 @@ without `--keep` runs the part until the next start, with nobody able to reach i
 
 The command is `host/bin/w1700k` in a checkout (it is not installed on your `PATH`). It
 finds the unit from `~/.config/w1700k/config.json`, or from the file `$W1700K_CONFIG` names
-([host/w1700k](../host/w1700k/README.md#configuration)). None of these commands touches the
+([host-tools.md](host-tools.md#configuration-configw1700kconfigjson)). None of these commands touches the
 receiver of ours or starts its controller.
 
 ### The GPS receiver
@@ -165,7 +165,7 @@ The radio is the same with `efr32` for `gps`, `/dev/ttyS1`, and line 24 (its res
   `efr32.py`.
 
 The reasons behind each choice are in
-[platform/README.md](../platform/README.md#the-gps-receiver).
+[platform-and-firmware.md](platform-and-firmware.md#board-detection-phys--peripherals).
 
 ## The speed of the two ports
 

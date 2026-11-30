@@ -134,9 +134,10 @@ development and register discovery; regular operation uses only commands.
 The MT7996's three processor types (WM, WA, DSP) are RISC-V. The ROM
 authenticates neither the patch's hook table nor, behind our CRC hook, the RAM
 images, so our code runs from the patch onward. See
-[`firmware/README.md`](../firmware/README.md).
+[platform-and-firmware.md](platform-and-firmware.md#5-mt7996-risc-v-firmware-firmware).
 
 ## Hardware reference
 
-[`include/hw/`](../include/hw/README.md) documents every register the project
-knows, as C headers; our firmware reaches registers only by these names.
+`include/hw/` documents every register the project knows as C headers; our
+firmware reaches registers only by these names. See
+[platform-and-firmware.md](platform-and-firmware.md#6-hardware-register-reference-includehw).
