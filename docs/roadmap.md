@@ -93,7 +93,7 @@ installation, the first loader and the kernel image.
 Decided: the EFR32MG21 (Bluetooth LE, Zigbee, Thread) is held in reset by the
 loader at every boot unless its owner's switch says on, and its serial port is
 there only then; `w1700k-efr32 link` hands that port to a host over ssh
-(`platform/README.md`, `host/w1700k/README.md`). Nothing on the unit speaks to
+([platform-and-firmware.md](platform-and-firmware.md#board-detection-phys--peripherals), [host-tools.md](host-tools.md#1-host-controller-hostw1700k)). Nothing on the unit speaks to
 it. To take up later:
 
 - **A stack on the unit.** With the factory firmware (a Bluetooth co-processor
@@ -115,7 +115,7 @@ Decided: the receiver is off by default, switched off by the loader at every
 boot unless its owner's switch says on, and its serial port is there only
 then; `w1700k-gps link` hands that port to a host over ssh, where
 `w1700k gps pty` makes it a device for gpsd, pygpsclient or any program that
-reads a serial GPS (`platform/README.md`, `host/w1700k/README.md`). Nothing
+reads a serial GPS ([platform-and-firmware.md](platform-and-firmware.md#board-detection-phys--peripherals), [host-tools.md](host-tools.md#1-host-controller-hostw1700k)). Nothing
 on the unit reads it. To take up later:
 
 - **A reader on the unit**, for a unit that should know its own place or time
@@ -161,7 +161,7 @@ on the unit reads it. To take up later:
   DMA path into a core's data memory was found by a contributor
   (`tools/dsp/`), and core 0 now uses it: beside a stream it takes the
   spectrum of a chunk now and then and keeps account of what is in the air
-  (`firmware/README.md`, "Occupancy"; `w1700k occupancy`). Cores 1 and 2
+  ([platform-and-firmware.md](platform-and-firmware.md#5-mt7996-risc-v-firmware-firmware); `w1700k occupancy`). Cores 1 and 2
   run the same program and are asked nothing yet.
 - **The other two radios at once.** A stream captures one band. A second
   capture engine can take a snapshot of another band into the SYSRAM window
@@ -188,14 +188,14 @@ on the unit reads it. To take up later:
 - **Long runs.** A 24-hour stream with the export validated. The longest so
   far is 9 h 23 min at 320 Msps on a 5 Gbit/s link, the samples not checked:
   1 slice in 3.6 million lost, every one of them a datagram the host's adapter
-  missed ([the measurements](../tools/r8152-rtl8159/README.md)).
+  missed ([host-tools.md](host-tools.md#5-gbe-usb-adapter-toolsr8152-rtl8159)).
 - **Links not yet run.** The 2.5 and 1 Gbit/s rows of the link table are
   arithmetic; 10 Gbit/s was run into a second unit as the far end, not into a
   host.
 - **The second loader's failures** have now happened on a unit and recovered
   as the loader's model said: one that hangs, one that never boots the system,
   and a `loader-b` damaged at rest in four ways, each repaired over ssh
-  afterwards (`init/README.md`, "The loader"). Still only in the model: power
+  afterwards ([platform-and-firmware.md](platform-and-firmware.md#transactional-ota-updates-system-update)). Still only in the model: power
   lost while the first loader writes or removes `loader-b`. And a loader that
   hangs for good waits for someone to cut the power; nothing resets the unit.
 

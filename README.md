@@ -70,7 +70,7 @@ refused with the rate the link would need.
   CPUs, as `init/host/link` now does, and the host's power limit at 15 W, a
   27-minute run with the spectrum page open lost 1 slice in 440,000 and a
   nine-hour run overnight 1 in 3.6 million
-  ([the measurements](tools/r8152-rtl8159/README.md)): the host, not the link.) The radio's chunks follow the level with a second's memory, so
+  ([the measurements](docs/host-tools.md#5-gbe-usb-adapter-toolsr8152-rtl8159)): the host, not the link.) The radio's chunks follow the level with a second's memory, so
   in a band with strong bursts they are quantised for the bursts.
 - **No jumbo frames?** `"export": {"piece": 1456}` in the configuration sends
   every slice as datagrams a 1500-byte MTU carries (each costs 82 bytes of the
@@ -80,10 +80,10 @@ refused with the rate the link would need.
 The 5 Gbit/s row and the small datagrams are measured on a unit (no slice
 lost); the 2.5 and 1 Gbit/s rows follow from the same arithmetic and have not
 been run on such a link. The 10 Gbit/s row was run again on a W1700K2 after its
-PHY driver was repaired ([platform/README.md](platform/README.md#the-10-gbe-ports-phys)):
+PHY driver was repaired ([docs/platform-and-firmware.md](docs/platform-and-firmware.md#board-detection-phys--peripherals)):
 320 Msps left the unit at a mean of 9.66 Gbit/s for two minutes without a
 transmit error, into a second W1700K as the far end, and 160 Msps raw crossed
-a cable between the unit's own two ports with no receive error counted. Details: [`host/w1700k/README.md`](host/w1700k/README.md).
+a cable between the unit's own two ports with no receive error counted. Details: [docs/host-tools.md](docs/host-tools.md).
 
 ## The front LED
 
@@ -109,7 +109,7 @@ White then steady red is the loader and the kernel before our software runs;
 red that never changes means the unit did not finish booting.
 
 The LED also answers the reset button, which sets the unit's login key
-without a console ([the paperclip key](init/README.md#the-paperclip-key)):
+without a console ([the paperclip key](docs/platform-and-firmware.md#the-paperclip-login-key-initkey)):
 hold it and the LED shows what letting go would do, five seconds to switch
 the key off or on, ten for a new key (`init/key`), fifteen to erase it.
 
@@ -157,18 +157,18 @@ between them, in 1.22 kHz bins.*
 
 | Path | |
 | --- | --- |
-| [`platform/`](platform/README.md) | What runs on the SoC: our U-Boot, Linux 6.18 with board patches, a read-only BusyBox root |
-| [`kernel/w1700k_sdr/`](kernel/w1700k_sdr/README.md) | The MT7996 driver (firmware download, the DMA ring, the 10 GbE export, the firmware's command mailbox, the status LED) and its unit-side clients |
-| [`firmware/`](firmware/README.md) | Our MT7996 firmware: the ROM patch, the WM (radio bring-up and band set-up, streams, RF control), the WA (packer) and the DSP image (spectrum occupancy) |
-| [`host/w1700k/`](host/w1700k/README.md) | Host control: firmware load, streaming, RF control as firmware commands; `w1700k serve` for the web UI |
-| [`host/stream/`](host/stream/README.md) | `w1700k-stream`, the host's one receiver of the export: the IQ stream in shared memory for every consumer, and the roll-off correction |
-| [`host/spectrum/`](host/spectrum/README.md) | The spectrum/waterfall web server |
-| [`host/recv/`](host/recv/README.md) | `sdr-recv`, the stream recorder |
-| [`host/soapy/`](host/soapy/README.md) | The SoapySDR module (`driver=w1700k`): the receiver in GNU Radio and other SoapySDR programs |
-| [`init/`](init/README.md) | Installation from stock, updates, recovery, return to stock |
-| [`include/hw/`](include/hw/README.md) | Register reference: every known MT7996, A-die and AN7581 register, as C headers |
-| [`docs/`](docs/) | [Architecture](docs/architecture.md), [the front LED](docs/led.md), [the Bluetooth/Zigbee radio and the GPS receiver](docs/ble-zigbee-and-gps.md), [roadmap](docs/roadmap.md) |
-| `tests/`, `tools/` | The test suite and its report page (`tools/test_report.py`), the on-unit sweep of the stream modes (`tools/unit_sweep.py`), a trial of the host's receive settings (`tools/host_rx_trial`), a benchmark of what the host takes in (`tools/host_bench.py`), and the driver and notes for a USB adapter on the stream link ([`tools/r8152-rtl8159`](tools/r8152-rtl8159/README.md)) |
+| [`platform/`](docs/platform-and-firmware.md#2-soc-platform-platform) | What runs on the SoC: our U-Boot, Linux 6.18 with board patches, a read-only BusyBox root |
+| [`kernel/w1700k_sdr/`](docs/platform-and-firmware.md#4-kernel-driver--static-clients-kernelw1700k_sdr) | The MT7996 driver (firmware download, the DMA ring, the 10 GbE export, the firmware's command mailbox, the status LED) and its unit-side clients |
+| [`firmware/`](docs/platform-and-firmware.md#5-mt7996-risc-v-firmware-firmware) | Our MT7996 firmware: the ROM patch, the WM (radio bring-up and band set-up, streams, RF control), the WA (packer) and the DSP image (spectrum occupancy) |
+| [`host/w1700k/`](docs/host-tools.md#1-host-controller-hostw1700k) | Host control: firmware load, streaming, RF control as firmware commands; `w1700k serve` for the web UI |
+| [`host/stream/`](docs/host-tools.md#2-host-stream-receiver-hoststream) | `w1700k-stream`, the host's one receiver of the export: the IQ stream in shared memory for every consumer, and the roll-off correction |
+| [`host/spectrum/`](docs/host-tools.md#3-live-spectrum--waterfall-ui-hostspectrum) | The spectrum/waterfall web server |
+| [`host/recv/`](docs/host-tools.md#4-iq-stream-recorder-hostrecv) | `sdr-recv`, the stream recorder |
+| [`host/soapy/`](docs/host-tools.md#5-soapysdr-module-hostsoapy) | The SoapySDR module (`driver=w1700k`): the receiver in GNU Radio and other SoapySDR programs |
+| [`init/`](docs/platform-and-firmware.md#3-installation-updates--paperclip-key-init) | Installation from stock, updates, recovery, return to stock |
+| [`include/hw/`](docs/platform-and-firmware.md#6-hardware-register-reference-includehw) | Register reference: every known MT7996, A-die and AN7581 register, as C headers |
+| [`docs/`](docs/) | [Quickstart](docs/quickstart.md), [Architecture](docs/architecture.md), [Host tools](docs/host-tools.md), [Platform & firmware](docs/platform-and-firmware.md), [the front LED](docs/led.md), [the Bluetooth/Zigbee radio and the GPS receiver](docs/ble-zigbee-and-gps.md), [roadmap](docs/roadmap.md) |
+| `tests/`, `tools/` | The test suite and its report page (`tools/test_report.py`), the on-unit sweep of the stream modes (`tools/unit_sweep.py`), a trial of the host's receive settings (`tools/host_rx_trial`), a benchmark of what the host takes in (`tools/host_bench.py`), and the driver and notes for a USB adapter on the stream link ([`tools/r8152-rtl8159`](docs/host-tools.md#5-gbe-usb-adapter-toolsr8152-rtl8159)) |
 
 ## Getting started
 
@@ -183,7 +183,7 @@ A host without a 10 GbE port can use a USB adapter with Realtek's RTL8159,
 about 80 dollars: it links at 5 Gbit/s (18 s after the unit's port starts),
 which carries 160 Msps lossless and 320 Msps at 14 bits per sample pair, and
 every mode of the 5 Gbit/s row above passes on a unit with one.
-[`tools/r8152-rtl8159`](tools/r8152-rtl8159/README.md) has its driver for
+[`tools/r8152-rtl8159`](docs/host-tools.md#5-gbe-usb-adapter-toolsr8152-rtl8159) has its driver for
 kernels that lack it, what was measured, and how the host is set up for it. Both revisions run the same images.
 Most units carry a W25N04KV NAND; some W1700K2s carry a W25N04LV (ID `ef 8b 23`),
 which is supported but has never been run on a unit: `init/install` stops on
@@ -206,7 +206,7 @@ host/spectrum/build/w1700k-spectrum --controller "host/bin/w1700k serve" --liste
 Then open the link it prints and press ▶. Listening beyond its own machine,
 as here, the server wants an access token with every request, and the link
 carries it: whoever has the link has the receiver, and nobody else on the
-network does ([host/spectrum/README.md](host/spectrum/README.md#who-is-answered)).
+network does ([docs/host-tools.md](docs/host-tools.md#who-is-answered)).
 The first start loads the radio firmware and brings the radio up (about 2 s). Without the browser, the same
 operations are `host/bin/w1700k load|start|band|tune|gain|filter|stop|status`.
 
@@ -227,7 +227,7 @@ init/restore --stock-slot  # puts back stock's second firmware slot, which the o
 The first takes about a minute and a half and empties the unit's durable
 storage. The second rewrites only the blocks that differ from the backup, and
 boots the installed system again. From then on the unit updates over ssh
-(below). [init/README.md](init/README.md#a-unit-installed-from-an-earlier-version)
+(below). [docs/platform-and-firmware.md](docs/platform-and-firmware.md#updating-migrating--restoring)
 has the details.
 
 ## Updating over ssh
@@ -265,7 +265,7 @@ who has the tools but does not build. Either command takes about a minute.
 
 The kernel image and a unit's first installation still take the serial
 console. A unit's login key does not: `init/key` and a paperclip set it
-([init/README.md](init/README.md#the-paperclip-key)). [init/README.md](init/README.md#updates) has the details, and what to
+([docs/platform-and-firmware.md](docs/platform-and-firmware.md#the-paperclip-login-key-initkey)). [docs/platform-and-firmware.md](docs/platform-and-firmware.md#3-installation-updates--paperclip-key-init) has the details, and what to
 do with a unit installed from an earlier version.
 
 Build requirements: a C/C++ compiler, make, git, Python 3.10+, the usual
