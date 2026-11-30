@@ -17,8 +17,10 @@ the host tools the kernel and U-Boot builds use (bison, flex, mtd-utils).
 """
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -39,6 +41,10 @@ CLIENT_DIR = ROOT / 'kernel/w1700k_sdr/build'
 CLIENTS = ('mt7996-probe', 'mt7996-download', 'mt7996-stream', 'mt7996-ctl', 'w1700k-led',
            'w1700k-key', 'w1700k-gps-line', 'w1700k-efr32-line', 'w1700k-port-link')
 LICENSE = ROOT / 'kernel/w1700k_sdr/LICENSE.mt76'
+FIRMWARE = ROOT / 'firmware/build'
+FIRMWARE_DIR = 'usr/share/w1700k/firmware'
+FIRMWARE_SCHEMA = 4
+FIRMWARE_ROLES = ('patch', 'wm', 'dsp', 'wa')
 # Overlay files that are programs; everything else is data. The modes are said here and not
 # read from the checkout: a checkout on a filesystem without them (Windows) builds the same root.
 EXECUTABLE_DIRS = ('usr/sbin/', 'etc/init.d/')
@@ -108,6 +114,50 @@ def overlay_mode(name):
     return 0o755 if name.startswith(EXECUTABLE_DIRS) else 0o644
 
 
+def firmware_files(directory=FIRMWARE):
+    """The radio's firmware set as the unit keeps it, {path in the root: (bytes, mode)}: the
+    containers, firmware.json, and `manifest`, the same in a form a shell reads. Every container
+    is held to firmware.json here, and again on the unit before it is downloaded."""
+    directory = Path(directory)
+    try:
+        described = json.loads((directory / 'firmware.json').read_text())
+    except (OSError, ValueError) as error:
+        raise BuildError(f'{directory}/firmware.json: {error}; run uv run build.py firmware')
+    require(isinstance(described, dict) and described.get('schema') == FIRMWARE_SCHEMA,
+            f'firmware.json is not schema {FIRMWARE_SCHEMA}; run uv run build.py firmware')
+    rom, containers = described.get('rom'), described.get('containers')
+    require(isinstance(rom, dict) and isinstance(rom.get('base'), int) and isinstance(rom.get('size'), int)
+            and rom['size'] > 0 and rom['size'] % 4096 == 0 and isinstance(rom.get('sha256'), list) and rom['sha256']
+            and all(isinstance(d, str) and re.fullmatch(r'[0-9a-f]{64}', d) for d in rom['sha256']),
+            'firmware.json: malformed rom')
+    require(isinstance(containers, list) and [c.get('role') for c in containers] == list(FIRMWARE_ROLES),
+            'firmware.json: containers must be ' + ', '.join(FIRMWARE_ROLES) + ' in that order')
+    files, lines = {}, []
+    for entry in containers:
+        name, flags = entry.get('file'), entry.get('flags', [])
+        # the manifest is read by a shell: nothing in it may be more than a word
+        require(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', name) and isinstance(flags, list)
+                and all(isinstance(flag, str) and re.fullmatch(r'--[a-z][a-z-]*', flag) for flag in flags),
+                f'firmware.json: malformed entry for {entry.get("role")}')
+        try:
+            data = (directory / name).read_bytes()
+        except OSError as error:
+            raise BuildError(f'{error}; run uv run build.py firmware')
+        require(len(data) == entry.get('size') and hashlib.sha256(data).hexdigest() == entry.get('sha256'),
+                f'{directory / name} does not match firmware.json; run uv run build.py firmware')
+        files[f'{FIRMWARE_DIR}/{name}'] = (data, 0o644)
+        lines.append(' '.join([entry['role'], name, entry['sha256'], *flags]))
+    manifest = ('# Generated from firmware.json by platform/rootfs/build.py.\n'
+                f'SCHEMA={described["schema"]}\n'
+                f'ROM_BASE={rom["base"]:#010x}\n'
+                f'ROM_SIZE={rom["size"]}\n'
+                f"ROM_SHA256='{' '.join(rom['sha256'])}'\n"
+                "IMAGES='" + '\n'.join(lines) + "'\n")
+    files[f'{FIRMWARE_DIR}/manifest'] = (manifest.encode(), 0o644)
+    files[f'{FIRMWARE_DIR}/firmware.json'] = ((directory / 'firmware.json').read_bytes(), 0o644)
+    return files
+
+
 def overlay_files(with_sdr):
     """Every overlay file as {relative path: (bytes, mode)}."""
     files = {}
@@ -126,6 +176,7 @@ def overlay_files(with_sdr):
         for name in CLIENTS:
             files[f'usr/sbin/{name}'] = ((CLIENT_DIR / name).read_bytes(), 0o755)
         files['usr/share/licenses/w1700k_sdr/LICENSE.mt76'] = (LICENSE.read_bytes(), 0o644)
+        files.update(firmware_files())
     return files
 
 

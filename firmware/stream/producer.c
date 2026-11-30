@@ -70,6 +70,7 @@ static int start_wa(uint32_t packing, uint32_t wa_mask)
 	 * it then stayed raised: every later start found the dispatch "not at rest" (10) until a
 	 * reload. */
 	R32(MT7996_MCU_WA_SWI) = MT7996_MCU_WA_SWI_RAISE;
+	asm volatile("fence w, ow" ::: "memory");
 	R32(MT7996_MCU_SWDEF_WA_ACTION) = MT7996_MCU_SWDEF_WA_ACTION_SLOT1;
 	g0 = rdcycle();
 	while (!SH->started)
@@ -311,8 +312,9 @@ __attribute__((used)) void producer(uint32_t packing)
 	r->err_status = R32(MT7996_MCU_DMA0_INT_STA);
 finish:
 	r->status = status;
-	R32(DONE_AT) = DONE_MAGIC;
 	R32(DONE_AT + 4) = status;
+	asm volatile("fence w, w" ::: "memory");
+	R32(DONE_AT) = DONE_MAGIC;
 	/* After a WA run the host's register window breaks once the firmware resumes, so the host
 	 * reads the results while we still hold the WM.
 	 */

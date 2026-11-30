@@ -61,7 +61,7 @@ TARGETS = {
     'linux': (('toolchain',), [['platform/linux/build.py']]),
     'sdr': (('linux',), [['platform/linux/sdr.py']]),
     'firmware': ((), [['firmware/build.py', '--out', 'firmware/build']]),
-    'rootfs': (('sdr',), [['platform/rootfs/build.py', 'image']]),
+    'rootfs': (('sdr', 'firmware'), [['platform/rootfs/build.py', 'image']]),
     'loader': (('toolchain',), [['platform/loader/build.py']]),
     'images': (('rootfs', 'loader'), [['platform/images.py']]),
     'dumper': (('toolchain',), [['platform/dumper/build.py']]),

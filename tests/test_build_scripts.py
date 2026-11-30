@@ -120,9 +120,9 @@ class TargetsTest(unittest.TestCase):
                     self.assertIn(needed, seen, f'{name} before {needed}')
                 seen.append(name)
             self.assertEqual(len(seen), len(set(seen)))
-        self.assertEqual(build.order(['all']), ['toolchain', 'linux', 'sdr', 'rootfs', 'loader', 'images',
-                                                'dumper', 'restorer', 'firmware', 'host', 'all'])
-        self.assertEqual(build.order(['rootfs', 'firmware']), ['toolchain', 'linux', 'sdr', 'rootfs', 'firmware'])
+        self.assertEqual(build.order(['all']), ['toolchain', 'linux', 'sdr', 'firmware', 'rootfs', 'loader', 'images',
+                                                'dumper', 'restorer', 'host', 'all'])
+        self.assertEqual(build.order(['rootfs', 'firmware']), ['toolchain', 'linux', 'sdr', 'firmware', 'rootfs'])
 
     def test_every_command_is_a_script_that_exists(self):
         for target, (needs, commands) in build.TARGETS.items():
