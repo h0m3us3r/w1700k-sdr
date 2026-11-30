@@ -33,9 +33,13 @@
 # the receiver's speed as the factory set it, or at 115200, 230400 or 460800 for a receiver
 # its owner has told to use another.
 #
-# What the receiver says is NMEA 0183: the position, the time, the satellites. Nothing on the
-# unit reads it, stores it or uses it; where a unit is stays with its owner, and goes only
-# where the owner's own ssh session takes it.
+# What the receiver says is NMEA 0183: the position, the time, the satellites. Where a unit is
+# stays with its owner. Nothing on the unit stores it, and one program reads it, where the
+# owner leaves it to: the 802.11 sniffer (SNIFFER_GPS in /etc/w1700k/sniffer.conf), which sets
+# the unit's clock by the receiver and serves every frame with where it was received, on the
+# capture port. With SNIFFER_GPS=0 nothing on the unit reads the receiver, and where the unit
+# is goes only where the owner's own ssh session takes it. The port has one reader: `link` is
+# refused while the sniffer is that.
 set -eu
 LINE=${W1700K_GPS_LINE:-/usr/sbin/w1700k-gps-line}
 CMDLINE=${W1700K_GPS_CMDLINE:-/proc/cmdline}
@@ -53,11 +57,13 @@ usage() { echo "usage: w1700k-gps status | on [--keep] | off [--keep] | link [--
 loader()
 {
 	said=unread
+	set -f
 	for word in $(cat "$CMDLINE"); do
 		case $word in
 		w1700k.gps=on | w1700k.gps=off) said=${word#*=} ;;
 		esac
 	done
+	set +f
 	echo "$said"
 }
 
