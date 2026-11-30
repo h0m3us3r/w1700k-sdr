@@ -41,6 +41,7 @@ CLIENT_DIR = ROOT / 'kernel/w1700k_sdr/build'
 CLIENTS = ('mt7996-probe', 'mt7996-download', 'mt7996-stream', 'mt7996-ctl', 'w1700k-led',
            'w1700k-key', 'w1700k-gps-line', 'w1700k-efr32-line', 'w1700k-port-link')
 LICENSE = ROOT / 'kernel/w1700k_sdr/LICENSE.mt76'
+SNIFFER = ROOT / 'services/sniffer/build/unit/w1700k-sniffd'
 SNIFFER_LICENSES = {'kissfft/COPYING': ROOT / 'services/common/third_party/kissfft/COPYING',
                     'minmea/LICENSE.MIT': ROOT / 'services/common/third_party/minmea/LICENSE.MIT',
                     'minmea/LICENSE.grants': ROOT / 'services/common/third_party/minmea/LICENSE.grants'}
@@ -171,7 +172,7 @@ def overlay_files(with_sdr):
             files[name] = (path.read_bytes(), overlay_mode(name))
     files['etc/fw_env.config'] = (fw_env_config().encode(), 0o644)
     if with_sdr:
-        missing = [path for path in [MODULE, *(CLIENT_DIR / name for name in CLIENTS)]
+        missing = [path for path in [MODULE, *(CLIENT_DIR / name for name in CLIENTS), SNIFFER]
                    if not path.is_file()]
         require(not missing, 'missing ' + ', '.join(str(p.relative_to(ROOT)) for p in missing)
                 + '; run uv run platform/linux/sdr.py')
@@ -179,6 +180,7 @@ def overlay_files(with_sdr):
         for name in CLIENTS:
             files[f'usr/sbin/{name}'] = ((CLIENT_DIR / name).read_bytes(), 0o755)
         files['usr/share/licenses/w1700k_sdr/LICENSE.mt76'] = (LICENSE.read_bytes(), 0o644)
+        files[f'usr/sbin/{SNIFFER.name}'] = (SNIFFER.read_bytes(), 0o755)
         for name, path in SNIFFER_LICENSES.items():
             files[f'usr/share/licenses/{name}'] = (path.read_bytes(), 0o644)
         files.update(firmware_files())

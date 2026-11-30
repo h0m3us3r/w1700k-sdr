@@ -1,0 +1,247 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The 802.11 sniffer's control, on the unit (docs/services.md).
+#
+#   w1700k-sniffer run       what init runs (inittab): the receiver in the foreground, or a wait
+#   w1700k-sniffer start     let it run (again), from the next time init looks: within seconds
+#   w1700k-sniffer stop      stop it and keep it stopped until `start` or the next boot; returns
+#                            once the radio is free. The host's `w1700k load` does this first.
+#   w1700k-sniffer status    what it is doing, as JSON; exit status 0 when it is receiving
+#   w1700k-sniffer load      our firmware set onto the radio and the unit's calibration data
+#                            beside it: what w1700k-sniffd runs before it brings the radio up
+#   w1700k-sniffer args      print the command line `run` would use
+set -u
+# (The W1700K_* variables are for the tests, which run this script away from a unit.)
+CONF=${W1700K_SNIFFER_CONF:-/etc/w1700k/sniffer.conf}
+NETWORK=${W1700K_NETWORK_CONF:-/etc/w1700k/network.conf}
+MTD_TABLE=${W1700K_MTD_TABLE:-/proc/mtd}
+MTD_DEV=${W1700K_MTD_DEV:-/dev/mtd}
+FW=${W1700K_FIRMWARE:-/usr/share/w1700k/firmware}
+RUN=${W1700K_SNIFFER_RUN:-/run/w1700k-sniffer}
+DEV=${W1700K_DEVICE:-/dev/w1700k-sdr}
+STATE=${W1700K_STATE:-/tmp/w1700k-state.json}
+ELRS=${W1700K_ELRS:-/usr/sbin/w1700k-elrs}
+ESB=${W1700K_ESB:-/usr/sbin/w1700k-esb}
+DRONEID=${W1700K_DRONEID:-/usr/sbin/w1700k-droneid}
+SPECTRUM=${W1700K_SPECTRUM:-/usr/sbin/w1700k-spectrum}
+SDR=${W1700K_SDR:-/usr/sbin/w1700k-sdr}
+GPS=${W1700K_GPS:-w1700k-gps}
+GPS_PORT=${W1700K_GPS_PORT:-/dev/ttyS2}
+HOLD=$RUN/hold
+DAEMON=w1700k-sniffd
+
+say() { echo "w1700k-sniffer: $*" >&2; }
+die() { say "$*"; exit 1; }
+
+settings() {
+	[ -r "$CONF" ] && . "$CONF"
+	[ -r "$NETWORK" ] && . "$NETWORK"
+	listen=${SNIFFER_LISTEN:-}
+	[ -n "$listen" ] || listen=${EXPORT_ADDRESS:-10.77.0.1/24}
+	listen=${listen%/*}
+}
+
+# Is the GPS receiver the sniffer's to read? Where its owner leaves it to (SNIFFER_GPS), and
+# where the receiver's port is there at all: the loader enables it only at a boot where the
+# owner keeps the receiver on, and never on a board without one (w1700k-gps).
+gps_port() {
+	[ "${SNIFFER_GPS:-1}" = 1 ] || return 1
+	"$GPS" status 2>/dev/null | grep -qx 'port=on'
+}
+
+# The daemon's command line, one argument a line (none holds a newline).
+arguments() {
+	settings
+	printf '%s\n' --device "$DEV" --listen "$listen" --port "${SNIFFER_PORT:-57012}" \
+		--format "${SNIFFER_FORMAT:-pcapng}" --header "${SNIFFER_HEADER:-ppi}" \
+		--frames "${SNIFFER_FRAMES:-mgmt}" \
+		--rate "${SNIFFER_RATE:-160}" --lo "${SNIFFER_LO:-2442e6}" \
+		--channels "${SNIFFER_CHANNELS:-1-13}" --gain "${SNIFFER_GAIN:-auto}" \
+		--noise-dbm "${SNIFFER_NOISE_DBM:--95}" \
+		--workers "${SNIFFER_WORKERS:-2}" --pump-cpu "${SNIFFER_PUMP_CPU:-1}" \
+		--load "$0 load" --eeprom "$RUN/eeprom.bin" --status "$RUN/status.json" --state "$STATE"
+	[ "${SNIFFER_BAD_FCS:-0}" = 1 ] && printf '%s\n' --bad-fcs
+	[ "${SNIFFER_PHY_RECORDS:-1}" = 1 ] || printf '%s\n' --no-phy-records
+	[ "${SNIFFER_BEACON_DEDUP_MS:-0}" = 0 ] || printf '%s\n' --beacon-dedup-ms "$SNIFFER_BEACON_DEDUP_MS"
+	if [ "${SNIFFER_TRIBAND:-0}" = 1 ]; then
+		printf '%s\n' --triband --mac-dwell-ms "${SNIFFER_MAC_DWELL_MS:-110}"
+	fi
+	if gps_port; then
+		printf '%s\n' --gps "$GPS_PORT" --gps-baud "${SNIFFER_GPS_BAUD:-921600}"
+		[ "${SNIFFER_GPS_CLOCK:-1}" != 1 ] || printf '%s\n' --set-clock
+	fi
+	if [ -n "${SNIFFER_EXTRA:-}" ]; then
+		set -f
+		# shellcheck disable=SC2086  # SNIFFER_EXTRA is words
+		printf '%s\n' $SNIFFER_EXTRA
+		set +f
+	fi
+}
+
+running() { pidof "$DAEMON" > /dev/null 2>&1; }
+
+radio_busy_other() {
+	pidof w1700k-elrsd w1700k-esbd w1700k-droneidd w1700k-specd w1700k-sdrd mt7996-stream mt7996-download > /dev/null 2>&1 && return 0
+	if [ -r "$STATE" ]; then
+		grep -q '"session"[[:space:]]*:[[:space:]]*"elrs"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"esb"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"droneid"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"spectrum"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"sdr"' "$STATE" 2>/dev/null && return 0
+	fi
+	return 1
+}
+
+run() {
+	settings
+	mkdir -p "$RUN"
+	if [ -e "$HOLD" ] || { [ "${SNIFFER_ENABLE:-1}" != 1 ] && [ ! -e "$RUN/wanted" ]; }; then
+		exec sleep 5		# init runs this again when it ends
+	fi
+	if radio_busy_other; then
+		say "radio is held by another session; waiting"
+		exec sleep 5
+	fi
+	[ -c "$DEV" ] || { say "no $DEV: the radio driver is not loaded"; exec sleep 30; }
+	set --
+	while IFS= read -r argument; do
+		set -- "$@" "$argument"
+	done <<LIST
+$(arguments)
+LIST
+	exec "$DAEMON" "$@"
+}
+
+stop() {
+	mkdir -p "$RUN"
+	: > "$HOLD"
+	rm -f "$RUN/wanted"
+	n=0
+	while pids=$(pidof "$DAEMON"); do
+		# TERM: it stops the stream and gives the radio back. KILL after ten seconds: the
+		# driver's release then stops the stream itself.
+		if [ "$n" -eq 0 ] || [ "$n" -eq 30 ] || [ "$n" -eq 60 ]; then
+			kill -TERM $pids 2>/dev/null || true
+		elif [ "$n" -ge 100 ]; then
+			kill -KILL $pids 2>/dev/null || true
+		fi
+		[ "$n" -lt 150 ] || die "$DAEMON does not end"
+		sleep 0.1
+		n=$((n + 1))
+	done
+	rm -f "$RUN/status.json"
+	# The front LED and the host's controller read this record: it was the sniffer's.
+	if grep -q 'w1700k-sniffer' "$STATE" 2>/dev/null || grep -q '"session"[[:space:]]*:[[:space:]]*"sniffer"' "$STATE" 2>/dev/null; then rm -f "$STATE"; fi
+	return 0
+}
+
+start() {
+	if [ -x "$ELRS" ]; then
+		"$ELRS" stop || die "could not stop $ELRS"
+	fi
+	if [ -x "$ESB" ]; then
+		"$ESB" stop || die "could not stop $ESB"
+	fi
+	if [ -x "$DRONEID" ]; then
+		"$DRONEID" stop || die "could not stop $DRONEID"
+	fi
+	if [ -x "$SPECTRUM" ]; then
+		"$SPECTRUM" stop || die "could not stop $SPECTRUM"
+	fi
+	if [ -x "$SDR" ]; then
+		"$SDR" stop || die "could not stop $SDR"
+	fi
+	mkdir -p "$RUN"
+	: > "$RUN/wanted"		# also where the configuration says not at boot
+	rm -f "$HOLD"
+}
+
+status() {
+	if running && [ -r "$RUN/status.json" ]; then
+		cat "$RUN/status.json"
+		grep -q '"state":"sniffing"' "$RUN/status.json"
+	elif [ -e "$HOLD" ]; then
+		echo '{"state":"stopped"}'
+		return 1
+	else
+		echo '{"state":"not running"}'
+		return 1
+	fi
+}
+
+# ---- load: what the host's `w1700k load` does, from files in this root -----------------------
+
+# The manifest is generated with the root (platform/rootfs/build.py) from firmware.json:
+#   ROM_BASE ROM_SIZE ROM_SHA256 (the ROMs the set is written for, space-separated) and
+#   IMAGES, a line per container in download order: role file sha256 [flags]
+load() {
+	[ -r "$FW/manifest" ] || die "no firmware set in $FW"
+	. "$FW/manifest"
+	[ -c "$DEV" ] || die "no $DEV: the radio driver is not loaded"
+	mkdir -p "$RUN"
+
+	# Every container is the one the manifest names, before anything is touched.
+	echo "$IMAGES" | while read -r role file digest flags; do
+		[ -n "$role" ] || continue
+		found=$(sha256sum "$FW/$file" 2>/dev/null) || { say "$FW/$file is missing"; exit 1; }
+		[ "${found%% *}" = "$digest" ] || { say "$FW/$file is not the $role of the manifest"; exit 1; }
+	done || exit 1
+
+	# Host ownership, RESET_MT, ownership again (the reset revokes it).
+	mt7996-probe "$DEV" 0x00901000 4 --acquire > /dev/null || die 'host ownership was not given'
+	mt7996-download "$DEV" --reset > /dev/null || die 'RESET_MT failed'
+	mt7996-probe "$DEV" 0x00901000 4 --acquire > /dev/null || die 'host ownership was not given after the reset'
+
+	# The set is written for one ROM: its patch redirects ROM instructions by address and it
+	# and the WM call into the ROM by address. Nothing is downloaded onto another.
+	: > "$RUN/rom.bin"
+	at=$((ROM_BASE))
+	end=$((ROM_BASE + ROM_SIZE))
+	while [ "$at" -lt "$end" ]; do
+		mt7996-probe "$DEV" "$(printf '0x%08x' "$at")" 4096 --raw "$RUN/rom.part" > /dev/null ||
+			die "the radio's ROM could not be read at $(printf '0x%08x' "$at")"
+		cat "$RUN/rom.part" >> "$RUN/rom.bin"
+		at=$((at + 4096))
+	done
+	rm -f "$RUN/rom.part"
+	found=$(sha256sum "$RUN/rom.bin")
+	found=${found%% *}
+	[ "$(wc -c < "$RUN/rom.bin")" -eq "$((ROM_SIZE))" ] || die "the radio's ROM was not read whole; nothing was downloaded"
+	rm -f "$RUN/rom.bin"
+	known=0
+	for digest in $ROM_SHA256; do
+		[ "$digest" = "$found" ] && known=1
+	done
+	[ "$known" = 1 ] || die "this radio's ROM ($found) is not one our firmware is written for; nothing was downloaded." \
+		"The host's w1700k can look into it (its unknown_rom setting)"
+
+	echo "$IMAGES" | while read -r role file digest flags; do
+		[ -n "$role" ] || continue
+		# shellcheck disable=SC2086  # flags are words
+		mt7996-download "$DEV" "$FW/$file" --i-understand $flags > /dev/null || { say "$role download failed"; exit 1; }
+	done || exit 1
+
+	# The unit's calibration data (the factory partition's EEPROM image), for the WM.
+	n=$(sed -n 's/^mtd\([0-9]*\):.*"calibration"$/\1/p' "$MTD_TABLE")
+	[ -n "$n" ] || die 'no calibration partition'
+	dd if="$MTD_DEV${n}ro" of="$RUN/eeprom.bin" bs=4096 skip=5 count=4 2>/dev/null || die 'the calibration data could not be read'
+	[ "$(wc -c < "$RUN/eeprom.bin")" -eq 16384 ] || die 'the calibration data is short'
+	# an MT7996 EEPROM image begins 0x90 0x79 (the SHA-256 of those two octets: no applet for
+	# octets is sure to be in the root, sha256sum is)
+	start=$(dd if="$RUN/eeprom.bin" bs=1 count=2 2>/dev/null | sha256sum)
+	[ "${start%% *}" = 3faa305fccde08058ca411252fe3e832d9eba667d7c0267342960fc3fe5f0ce5 ] ||
+		die 'the calibration partition does not hold an MT7996 EEPROM image'
+}
+
+case ${1:-} in
+run) run ;;
+start) start ;;
+stop) stop ;;
+status) status ;;
+load) load ;;
+args) arguments ;;
+*)
+	echo "usage: w1700k-sniffer run|start|stop|status|load|args" >&2
+	exit 2
+	;;
+esac

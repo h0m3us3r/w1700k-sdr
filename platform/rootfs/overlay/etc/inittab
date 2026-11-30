@@ -2,5 +2,6 @@
 ::sysinit:/etc/init.d/rcS
 console::respawn:/bin/sh
 ::respawn:/usr/sbin/w1700k-keyslot serve
+::respawn:/usr/sbin/w1700k-sniffer run
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/bin/umount -a -r
