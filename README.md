@@ -196,7 +196,7 @@ uv run build.py check                  # the test suite; its report: tests/build
 
 sudo init/host/link up IFACE           # 192.168.1.10/24 on the NIC cabled to lan3
 sudo init/host/tftp-forward enable IFACE   # or skip it and pass --stock-transport serial to init/install
-init/install                           # back up the NAND, install, save the radio calibration
+uv run init/install.py                 # back up the NAND, install, save the radio calibration (Linux/macOS/Windows)
 
 sudo init/host/link keep IFACE10G 10.77.0.10/24 9216  # the 10 GbE stream link: address, jumbo frames
 host/stream/build/w1700k-stream &                      # the stream, for every consumer on this host
@@ -232,13 +232,14 @@ has the details.
 
 ## Updating over ssh
 
-Once installed, a unit takes its updates over the Ethernet cable to `lan3`
-alone, no serial console:
+Once installed, a unit takes its updates over Ethernet (`lan3` `192.168.1.1` or `eth1` `10.77.0.1` — both serve subnet-only DHCP via `w1700k-dhcp`), no serial console:
 
 ```sh
 uv run build.py
-init/flash --ssh                                           # this build: the loader and the root, one reboot
-init/flash --bundle platform/build/images/w1700k-update.tar   # the same from an update archive
+uv run init/flash.py --ssh                                          # this build: the loader and the root, one reboot
+uv run init/flash.py --rootfs --ssh --device-ip 10.77.0.1           # rootfs over eth1
+uv run init/flash.py --rootfs --ssh --no-rollback --device-ip 10.77.0.1  # omit rootfs.old copy on W25N04LV
+uv run init/flash.py --bundle platform/build/images/w1700k-update.tar   # the same from an update archive
 ```
 
 `uv run build.py` also writes the archive, `w1700k-update.tar` (3 MiB): the loader, the
