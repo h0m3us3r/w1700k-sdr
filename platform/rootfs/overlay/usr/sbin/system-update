@@ -6,8 +6,11 @@
 # environment). init/flash --ssh drives this.
 #
 #   system-update status                what runs, what is staged, what the loader made of it
-#   system-update stage IMAGE SHA256    leave IMAGE (a SquashFS root, e.g. in /work) for the
+#   system-update stage [--no-rollback] IMAGE SHA256
+#                                       leave IMAGE (a SquashFS root, e.g. in /work) for the
 #                                       loader, with the running root beside it to go back to
+#                                       (omit the rollback copy with --no-rollback when durable
+#                                       storage cannot hold two copies, e.g. W25N04LV 256 KiB NAND)
 #   system-update stage-loader IMAGE SHA256
 #                                       leave IMAGE (a second loader, w1700k-loader-b.itb) for
 #                                       the first loader to put in `loader-b` and start
@@ -137,8 +140,14 @@ status)
 	echo "loader_failed=$(loader_note loader_failed)"
 	;;
 stage)
-	image=${2:-} want=${3:-}
-	[ -f "$image" ] && [ -n "$want" ] || fail "usage: system-update stage IMAGE SHA256"
+	no_rollback=0
+	shift
+	if [ "${1:-}" = --no-rollback ]; then
+		no_rollback=1
+		shift
+	fi
+	image=${1:-} want=${2:-}
+	[ -f "$image" ] && [ -n "$want" ] || fail "usage: system-update stage [--no-rollback] IMAGE SHA256"
 	installed || fail "this boot runs from RAM, not from the installed root"
 	loader_applies || fail "the loader on this unit does not apply staged updates: " \
 		"flash it once over the serial console (init/flash --loader)"
@@ -154,26 +163,40 @@ stage)
 	request=$(request)
 	unwritten "$request" "not staged" root
 	/usr/sbin/durable-run sh -eu -c '
-		staged=$1 image=$2 want=$3 root=$4 old=$5 size=$6
+		staged=$1 image=$2 want=$3 root=$4 old=$5 size=$6 no_rollback=$7
 		mkdir -p "$staged"
 		# A loader staged beside it stays; the request goes first, so nothing half is acted on.
 		keep=$(sed -n "/^loader_new=/p" "$staged/request" 2>/dev/null || :)
 		rm -f "$staged/request" "$staged/request.part" "$staged/rootfs.new" "$staged/rootfs.old"
 		sync
 		free=$(($(df -k /durable | sed -n 2p | tr -s " " | cut -d" " -f4) * 1024))
-		[ "$free" -gt $((2 * size + 1048576)) ] || { echo "durable storage has $free bytes free" >&2; exit 1; }
+		if [ "$no_rollback" = 1 ]; then
+			need=$((size + 1048576))
+			[ "$free" -gt "$need" ] || { echo "durable storage has $free bytes free (need $need)" >&2; exit 1; }
+		else
+			need=$((2 * size + 1048576))
+			[ "$free" -gt "$need" ] || { echo "durable storage has $free bytes free (need $need for rollback; pass --no-rollback to omit rootfs.old)" >&2; exit 1; }
+		fi
 		cp "$image" "$staged/rootfs.new"
-		cat "$root" > "$staged/rootfs.old"
+		if [ "$no_rollback" != 1 ]; then
+			cat "$root" > "$staged/rootfs.old"
+		fi
 		sync
 		[ "$(sha256sum < "$staged/rootfs.new" | cut -d" " -f1)" = "$want" ]
-		[ "$(sha256sum < "$staged/rootfs.old" | cut -d" " -f1)" = "$old" ]
+		if [ "$no_rollback" != 1 ]; then
+			[ "$(sha256sum < "$staged/rootfs.old" | cut -d" " -f1)" = "$old" ]
+		fi
 		# The request last and whole: the loader acts on it alone.
 		{ printf "update_new=%s\nupdate_old=%s\n" "$want" "$old"; [ -z "$keep" ] || echo "$keep"; } > "$staged/request.part"
 		sync
 		mv "$staged/request.part" "$staged/request"
 		sync
-	' sh "$STAGED" "$image" "$want" "$root" "$old" "$size" || fail "nothing is staged"
-	echo "system-update: staged $want over $old; reboot to have the loader write it"
+	' sh "$STAGED" "$image" "$want" "$root" "$old" "$size" "$no_rollback" || fail "nothing is staged"
+	if [ "$no_rollback" = 1 ]; then
+		echo "system-update: staged $want over $old (no rollback copy); reboot to have the loader write it"
+	else
+		echo "system-update: staged $want over $old; reboot to have the loader write it"
+	fi
 	;;
 stage-loader)
 	image=${2:-} want=${3:-}
@@ -231,7 +254,7 @@ cancel)
 	echo "system-update: nothing is staged"
 	;;
 *)
-	echo "usage: system-update status | stage IMAGE SHA256 | stage-loader IMAGE SHA256 | confirm | cancel" >&2
+	echo "usage: system-update status | stage [--no-rollback] IMAGE SHA256 | stage-loader IMAGE SHA256 | confirm | cancel" >&2
 	exit 2
 	;;
 esac
