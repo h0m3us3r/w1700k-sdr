@@ -1,14 +1,21 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "numpy>=1.26",
+#     "pyserial>=3.5",
+# ]
+# ///
 """Run the test suite and write what happened as a web page.
 
-    tools/test_report.py [--tests DIR] [--out DIR] [--pattern GLOB]
+    uv run tools/test_report.py [--tests DIR] [--out DIR] [--pattern GLOB]
 
 Runs every test under DIR (default tests/) as `python3 -m unittest discover` does, with the same
 progress on the terminal and the same exit status, and writes OUT/report.html (default
 tests/build/, one self-contained file) and OUT/report.json: every test with its outcome and
 time, grouped by module under what the module says it tests; failures with their tracebacks,
-skips with their reasons. `make check` runs this.
+skips with their reasons. `uv run build.py check` runs this.
 
 A sweep of the stream modes on a real unit (tools/unit_sweep.py) leaves OUT/unit-sweep.json; when
 one is there, the page shows it too, with when it was run.

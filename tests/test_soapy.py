@@ -3,6 +3,7 @@
 fed by a fake export over loopback, and the fake controller of the spectrum server's tests standing
 in for `w1700k serve`. What the device says of the receiver, which requests its setters make, and
 that the samples come in order, bit for bit, with times that account for every one lost."""
+import host_build
 import json
 import os
 import shutil
@@ -53,10 +54,7 @@ class SoapyTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        for directory in (STREAM, SOAPY):
-            result = subprocess.run(["make", "-C", directory], capture_output=True, text=True)
-            if result.returncode:
-                raise AssertionError("build failed:\n" + result.stdout + result.stderr)
+        host_build.build("stream", "soapy")
         cls.tmp = tempfile.mkdtemp()
         cls.tool = os.path.join(cls.tmp, "soapy_check")
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",

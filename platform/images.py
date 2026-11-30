@@ -1,5 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Package the kernel, device tree and root into the images the installer writes.
 
     platform/images.py
@@ -232,7 +236,7 @@ def update_archive(root):
 
 def main():
     for path in (KERNEL_IMAGE, DTB, ROOTFS_IMAGE, BUSYBOX, MKIMAGE, LOADER_B):
-        require(path.is_file(), f'{path} is missing; build it first (see the top-level Makefile)')
+        require(path.is_file(), f'{path} is missing; build it first (uv run build.py images builds all of them)')
     IMAGES.mkdir(parents=True, exist_ok=True)
     root = ROOTFS_IMAGE.read_bytes()
     require(len(root) <= partitions.ROOTFS_VOLUME_BYTES, 'the root does not fit its volume')

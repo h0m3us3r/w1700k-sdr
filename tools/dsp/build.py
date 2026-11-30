@@ -1,5 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Build the DMA helper and idle DSP test image with LLVM; no hardware access."""
 import argparse
 import json

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The packaging steps (platform/images.py, loader, dumper) and, once `make` has
+"""The packaging steps (platform/images.py, loader, dumper) and, once `uv run build.py` has
 run, the images themselves."""
 import gzip
 import hashlib
@@ -121,7 +121,7 @@ class Durable(unittest.TestCase):
 def built(*names):
     paths = [IMAGES / name for name in names]
     return unittest.skipUnless(all(path.is_file() for path in paths),
-                               'the images are not built (run make)')
+                               'the images are not built (uv run build.py)')
 
 
 class BuiltImages(unittest.TestCase):

@@ -1,15 +1,19 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Build the cross toolchain and the unit's root filesystem with Buildroot.
 
-    platform/rootfs/build.py toolchain   # configure Buildroot, build toolchain and packages
-    platform/rootfs/build.py image       # add the driver and clients, build rootfs.squashfs
+    uv run platform/rootfs/build.py toolchain   # configure Buildroot, build toolchain and packages
+    uv run platform/rootfs/build.py image       # add the driver and clients, build rootfs.squashfs
 
 Buildroot is only the cross-build tool: the unit runs musl, BusyBox init,
 Dropbear and the SDR programs from a read-only SquashFS. `toolchain` also builds
 the host tools the kernel and U-Boot builds use (bison, flex, mtd-utils).
 `image` stages the overlay with the kernel module and the clients built by
-`make -C platform/linux module reader`, then lets Buildroot repack the image.
+`platform/linux/sdr.py`, then lets Buildroot repack the image.
 """
 import argparse
 import hashlib
@@ -35,6 +39,9 @@ CLIENT_DIR = ROOT / 'kernel/w1700k_sdr/build'
 CLIENTS = ('mt7996-probe', 'mt7996-download', 'mt7996-stream', 'mt7996-ctl', 'w1700k-led',
            'w1700k-key', 'w1700k-gps-line', 'w1700k-efr32-line', 'w1700k-port-link')
 LICENSE = ROOT / 'kernel/w1700k_sdr/LICENSE.mt76'
+# Overlay files that are programs; everything else is data. The modes are said here and not
+# read from the checkout: a checkout on a filesystem without them (Windows) builds the same root.
+EXECUTABLE_DIRS = ('usr/sbin/', 'etc/init.d/')
 # Host tools that the kernel and U-Boot builds take from Buildroot.
 HOST_PACKAGES = ('host-bison', 'host-flex')
 REQUIRED = ('BR2_aarch64=y', 'BR2_REPRODUCIBLE=y', 'BR2_TOOLCHAIN_BUILDROOT_MUSL=y',
@@ -96,20 +103,25 @@ def fw_env_config():
             f'/dev/ubi0:{secondary} 0x0 {size:#x}\n')
 
 
+def overlay_mode(name):
+    """The mode of the overlay file `name` (a path relative to the overlay, with slashes)."""
+    return 0o755 if name.startswith(EXECUTABLE_DIRS) else 0o644
+
+
 def overlay_files(with_sdr):
     """Every overlay file as {relative path: (bytes, mode)}."""
     files = {}
     templates = UNIT / 'overlay'
     for path in sorted(templates.rglob('*')):
         if path.is_file():
-            files[str(path.relative_to(templates))] = (path.read_bytes(),
-                                                       path.stat().st_mode & 0o777)
+            name = path.relative_to(templates).as_posix()
+            files[name] = (path.read_bytes(), overlay_mode(name))
     files['etc/fw_env.config'] = (fw_env_config().encode(), 0o644)
     if with_sdr:
         missing = [path for path in [MODULE, *(CLIENT_DIR / name for name in CLIENTS)]
                    if not path.is_file()]
         require(not missing, 'missing ' + ', '.join(str(p.relative_to(ROOT)) for p in missing)
-                + '; run make -C platform/linux module reader')
+                + '; run uv run platform/linux/sdr.py')
         files['lib/modules/w1700k_sdr.ko'] = (MODULE.read_bytes(), 0o644)
         for name in CLIENTS:
             files[f'usr/sbin/{name}'] = ((CLIENT_DIR / name).read_bytes(), 0o755)

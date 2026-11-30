@@ -1,5 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Verify MEM_DMA moves one stopped 2048-sample capture into DSP0 DTCM.
 
 Requires load.py's running image, band 0 configured, viewer and stream stopped.

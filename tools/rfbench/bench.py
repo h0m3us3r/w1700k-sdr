@@ -1,5 +1,11 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "numpy>=1.26",
+# ]
+# ///
 """Measure the receiver against a HackRF test tone (tools/rfbench/hrftone).
 
     bench.py level [--tx-gain DB]          set the tone's level: one tone at 2450 MHz, read back

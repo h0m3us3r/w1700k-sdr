@@ -501,7 +501,7 @@ static void cpus_but(cpu_set_t *set, uint32_t cpu, int all)
 	CPU_ZERO(set);
 	for (k = 0; k < n && k < CPU_SETSIZE; k++)
 		if (all || (uint32_t)k != cpu)
-			CPU_SET(k, set);
+			CPU_SET((size_t)k, set);
 }
 
 /* Where the senders run beside a pump on `pump`: each on a CPU of its own,

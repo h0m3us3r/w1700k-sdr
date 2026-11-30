@@ -2,6 +2,7 @@
 """w1700k-stream against a fake export over loopback, read through its shared memory: samples
 unpacked bit-exact, events and losses tagged, the roll-off correction's gain where it applies and
 nowhere else, runs restarted on request, and the export's integrity counted."""
+import host_build
 import cmath
 import fcntl
 import math
@@ -42,8 +43,8 @@ def rolloff_320(x):
 
 
 def build_problem():
-    if not shutil.which("make") or not shutil.which(os.environ.get("CXX", "c++")):
-        return "no make or C++ compiler"
+    if not shutil.which(os.environ.get("CXX", "c++")):
+        return "no C++ compiler"
     probe = subprocess.run([os.environ.get("CXX", "c++"), "-x", "c++", "-fsyntax-only", "-"],
                            input="#include <fftw3.h>\n", text=True, capture_output=True)
     return "FFTW3 headers missing" if probe.returncode else None
@@ -100,9 +101,7 @@ class Service(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        result = subprocess.run(["make", "-C", STREAM], capture_output=True, text=True)
-        if result.returncode:
-            raise AssertionError("build failed:\n" + result.stdout + result.stderr)
+        host_build.build("stream")
 
     RECEIVE_MIB, RX_THREADS = 64, 2
     OPTIONS = []
@@ -600,9 +599,7 @@ class TransformPlans(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        result = subprocess.run(["make", "-C", STREAM], capture_output=True, text=True)
-        if result.returncode:
-            raise AssertionError("build failed:\n" + result.stdout + result.stderr)
+        host_build.build("stream")
 
     def setUp(self):
         self.cache = tempfile.mkdtemp()
@@ -737,7 +734,12 @@ class OwnPriority(Service):
         self.assertIn("PermissionError", other.stderr)
 
 
+@unittest.skipIf(build_problem(), build_problem())
 class Options(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        host_build.build("stream")
+
     def test_a_unit_that_is_not_an_address_is_refused(self):
         result = subprocess.run([BINARY, "--unit", "the-unit", "--name", "/w1700k-test-%d-unit" % os.getpid(),
                                  "--bind", "127.0.0.1", "--port", str(free_udp_port()), "--ring-mib", "16",

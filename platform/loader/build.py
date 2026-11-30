@@ -1,5 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Build our U-Boot (the loader) as a FIT that stock U-Boot boots from NAND.
 
     platform/loader/build.py      -> platform/build/images/w1700k-loader.itb

@@ -38,7 +38,7 @@ BINS, BLOCKS = 64, 32
 CHUNK_BYTES, WORD_BYTES = 8192, 4
 OFF, RUNNING = 0, 1
 FAILURES = {2: 'DSP core 0 does not run the occupancy program: the firmware set on the unit has no DSP image '
-               '(rebuild with make -C firmware, then w1700k load)',
+               '(rebuild with uv run build.py firmware, then w1700k load)',
             3: 'the radio\'s second DMA engine was not idle',
             4: 'a copy into the DSP core did not finish',
             5: 'the DSP core did not answer'}

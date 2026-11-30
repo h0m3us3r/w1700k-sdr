@@ -1,5 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Every macro name under include/hw/ is defined exactly once.
 
 Parses every header (comments stripped, continuation lines joined) and reports

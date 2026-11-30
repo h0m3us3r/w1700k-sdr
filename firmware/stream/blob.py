@@ -103,25 +103,23 @@ def _alloc_sections(elf):
 
 def compile_blob(sources, defines, base, limit):
     """Compile and link sources into one blob at `base`, its entry (section .text.entry) first."""
-    tools = {t: shutil.which(t) for t in ('clang', 'ld.lld', 'llvm-objcopy')}
-    missing = [t for t, path in tools.items() if not path]
-    if missing:
-        raise SystemExit('the stream firmware build needs ' + ', '.join(missing))
-    flags = CFLAGS + [f'-I{HERE.parents[1] / "include"}'] + [f'-D{k}={v}' for k, v in defines.items()]
+    import toolchain
+    tools = toolchain.find_tools(('clang', 'ld.lld', 'llvm-objcopy'))
+    flags = toolchain.adapt_cflags(CFLAGS, tools['zig']) + [f'-I{HERE.parents[1] / "include"}'] + [f'-D{k}={v}' for k, v in defines.items()]
     with tempfile.TemporaryDirectory() as tmp:
         objects = []
         for i, source in enumerate(sources):
             obj = Path(tmp, f'{i}.o')
-            subprocess.run([tools['clang'], *flags, '-c', str(HERE / source), '-o', str(obj)], check=True)
+            subprocess.run([*tools['clang'], *flags, '-c', str(HERE / source), '-o', str(obj)], check=True)
             objects.append(str(obj))
         script, elf, raw = Path(tmp, 'blob.ld'), Path(tmp, 'blob.elf'), Path(tmp, 'blob.bin')
         script.write_text(LINKER_SCRIPT.format(base=base))
-        subprocess.run([tools['ld.lld'], '-T', str(script), '--no-relax', '-e', f'{base:#x}', '-o', str(elf),
+        subprocess.run([*tools['ld.lld'], '-T', str(script), '--no-relax', '-e', f'{base:#x}', '-o', str(elf),
                         *objects], check=True)
         sections = _alloc_sections(elf.read_bytes())
         if sections != ['.text']:
             raise SystemExit(f'blob sections other than .text: {sections}')
-        subprocess.run([tools['llvm-objcopy'], '-O', 'binary', '-j', '.text', str(elf), str(raw)], check=True)
+        subprocess.run([*tools['llvm-objcopy'], '-O', 'binary', '-j', '.text', str(elf), str(raw)], check=True)
         code = raw.read_bytes()
     code += bytes(-len(code) % 4)
     if len(code) > limit - base:

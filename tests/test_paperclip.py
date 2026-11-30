@@ -760,7 +760,7 @@ class AcrossAReboot(test_loader_update.Model):
 
 
 @unittest.skipUnless((config.SQUASHFS_TOOLS / 'unsquashfs').exists() and config.ROOTFS.exists(),
-                     'needs the built root and squashfs tools (make)')
+                     'needs the built root and squashfs tools (uv run build.py)')
 class NoLoginKey(unittest.TestCase):
     """init/install, init/flash and init/provision --no-login-key: a unit's root with no key
     built in, for a unit that takes its key from its reset button alone. Not the default."""

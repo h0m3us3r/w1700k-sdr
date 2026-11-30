@@ -191,8 +191,8 @@ one until you pass `--i-dont-care-about-nand-corruption`, and asks for a raw
 dump of it (`init/rawdump`) for the maintainers.
 
 ```sh
-make                                   # everything, from public sources (~10 min plus downloads)
-make check                             # the test suite; its report: tests/build/report.html
+uv run build.py                        # everything, from public sources (~10 min plus downloads; uses Docker/Podman off Linux)
+uv run build.py check                  # the test suite; its report: tests/build/report.html
 
 sudo init/host/link up IFACE           # 192.168.1.10/24 on the NIC cabled to lan3
 sudo init/host/tftp-forward enable IFACE   # or skip it and pass --stock-transport serial to init/install
@@ -219,7 +219,7 @@ anything. Move such a unit once, over the serial console, with the host set up
 as for a first installation:
 
 ```sh
-make
+uv run build.py
 init/install --force       # installs again on the new layout; the NAND backup you have is kept
 init/restore --stock-slot  # puts back stock's second firmware slot, which the old layout reached into
 ```
@@ -236,12 +236,12 @@ Once installed, a unit takes its updates over the Ethernet cable to `lan3`
 alone, no serial console:
 
 ```sh
-make
+uv run build.py
 init/flash --ssh                                           # this build: the loader and the root, one reboot
 init/flash --bundle platform/build/images/w1700k-update.tar   # the same from an update archive
 ```
 
-`make` also writes the archive, `w1700k-update.tar` (3 MiB): the loader, the
+`uv run build.py` also writes the archive, `w1700k-update.tar` (3 MiB): the loader, the
 root and a list of their digests, in one file that can be handed to someone
 who has the tools but does not build. Either command takes about a minute.
 `init/flash --rootfs --ssh` and `--loader --ssh` update one of the two.
@@ -268,21 +268,23 @@ console. A unit's login key does not: `init/key` and a paperclip set it
 ([docs/platform-and-firmware.md](docs/platform-and-firmware.md#the-paperclip-login-key-initkey)). [docs/platform-and-firmware.md](docs/platform-and-firmware.md#3-installation-updates--paperclip-key-init) has the details, and what to
 do with a unit installed from an earlier version.
 
-Build requirements: a C/C++ compiler, make, git, Python 3.10+, the usual
-Buildroot prerequisites, clang, ld.lld, llvm-objcopy and llvm-readobj (RISC-V
-firmware), openssl (firmware container encryption), and
+Build requirements: [`uv`](https://docs.astral.sh/uv/) (Python 3.10+). On macOS or Windows
+(or anywhere with `--docker`), Linux-only targets build automatically inside a container
+(Docker or Podman, `platform/docker/Dockerfile`). Native Linux builds need a C/C++ compiler,
+git, the usual Buildroot prerequisites, clang ≥ 17, ld.lld and llvm-objcopy (or `zig` /
+`ziglang` for the RISC-V firmware), openssl (firmware container encryption), and
 `libfftw3-dev` and `zlib` for the stream service and the spectrum server. No vendor firmware is
 downloaded or needed.
 
 ## Testing
 
 ```sh
-make check        # every test; needs no unit
-make sweep        # every stream mode on a real unit, about five minutes
-make bench        # watch the stream this host takes in, until Ctrl-C, and report
+uv run build.py check        # every test; needs no unit
+uv run build.py sweep        # every stream mode on a real unit, about five minutes
+uv run build.py bench        # watch the stream this host takes in, until Ctrl-C, and report
 ```
 
-`make check` runs the suite as `python3 -m unittest discover -s tests` does and
+`uv run build.py check` runs the suite as `python3 -m unittest discover -s tests` does and
 writes a page of what happened, `tests/build/report.html`: every test by module
 under what the module says it tests, failures with their tracebacks, skips with
 their reasons. The tests stand in for the hardware: simulated units for
@@ -292,17 +294,17 @@ flash, and the host programs fed over loopback.
 
 Every push and every pull request has it run on GitHub
 (`.github/workflows/tests.yml`), a push in the repository pushed to, so a fork
-shows its own result first: `make firmware host`, then `make check`, on
+shows its own result first: `python3 build.py --native firmware host`, then `python3 build.py --native check`, on
 the oldest Python the project promises and on a current one, with the report
 page kept with each run. GitHub lists a run by its jobs, one a Python, and
 not by its tests: the breakdown is in each job's step "Say what the tests did"
 and on the run's summary page (`tools/ci_report.py`), the count, a line for
 each test module, each skipped test with its reason and each failed test with
 what it said. The tests that need the kernel, the root filesystem
-or the boot images built skip there and say so; they run where `make` has
+or the boot images built skip there and say so; they run where `uv run build.py` has
 been run.
 
-`make sweep` (`tools/unit_sweep.py`) does what they cannot. With a unit
+`uv run build.py sweep` (`tools/unit_sweep.py`) does what they cannot. With a unit
 reachable and `w1700k-stream` running, it runs every band at every sample rate,
 every other packing the link carries, and the 640/2 capture, a few seconds
 each, and checks that the samples arrive at the rate set, that next to none are
@@ -310,7 +312,7 @@ lost, that they are the kind the packing makes, that their level is plausible,
 that the synthesizer is in lock, and that the front LED shows the mode. Its
 results join the report page.
 
-`make bench` (`tools/host_bench.py`) measures the host, not the unit. Use the
+`uv run build.py bench` (`tools/host_bench.py`) measures the host, not the unit. Use the
 receiver as you mean to, the spectrum page open in a browser for instance, and
 let it run beside: it changes nothing, and every second writes down what the
 stream service filed and lost, what the adapter itself missed, how busy each
