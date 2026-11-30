@@ -57,6 +57,7 @@ DEFAULTS = {
 
 def load(path=CONFIG_FILE):
     settings = dict(DEFAULTS)
+    loaded = {}
     if Path(path).is_file():
         loaded = json.loads(Path(path).read_text())
         unknown = sorted(set(loaded) - set(DEFAULTS))
@@ -66,7 +67,14 @@ def load(path=CONFIG_FILE):
         if settings['stock_transport'] not in ('tftp', 'serial'):
             raise SystemExit(f'{path}: stock_transport is "tftp" or "serial", not '
                              f'{settings["stock_transport"]!r}')
-    if os.geteuid() == 0:
+    if sys.platform != 'linux':
+        if 'uart' not in loaded:
+            settings['uart'] = 'auto'
+        if 'stock_transport' not in loaded:
+            settings['stock_transport'] = 'serial'
+        if 'stock_port' not in loaded and settings['stock_transport'] == 'tftp':
+            settings['stock_port'] = 69
+    if hasattr(os, 'geteuid') and os.geteuid() == 0:
         settings['stock_port'] = 69
     return settings
 
@@ -74,7 +82,10 @@ def load(path=CONFIG_FILE):
 def add_arguments(parser, settings):
     """The connection flags every tool shares, with the loaded settings as defaults."""
     parser.add_argument('--uart', default=settings['uart'],
-                        help='serial console device (default: %(default)s)')
+                        help='serial console device, or "auto" to pick a single USB adapter '
+                             '(default: %(default)s)')
+    parser.add_argument('--list-ports', action='store_true',
+                        help='list detected serial ports and exit')
     parser.add_argument('--host-ip', default=settings['host_ip'],
                         help="this host's address on the unit's link (default: %(default)s)")
     parser.add_argument('--device-ip', default=settings['device_ip'],
@@ -125,4 +136,4 @@ def durable(nand):
 def require_images(*paths):
     missing = [str(path) for path in paths if not Path(path).is_file()]
     if missing:
-        raise SystemExit('missing build output: ' + ', '.join(missing) + '; run `make`')
+        raise SystemExit('missing build output: ' + ', '.join(missing) + '; run `uv run build.py`')

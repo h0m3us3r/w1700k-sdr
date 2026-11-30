@@ -72,7 +72,8 @@ def private_file(path, data, mode=0o600):
     """Write a file only the user can read; the parent is created likewise."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_BINARY', 0),
+                         mode)
     with os.fdopen(descriptor, 'wb') as stream:
         stream.write(data)
     os.chmod(path, mode)

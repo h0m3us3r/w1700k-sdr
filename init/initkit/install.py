@@ -72,6 +72,8 @@ def run(settings, expect_serial=None, authorized_key=None, import_host_key=None,
                              'init/flash, or pass --force to install from scratch')
 
         print('install: booting the write-free dumper')
+        if settings.stock_transport == 'tftp':
+            session.wait_for_tftp('tftp-stock')
         stock.stage(console, log, settings, config.DUMPER, session.served)
         stock.boot(console, 'dumper')
         nand, serial = examine(console, log, backup_only, accept_untested)
@@ -87,6 +89,7 @@ def run(settings, expect_serial=None, authorized_key=None, import_host_key=None,
             print(f'install: keeping the existing backup {existing}')
         else:
             print('install: backing up the NAND data')
+            session.wait_for_tftp('tftp-transfer')
             backup.dump(console, log, settings, session.served, directory, serial)
         calibration = backup.extract_eeprom(existing, directory)
         print(f'install: radio calibration saved to {calibration}')

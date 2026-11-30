@@ -21,6 +21,7 @@ def serve(session, path, name=None):
 
 
 def loader_network(session):
+    session.wait_for_tftp('tftp-transfer')
     settings = session.settings
     command(session.console, f'setenv ipaddr {settings.device_ip}; '
                              f'setenv serverip {settings.host_ip}; '
@@ -47,6 +48,8 @@ def write_loader_slot(session):
     console = session.console
     console.expect_prompt('stock', timeout=10)
     image, extent = padded_loader(session)
+    if session.settings.stock_transport == 'tftp':
+        session.wait_for_tftp('tftp-stock')
     stock.stage(console, session.log, session.settings, image, session.served)
     for line in layout.loader_write(extent):
         command(console, line, limit=300)

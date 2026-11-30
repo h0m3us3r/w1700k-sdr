@@ -22,6 +22,7 @@ Standalone, it serves a directory by hand:
 """
 
 import argparse
+import errno
 import hashlib
 import os
 import socket
@@ -271,7 +272,8 @@ class Transfer:
 
     def write(self, path, blksize, accepted, overwrite):
         """Receive into `path`. Returns (bytes, sha256) or (None, None)."""
-        flags = os.O_WRONLY | os.O_CREAT | (0 if overwrite else os.O_EXCL)
+        flags = (os.O_WRONLY | os.O_CREAT | (0 if overwrite else os.O_EXCL)
+                 | getattr(os, 'O_BINARY', 0))
         try:
             handle = os.open(path, flags, 0o600)
         except FileExistsError:
@@ -358,7 +360,7 @@ def prioritize(log):
     try:
         os.nice(-20)
         log(f'scheduling: nice -20 (no SCHED_FIFO: {reason})')
-    except OSError:
+    except (OSError, AttributeError):
         log(f'scheduling: left at default ({reason})')
 
 
@@ -370,17 +372,17 @@ def serve(root, address, port, allow_write, overwrite, timeout, retries,
         print(f'tftpd: {message}', file=out, flush=True)
 
     listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind((address, port))
-    bound = listener.getsockname()
-    log(f'serving {root} on {bound[0]}:{bound[1]} '
-        f'({"read/write" if allow_write else "read-only"})')
-    log(f'device: setenv serverip {bound[0]}'
-        + (f'; setenv tftpdstp {bound[1]}' if bound[1] != 69 else ''))
-    if priority:
-        prioritize(log)
-    served = 0
     try:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((address, port))
+        bound = listener.getsockname()
+        log(f'serving {root} on {bound[0]}:{bound[1]} '
+            f'({"read/write" if allow_write else "read-only"})')
+        log(f'device: setenv serverip {bound[0]}'
+            + (f'; setenv tftpdstp {bound[1]}' if bound[1] != 69 else ''))
+        if priority:
+            prioritize(log)
+        served = 0
         if ready is not None:
             ready(bound)
         while True:
@@ -463,8 +465,8 @@ def main(argv=None):
         port = int(port)
     except ValueError:
         raise SystemExit(f'tftpd: {port!r} is not a port') from None
-    if port < 1024 and os.geteuid() != 0:
-        print(f'tftpd: port {port} needs root; see init/host/tftp-forward',
+    if port < 1024 and hasattr(os, 'geteuid') and os.geteuid() != 0:
+        print(f'tftpd: port {port} needs root; use --stock-transport serial or see init/host/tftp-forward',
               file=sys.stderr)
     serve(root, address, port, arguments.allow_write, arguments.overwrite,
           arguments.timeout, arguments.retries, arguments.once,
@@ -481,6 +483,13 @@ if __name__ == '__main__':
 # One server per role, each in its own thread, for the whole of an init run.
 # ---------------------------------------------------------------------------
 
+_ADDR_NOT_AVAIL = {errno.EADDRNOTAVAIL, getattr(errno, 'WSAEADDRNOTAVAIL', 10049)}
+
+
+def _is_addr_not_avail(exc):
+    return getattr(exc, 'errno', None) in _ADDR_NOT_AVAIL or getattr(exc, 'winerror', None) == 10049
+
+
 class ServerThread:
     """Serve `root` for as long as a run needs, one fresh socket per transfer.
 
@@ -488,11 +497,16 @@ class ServerThread:
     consecutive transfers come from nearly the same port; a socket kept from the
     previous transfer would answer into the next one ("First block is not
     block 1"). A listener that lives for exactly one transfer cannot.
+
+    With `defer_bind=True`, start() returns immediately while the background
+    thread waits for `address` to appear on an active interface (e.g. a NIC
+    whose link is down until the unit powers on); call `wait_ready()` before
+    starting a TFTP transfer.
     """
 
     def __init__(self, root, address, port, allow_write=False, timeout=1.0,
                  retries=30, windowsize_cap=MAX_WINDOWSIZE, priority=False,
-                 log=None, name='tftp'):
+                 log=None, name='tftp', defer_bind=False):
         self.root = Path(root).resolve()
         self.address = address
         self.port = port
@@ -502,6 +516,7 @@ class ServerThread:
         self.windowsize_cap = windowsize_cap
         self.priority = priority
         self.name = name
+        self.defer_bind = defer_bind
         self.log = log or (lambda line: None)
         self.transfers = 0
         self.failure = None
@@ -518,9 +533,14 @@ class ServerThread:
             raise SystemExit(f'tftp {self.name}: bind a specific local address')
         self._thread = threading.Thread(target=self._loop, name=self.name, daemon=True)
         self._thread.start()
-        if not self._ready.wait(wait):
+        if self.defer_bind:
+            return self
+        return self.wait_ready(wait)
+
+    def wait_ready(self, timeout=45.0):
+        if not self._ready.wait(timeout):
             raise SystemExit(f'tftp {self.name}: did not bind {self.address}:{self.port} '
-                             f'within {wait:.0f}s')
+                             f'within {timeout:.0f}s')
         if self.failure is not None:
             raise self.failure
         return self
@@ -530,6 +550,7 @@ class ServerThread:
 
     def _loop(self):
         first = True
+        waited = False
         while not self._stop.is_set():
             try:
                 served = serve(self.root, self.address, self.port, self.allow_write,
@@ -537,6 +558,13 @@ class ServerThread:
                                self.windowsize_cap, out=self._sink,
                                ready=self._bound, priority=self.priority and first)
             except OSError as exc:
+                if self.defer_bind and not self._ready.is_set() and _is_addr_not_avail(exc):
+                    if not waited:
+                        self.log(f'{self.name}: waiting for {self.address}:{self.port} '
+                                 '(interface link down)')
+                        waited = True
+                    self._stop.wait(0.25)
+                    continue
                 self.failure = _bind_failure(self.address, self.port, exc)
                 self._ready.set()
                 return
@@ -577,6 +605,6 @@ def _bind_failure(address, port, exc):
     if isinstance(exc, PermissionError) and port < 1024:
         return SystemExit(
             f'cannot bind {address}:{port}: {exc.strerror}. Stock U-Boot can only '
-            'fetch from UDP 69: run as root, or enable init/host/tftp-forward and '
-            'use the default unprivileged port.')
+            'fetch from UDP 69: use --stock-transport serial (no root or redirect), '
+            'run as root, or enable init/host/tftp-forward on Linux.')
     return SystemExit(f'cannot bind {address}:{port}: {exc}')

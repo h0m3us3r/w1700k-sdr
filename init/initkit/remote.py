@@ -35,8 +35,16 @@ class Link:
 
     def __init__(self, settings, directory, authorized_key=None):
         self.address = settings.device_ip
+        known = Path(directory) / provision.KNOWN_HOSTS
+        key_file = Path(directory) / provision.HOST_KEY
+        if key_file.is_file():
+            existing = known.read_text().splitlines() if known.is_file() else []
+            if not any(line.startswith(f'{self.address} ') for line in existing):
+                public = provision.host_public_key(key_file.read_bytes()).decode()
+                existing.append(f'{self.address} {public}')
+                known.write_text('\n'.join(existing) + '\n')
         self.argv = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
-                     '-o', f'UserKnownHostsFile={Path(directory) / provision.KNOWN_HOSTS}',
+                     '-o', f'UserKnownHostsFile={known}',
                      '-o', 'StrictHostKeyChecking=yes']
         private = Path(authorized_key).expanduser().with_suffix('') if authorized_key else None
         if private and private.is_file():       # the key the root is built to accept
@@ -99,7 +107,7 @@ def wait(link, answering, seconds, clock, sleep):
 
 
 def run(settings, serial=None, authorized_key=None, link=None, clock=time.monotonic, sleep=time.sleep,
-        no_login_key=False):
+        no_login_key=False, no_rollback=False):
     config.require_images(config.ROOTFS)
     serial = config.pick_unit(settings.data_dir, serial)
     directory = config.unit_dir(settings.data_dir, serial)
@@ -136,19 +144,29 @@ def run(settings, serial=None, authorized_key=None, link=None, clock=time.monoto
     code, text = link.call(f'cat > {STAGING}.part && mv {STAGING}.part {STAGING}', data=data, timeout=300)
     if code:
         raise StepFailed(f'the image did not reach the unit: {text.strip()[-300:]}')
-    code, text = tool(link, 'stage', STAGING, digest, timeout=600)
+    stage_args = ('stage', '--no-rollback', STAGING, digest) if no_rollback else ('stage', STAGING, digest)
+    code, text = tool(link, *stage_args, timeout=600)
     if code:
         raise StepFailed(f'the unit did not stage it: {text.strip()[-300:]}')
-    print('  rootfs: staged; rebooting, and the loader writes it')
+    if no_rollback:
+        print('  rootfs: staged without rollback copy (--no-rollback); rebooting, and the loader writes it')
+    else:
+        print('  rootfs: staged; rebooting, and the loader writes it')
     link.call('reboot', timeout=20)
     if not wait(link, False, DOWN_SECONDS, clock, sleep):
         cancel(link)
         raise StepFailed('the unit did not reboot; nothing was written')
 
     if not wait(link, True, UP_SECONDS, clock, sleep):
-        print(f'  the unit has not answered for {UP_SECONDS} s.\n'
-              '  POWER-CYCLE THE UNIT NOW: its loader then puts the previous root back.\n'
-              f'  waiting up to {POWER_CYCLE_SECONDS // 60} min')
+        if no_rollback:
+            print(f'  the unit has not answered for {UP_SECONDS} s.\n'
+                  '  --no-rollback was used (no rootfs.old backup in durable storage); '
+                  'if it does not come up, recover over the serial console (init/flash --rootfs).\n'
+                  f'  waiting up to {POWER_CYCLE_SECONDS // 60} min')
+        else:
+            print(f'  the unit has not answered for {UP_SECONDS} s.\n'
+                  '  POWER-CYCLE THE UNIT NOW: its loader then puts the previous root back.\n'
+                  f'  waiting up to {POWER_CYCLE_SECONDS // 60} min')
         if not wait(link, True, POWER_CYCLE_SECONDS, clock, sleep):
             raise StepFailed('the unit does not answer; reach it over the serial console '
                              '(init/flash --detect-only)')
@@ -187,7 +205,7 @@ def check_layout(link, expected=None):
 
 
 def run_joint(settings, serial=None, authorized_key=None, bundle_path=None, link=None,
-              clock=time.monotonic, sleep=time.sleep, no_login_key=False):
+              clock=time.monotonic, sleep=time.sleep, no_login_key=False, no_rollback=False):
     """The loader and the root in one go, with one reboot: from the update archive at
     `bundle_path` (init/flash --bundle), or from this build's images. Both are staged, the
     first loader writes and starts the second, which writes the root, and once the system is
@@ -251,19 +269,32 @@ def run_joint(settings, serial=None, authorized_key=None, bundle_path=None, link
         code, text = link.call(f'cat > {path}.part && mv {path}.part {path}', data=data, timeout=300)
         if code:
             raise StepFailed(f'the {name} image did not reach the unit: {text.strip()[-300:]}')
-        code, text = tool(link, verb, path, hashlib.sha256(data).hexdigest(), timeout=600)
+        if verb == 'stage' and no_rollback:
+            stage_args = (verb, '--no-rollback', path, hashlib.sha256(data).hexdigest())
+        else:
+            stage_args = (verb, path, hashlib.sha256(data).hexdigest())
+        code, text = tool(link, *stage_args, timeout=600)
         if code:
             cancel(link)
             raise StepFailed(f'the unit did not stage the {name}: {text.strip()[-300:]}')
-    print('  staged; rebooting once, and the loader does the writing')
+    if no_rollback and need_root:
+        print('  staged without rootfs rollback copy (--no-rollback); rebooting once, and the loader does the writing')
+    else:
+        print('  staged; rebooting once, and the loader does the writing')
     link.call('reboot', timeout=20)
     if not wait(link, False, DOWN_SECONDS, clock, sleep):
         cancel(link)
         raise StepFailed('the unit did not reboot; nothing was written')
     if not wait(link, True, UP_SECONDS, clock, sleep):
-        print(f'  the unit has not answered for {UP_SECONDS} s.\n'
-              '  POWER-CYCLE THE UNIT NOW: its first loader then undoes what was not confirmed.\n'
-              f'  waiting up to {POWER_CYCLE_SECONDS // 60} min')
+        if no_rollback and need_root:
+            print(f'  the unit has not answered for {UP_SECONDS} s.\n'
+                  '  --no-rollback was used (no rootfs.old backup in durable storage); '
+                  'if it does not come up, recover over the serial console (init/flash --rootfs).\n'
+                  f'  waiting up to {POWER_CYCLE_SECONDS // 60} min')
+        else:
+            print(f'  the unit has not answered for {UP_SECONDS} s.\n'
+                  '  POWER-CYCLE THE UNIT NOW: its first loader then undoes what was not confirmed.\n'
+                  f'  waiting up to {POWER_CYCLE_SECONDS // 60} min')
         if not wait(link, True, POWER_CYCLE_SECONDS, clock, sleep):
             raise StepFailed('the unit does not answer; reach it over the serial console '
                              '(init/flash --detect-only)')
