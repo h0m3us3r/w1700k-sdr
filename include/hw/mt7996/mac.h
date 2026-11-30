@@ -121,14 +121,45 @@
  * between host commands (V:e00b5b4a -> V:e00b5ad0 -> V:e00ee988(0), about
  * 200 times per band phase of the stock load) runs the same 17 writes,
  * then stores cos_get_systime in WM 0xe01ec028. [static][measured] */
+#define MT7996_PSE_QUEUE_EMPTY            0x820c80b0u
+#define   PSE_QUEUE_EMPTY_CPU_Q0          HW_BIT(0)
 #define MT7996_PSE_QUEUE_EMPTY_MASK       0x820c80b4u
 #define   PSE_QUEUE_EMPTY_MASK_HIF0_7     HW_GENMASK(15, 8)
 #define   PSE_QUEUE_EMPTY_MASK_HIF8_10    HW_GENMASK(24, 22)
+#define MT7996_PSE_QUEUE_EMPTY_1          0x820c80bcu
+#define   PSE_QUEUE_EMPTY_1_HIF_Q(n)      HW_BIT(16 + (n))	/* n = 0..13 */
+/* PSE CPU enqueue / dequeue / free-page registers (ROM 0x00822f4a / 0x00822fa4 / 0x00823058).
+ * Single-frame release to RLS_Q: write C_EN_QUEUE_FID = fid | (0x1fff << 16), then
+ * C_EN_QUEUE = EXECUTE | QID(0x7f) | OP(1) | PID(3). [static][measured] */
+#define MT7996_PSE_C_EN_QUEUE             0x820c8320u
+#define MT7996_PSE_C_EN_QUEUE_FID         0x820c8324u
+#define MT7996_PSE_C_DE_QUEUE             0x820c8330u
+#define MT7996_PSE_C_DE_QUEUE_FID         0x820c833cu
+#define   PSE_C_BUSY                      HW_BIT(31)
+#define   PSE_C_QID                       HW_GENMASK(30, 24)
+#define   PSE_C_OP                        HW_GENMASK(19, 16)
+#define   PSE_C_PID                       HW_GENMASK(15, 14)
+#define   PSE_C_FID_MASK                  0x1fffu
+#define   PSE_PID_HIF                     0u
+#define   PSE_PID_CPU                     1u
+#define   PSE_PID_LMAC                    2u
+#define   PSE_PID_PLE_CTRL                3u
+#define   PSE_QID_RLS                     0x7fu
+#define MT7996_PSE_FREEPG_CNT             0x820c83a0u
+#define   PSE_FREEPG_CNT_FREE             HW_GENMASK(12, 0)
 /* PSE PG_HIF0_GROUP: HIF0 page quota (stock 0x1fff00b0), reported as the PSE
  * TX resource. [static][measured] */
 #define MT7996_PSE_PG_HIF0_GROUP          0x820c8110u
 #define   PSE_PG_HIF0_MIN_QUOTA           HW_GENMASK(12, 0)
 #define   PSE_PG_HIF0_MAX_QUOTA           HW_GENMASK(28, 16)
+/* WF MDP TOP + UMAC per-band enable (ROM GCI grp 76). [static][measured] */
+#define MT7996_MDP_DCR0                   0x820cc800u
+#define   MDP_DCR0_RX_HDR_TRANS_EN        HW_BIT(19)
+#define MT7996_UMAC_BAND_EN               0x820ce808u
+#define   UMAC_BAND_EN_BAND(b)            HW_BIT(24 + (b))
+/* Band-2 LMAC misc clock/reset enable (ROM 0x0082b706). [static][measured] */
+#define MT7996_LMAC_BN2_MISC              0x830d0000u
+#define   LMAC_BN2_MISC_RX_EN             0xe0u
 
 /* RRO (WF_RRO_TOP, 0x820c2000) +0x190 / +0x1a4 / +0x1a8 / +0x1ac: four
  * counters the WM's MURU timer 8 (V:e0123346) reads every period. Stock 0.
@@ -256,6 +287,22 @@
 #define   RMAC_SMPS_CTRL_RX_STREAM        HW_GENMASK(23, 16)
 #define   RMAC_SMPS_CTRL_BY_RTS_ONLY      HW_BIT(11)	/* SMPS_BY_RTS_ONLY */
 #define   RMAC_SMPS_CTRL_MODE             HW_GENMASK(5, 4)	/* SMPS_MODE */
+#define MT7996_ARB_RQCR(b)                (MT7996_LMAC_BASE(b) + 0x3014u)
+#define   ARB_RQCR_RX_START               HW_BIT(0)
+#define MT7996_RMAC_RFCR(b)               (MT7996_LMAC_BASE(b) + 0x5000u)
+#define   RMAC_RFCR_DROP_FCSFAIL          HW_BIT(1)
+#define   RMAC_RFCR_DROP_CTL_RSV          HW_BIT(13)
+#define   RMAC_RFCR_DROP_CTS              HW_BIT(14)
+#define   RMAC_RFCR_DROP_RTS              HW_BIT(15)
+#define   RMAC_RFCR_DROP_NDPA             HW_BIT(20)
+#define   RMAC_RFCR_DROP_UNWANTED_CTL     HW_BIT(21)
+#define MT7996_RMAC_RFCR1(b)              (MT7996_LMAC_BASE(b) + 0x5004u)
+#define   RMAC_RFCR1_DROP_CTL_ALL         0x000001f0u	/* ACK, BF_POLL, BA, CFEND, CFACK */
+#define MT7996_DMA_DCR0(b)                (MT7996_LMAC_BASE(b) + 0x7000u)
+#define   DMA_DCR0_RXD_G1_EN              HW_BIT(20)
+#define   DMA_DCR0_RXD_G2_EN              HW_BIT(21)
+#define   DMA_DCR0_RXD_G3_EN              HW_BIT(22)
+#define   DMA_DCR0_RXD_G5_EN              HW_BIT(23)
 #define MT7996_RATE_BWCR(b)               (MT7996_LMAC_BASE(b) + 0xe008u)
 #define   RATE_BWCR_BW                    HW_GENMASK(4, 2)	/* [inferred] */
 
