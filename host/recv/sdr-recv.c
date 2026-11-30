@@ -69,6 +69,20 @@ struct tally {
 	const char *ended;
 };
 
+static void put_json_str(FILE *f, const char *s)
+{
+	fputc('"', f);
+	for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+		if (*p == '"' || *p == '\\')
+			fprintf(f, "\\%c", *p);
+		else if (*p < 0x20 || *p == 0x7f)
+			fprintf(f, "\\u%04x", (unsigned)*p);
+		else
+			fputc(*p, f);
+	}
+	fputc('"', f);
+}
+
 static void print_tally(FILE *f, const struct tally *t, double seconds, const char *out)
 {
 	unsigned i;
@@ -82,7 +96,8 @@ static void print_tally(FILE *f, const struct tally *t, double seconds, const ch
 	fprintf(f, "],\"overrun_examples\":[");
 	for (i = 0; i < t->n_overrun_ex; i++)
 		fprintf(f, "%s%" PRIu64, i ? "," : "", t->overrun_ex[i]);
-	fprintf(f, "],\"ended\":\"%s\",\"out\":\"%s\"", t->ended ? t->ended : "", out ? out : "");
+	fprintf(f, "],\"ended\":\"%s\",\"out\":", t->ended ? t->ended : "");
+	put_json_str(f, out);
 	if (out)
 		fprintf(f, t->channels == 2
 			? ",\"format\":\"ci16, two channels: per sample time int16 I, Q of channel 0, then I, Q of channel 1; "
@@ -289,8 +304,10 @@ done:
 
 			if (f && fclose(f))
 				ok = 0;
-			snprintf(path, sizeof(path), "%s.json", out);
-			j = fopen(path, "w");
+			if (snprintf(path, sizeof(path), "%s.json", out) >= (int)sizeof(path))
+				j = NULL;
+			else
+				j = fopen(path, "w");
 			if (j) {
 				print_tally(j, &t, took, out);
 				if (fclose(j))

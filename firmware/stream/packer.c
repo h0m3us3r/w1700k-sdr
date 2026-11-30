@@ -90,5 +90,6 @@ out:
 	SH->status = status;
 	asm volatile("csrw %0, %1" : : "n"(MT7996_MCU_CSR_MCACHE_CTL), "r"(mcache));
 	asm volatile("csrw mstatus, %0" : : "r"(mstatus));
+	asm volatile("fence w, w" ::: "memory");
 	SH->exited = 1;
 }

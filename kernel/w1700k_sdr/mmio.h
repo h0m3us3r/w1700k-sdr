@@ -68,4 +68,19 @@ int sdr_mmio_rmw_held(const struct sdr_mmio *io, u32 address, u32 mask, u32 valu
  */
 int sdr_mmio_write32_held(const struct sdr_mmio *io, u32 address, u32 value);
 int sdr_mmio_read32_held(const struct sdr_mmio *io, u32 address, u32 *out);
+
+/*
+ * Remap-window cache valid only for a single lock-held burst (e.g. one
+ * W1700K_SDR_CTL call). Avoids repeating the 3-transaction L1/L2 selector
+ * RMW+readback for consecutive words in the same 4 KiB/64 KiB window.
+ */
+struct sdr_mmio_cache {
+	u32 remap_reg, remap_value;
+	bool valid;
+};
+
+int sdr_mmio_write32_cached(const struct sdr_mmio *io, struct sdr_mmio_cache *cache,
+			    u32 address, u32 value);
+int sdr_mmio_read32_cached(const struct sdr_mmio *io, struct sdr_mmio_cache *cache,
+			   u32 address, u32 *out);
 #endif

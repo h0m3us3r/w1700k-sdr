@@ -227,11 +227,17 @@ int main(int argc, char **argv)
                         ",\"duplicates\":%" PRIu64 ",\"bad\":%" PRIu64 ",\"socket_drops\":%" PRIu64
                         ",\"spare_words\":%" PRIu64 ",\"stale_slices\":%" PRIu64 ",\"stale_lines\":%" PRIu64
                         ",\"flatten_active\":%" PRIu64 ",\"flattened\":%" PRIu64 ",\"saturated\":%" PRIu64 "}\n",
-                        run, newest, h->datagrams, h->slices, h->packed, h->reduced, h->suspect, h->events, h->lost, h->overruns,
-                        h->pieces,
-                        h->late, h->duplicates,
-                        h->bad, h->socket_drops, h->spare_words, h->stale_slices, h->stale_lines, h->flatten_active,
-                        h->flattened, h->saturated);
+                        run, newest,
+                        w1700k_stream_load(&h->datagrams), w1700k_stream_load(&h->slices),
+                        w1700k_stream_load(&h->packed), w1700k_stream_load(&h->reduced),
+                        w1700k_stream_load(&h->suspect), w1700k_stream_load(&h->events),
+                        w1700k_stream_load(&h->lost), w1700k_stream_load(&h->overruns),
+                        w1700k_stream_load(&h->pieces), w1700k_stream_load(&h->late),
+                        w1700k_stream_load(&h->duplicates), w1700k_stream_load(&h->bad),
+                        w1700k_stream_load(&h->socket_drops), w1700k_stream_load(&h->spare_words),
+                        w1700k_stream_load(&h->stale_slices), w1700k_stream_load(&h->stale_lines),
+                        w1700k_stream_load(&h->flatten_active), w1700k_stream_load(&h->flattened),
+                        w1700k_stream_load(&h->saturated));
             std::fflush(stdout);
         }
     } catch (const std::exception &e) {

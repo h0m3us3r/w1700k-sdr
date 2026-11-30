@@ -567,11 +567,13 @@ static int sdr_ctl_apply_held(struct sdr_device *sdr, struct w1700k_sdr_ctl *c)
 	u32 i;
 	int ret = 0;
 
+	struct sdr_mmio_cache cache = {};
+
 	lockdep_assert_held(&sdr->io_lock);
 	for (i = 0; !ret && i < c->count; i++)
-		ret = sdr_mmio_write32_held(&sdr->io, c->address[i], c->value[i]);
+		ret = sdr_mmio_write32_cached(&sdr->io, &cache, c->address[i], c->value[i]);
 	for (i = 0; !ret && i < c->read_count; i++)
-		ret = sdr_mmio_read32_held(&sdr->io, c->read_address + 4 * i, &c->read[i]);
+		ret = sdr_mmio_read32_cached(&sdr->io, &cache, c->read_address + 4 * i, &c->read[i]);
 	return ret;
 }
 
@@ -830,9 +832,9 @@ static long sdr_do_stream_rx(struct sdr_device *sdr, void __user *user)
 		ret = sdr_pump_run(&sdr_pump_ops, &pump, &req);
 	}
 	req.end_ns = ktime_get_ns();
-	sdr_export_finish(&x, req.first_seq + req.buffers, &req, &sdr->removing);
 	sdr_ctl_pumping(sdr, false);
 	sdr_ctl_service(sdr);
+	sdr_export_finish(&x, req.first_seq + req.buffers, &req, &sdr->removing);
 end:
 	sdr_fwdl_stream_end(sdr->loader);
 unlock:

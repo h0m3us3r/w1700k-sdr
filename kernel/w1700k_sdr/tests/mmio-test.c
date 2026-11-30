@@ -206,6 +206,29 @@ static void word_accesses(void)
 	CHECK(!event_count && !io_begins);
 }
 
+static void cached_window_accesses(void)
+{
+	struct sdr_mmio io = mock_io(0x200000);
+	struct sdr_mmio_cache cache = {0};
+	struct sdr_mapping map;
+	u32 v0 = 0, v1 = 0, v2 = 0;
+
+	io_reset();
+	sdr_map(0x0090f000, &map);
+	CHECK(map.remap_reg != 0);
+	/* Two writes + two reads in the same 4 KiB L2 page program remap only once (3 + 4 = 7 events). */
+	CHECK(sdr_mmio_write32_cached(&io, &cache, 0x0090f000, 0xaaaa0001) == 0);
+	CHECK(sdr_mmio_write32_cached(&io, &cache, 0x0090f004, 0xbbbb0002) == 0);
+	CHECK(sdr_mmio_read32_cached(&io, &cache, 0x0090f000, &v0) == 0 && v0 == 0xaaaa0001);
+	CHECK(sdr_mmio_read32_cached(&io, &cache, 0x0090f004, &v1) == 0 && v1 == 0xbbbb0002);
+	CHECK(event_count == 7);
+	/* Crossing into another 4 KiB L2 page re-programs the remap register (3 + 1 = 4 more events). */
+	CHECK(sdr_mmio_write32_cached(&io, &cache, 0x0090e000, 0xcccc0003) == 0);
+	CHECK(event_count == 11);
+	CHECK(sdr_mmio_read32_cached(&io, &cache, 0x0090e000, &v2) == 0 && v2 == 0xcccc0003);
+	CHECK(event_count == 12);
+}
+
 int main(void)
 {
 	translation_matches_mt76();
@@ -213,6 +236,7 @@ int main(void)
 	reads_reject_before_any_access();
 	read_windows();
 	word_accesses();
+	cached_window_accesses();
 	printf("mmio: %lu checks\n", checks);
 	return 0;
 }

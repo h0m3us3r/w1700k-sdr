@@ -50,11 +50,13 @@ usage() { echo "usage: w1700k-efr32 status | on [--keep] | off [--keep] | link [
 loader()
 {
 	said=unheld
+	set -f
 	for word in $(cat "$CMDLINE"); do
 		case $word in
 		w1700k.efr32=on | w1700k.efr32=off) said=${word#*=} ;;
 		esac
 	done
+	set +f
 	echo "$said"
 }
 
