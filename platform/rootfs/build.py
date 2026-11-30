@@ -41,6 +41,9 @@ CLIENT_DIR = ROOT / 'kernel/w1700k_sdr/build'
 CLIENTS = ('mt7996-probe', 'mt7996-download', 'mt7996-stream', 'mt7996-ctl', 'w1700k-led',
            'w1700k-key', 'w1700k-gps-line', 'w1700k-efr32-line', 'w1700k-port-link')
 LICENSE = ROOT / 'kernel/w1700k_sdr/LICENSE.mt76'
+SNIFFER_LICENSES = {'kissfft/COPYING': ROOT / 'services/common/third_party/kissfft/COPYING',
+                    'minmea/LICENSE.MIT': ROOT / 'services/common/third_party/minmea/LICENSE.MIT',
+                    'minmea/LICENSE.grants': ROOT / 'services/common/third_party/minmea/LICENSE.grants'}
 FIRMWARE = ROOT / 'firmware/build'
 FIRMWARE_DIR = 'usr/share/w1700k/firmware'
 FIRMWARE_SCHEMA = 4
@@ -176,6 +179,8 @@ def overlay_files(with_sdr):
         for name in CLIENTS:
             files[f'usr/sbin/{name}'] = ((CLIENT_DIR / name).read_bytes(), 0o755)
         files['usr/share/licenses/w1700k_sdr/LICENSE.mt76'] = (LICENSE.read_bytes(), 0o644)
+        for name, path in SNIFFER_LICENSES.items():
+            files[f'usr/share/licenses/{name}'] = (path.read_bytes(), 0o644)
         files.update(firmware_files())
     return files
 
