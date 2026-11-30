@@ -1,0 +1,105 @@
+#!/usr/bin/env -S uv run --script
+# SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
+"""Build what is compiled against the unit's kernel and for the unit: the w1700k_sdr module and
+the static unit-side programs.
+
+    uv run platform/linux/sdr.py              # module + clients
+    uv run platform/linux/sdr.py module       # kernel/w1700k_sdr/build/w1700k_sdr.ko
+    uv run platform/linux/sdr.py clients      # kernel/w1700k_sdr/build/<program>
+
+The kernel itself is built by build.py beside this file. KDIR is a configured, built kernel
+tree (default: platform/build/linux); CROSS_COMPILE the cross toolchain's prefix (default: the
+one Buildroot built, falling back to `zig cc` / `ziglang` when absent). The module is the
+kernel's own build system at work (Kbuild, through make); everything else is compiled from here.
+"""
+import argparse
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+import cbuild                                  # noqa: E402
+
+SDR = ROOT / 'kernel/w1700k_sdr'
+HOST_BIN = ROOT / 'platform/build/buildroot/host/bin'
+# source (kernel/w1700k_sdr/<name>.c): the program it becomes
+SDR_CLIENTS = {'probe': 'mt7996-probe', 'download': 'mt7996-download', 'stream': 'mt7996-stream',
+               'ctl': 'mt7996-ctl', 'ledd': 'w1700k-led'}
+# Built the same way, but not clients of the driver: the reset button's service, the GPS
+# receiver's power line, the low-power radio's reset line, and the link that hands either's
+# serial port to a host.
+UNIT_PROGRAMS = {'keyd': 'w1700k-key', 'gps': 'w1700k-gps-line', 'efr32': 'w1700k-efr32-line',
+                 'port_link': 'w1700k-port-link'}
+CFLAGS = ('-std=c11', '-O2', '-Wall', '-Wextra', '-Werror')
+
+
+def cross():
+    return os.environ.get('CROSS_COMPILE') or str(HOST_BIN / 'aarch64-buildroot-linux-musl-')
+
+
+def environment():
+    env = dict(os.environ)
+    env['PATH'] = str(HOST_BIN) + os.pathsep + env.get('PATH', '')
+    return env
+
+
+def module():
+    kdir = os.environ.get('KDIR') or str(ROOT / 'platform/build/linux')
+    (SDR / 'build').mkdir(parents=True, exist_ok=True)
+    command = ['make', '-C', kdir, 'ARCH=arm64', f'CROSS_COMPILE={cross()}', f'M={SDR}', f'MO={SDR / "build"}',
+               f'-j{cbuild.jobs()}', 'modules']
+    if subprocess.run(command, env=environment()).returncode:
+        raise cbuild.BuildFailed('the module did not build')
+    return SDR / 'build/w1700k_sdr.ko'
+
+
+def clients():
+    compiler = [cross() + 'gcc']
+    if not cbuild.have(compiler):
+        zig = shutil.which('zig')
+        if zig:
+            compiler = [zig, 'cc', '-target', 'aarch64-linux-musl', '-mcpu=cortex_a53']
+        elif importlib.util.find_spec('ziglang') is not None:
+            compiler = [sys.executable, '-m', 'ziglang', 'cc', '-target', 'aarch64-linux-musl', '-mcpu=cortex_a53']
+        else:
+            raise cbuild.BuildFailed(f'{compiler[0]} is not there: build the toolchain first (uv run build.py toolchain) '
+                                     'or set CROSS_COMPILE')
+    flags = [*CFLAGS, f'-I{ROOT / "include/uapi"}', f'-I{ROOT / "include"}']
+    built = []
+    for source, name in {**SDR_CLIENTS, **UNIT_PROGRAMS}.items():
+        cbuild.program(compiler, flags, [SDR / f'{source}.c'], SDR / 'build' / name, libs=['-lpthread', '-lm'],
+                       ldflags=['-static'], objdir=SDR / 'build/obj')
+        built.append(SDR / 'build' / name)
+    return built
+
+
+STEPS = {'module': module, 'clients': clients}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('steps', nargs='*', metavar='STEP', help=', '.join(STEPS) + ' (default: all)')
+    args = parser.parse_args(argv)
+    unknown = [step for step in args.steps if step not in STEPS]
+    if unknown:
+        parser.error('unknown step: ' + ', '.join(unknown))
+    try:
+        for step in args.steps or list(STEPS):
+            STEPS[step]()
+    except cbuild.BuildFailed as error:
+        print(f'platform/linux/sdr.py: {error}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
