@@ -1230,5 +1230,37 @@ class Sessions(ControllerTest):
         for key in ('session', 'busy', 'busy_since'):
             self.assertGreater(keys.index(key), max(keys.index(k) for k in ('loaded', 'band', 'bands', 'packing')))
 
+    def test_sniffer_session_allows_immediate_load_and_refuses_other_ops(self):
+        """Standing on-unit sniffers write state.json once at start (not every second): tune/configure
+        must refuse immediately instead of stalling 120 s, while load() takes over immediately."""
+        self.loaded(1)
+        for name in ('sniffer', 'elrs', 'esb', 'droneid'):
+            with self.subTest(session=name):
+                other, _ = self.other()
+                self.write(session=name, busy=f'running {name} on unit', busy_since=time.monotonic() - 1000)
+                other.poll()
+                self.assertEqual(other.state()['busy'], f'running {name} on unit', 'never expires on busy_since age')
+                began = time.monotonic()
+                with self.assertRaisesRegex(ControlError, f'running {name}'):
+                    other.tune(5_300_000_000)
+                with self.assertRaisesRegex(ControlError, f'running {name}'):
+                    other.rf_status()
+                with self.assertRaisesRegex(ControlError, f'running {name}'):
+                    other.trim(5)
+                self.assertEqual(self.record()['session'], name, 'rf_status/trim must not overwrite sniffer lock')
+                self.assertLess(time.monotonic() - began, 2.0, 'must refuse immediately, not stall 120 s')
+                began = time.monotonic()
+                other.load(1)
+                self.assertLess(time.monotonic() - began, 5.0, 'load() must take over immediately')
+                self.assertIsNone(other.state()['busy'])
+
+    def test_removing_state_file_resets_controller_loaded_flag(self):
+        self.loaded(1)
+        other, _ = self.other()
+        self.assertTrue(other.state()['radio']['loaded'])
+        del self.unit.files[self.STATE]
+        other.poll()
+        self.assertFalse(other.state()['radio']['loaded'])
+
 if __name__ == '__main__':
     unittest.main()

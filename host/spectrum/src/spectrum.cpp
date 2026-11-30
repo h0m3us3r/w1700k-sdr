@@ -127,6 +127,10 @@ int spectrum_measure_plan(unsigned n)
     // its own for each size (512 is 2^9: bytes 9 to 18) from asking until the plan is kept.
     const int held = open((path + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
     if (held < 0) return 1;
+    struct CloseFd {
+        int fd;
+        ~CloseFd() { if (fd >= 0) close(fd); }
+    } guard{held};
     unsigned power = 0;
     while ((1u << power) < n) ++power;
     const auto lock_byte = [held](off_t at, bool wait) {

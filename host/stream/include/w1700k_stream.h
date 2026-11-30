@@ -240,7 +240,7 @@ static inline struct w1700k_stream_header *w1700k_stream_open(const char *name, 
 	close(fd);
 	if (h == MAP_FAILED)
 		return NULL;
-	if (h->magic != W1700K_STREAM_MAGIC || h->version != W1700K_STREAM_VERSION ||
+	if (w1700k_stream_load(&h->magic) != W1700K_STREAM_MAGIC || h->version != W1700K_STREAM_VERSION ||
 	    h->slice_samples != W1700K_STREAM_SLICE || h->total_bytes != (uint64_t)st.st_size ||
 	    !w1700k_stream_layout_ok(h->ring_slices, h->tags_offset, h->samples_offset, (uint64_t)st.st_size)) {
 		munmap(h, (size_t)st.st_size);

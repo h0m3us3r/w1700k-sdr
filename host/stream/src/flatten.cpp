@@ -20,6 +20,8 @@
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 namespace {
@@ -257,6 +259,10 @@ int flatten_plans::measure()
     // services started together (a test run) start as many of these.
     const int held = open((path + ".lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
     if (held < 0) return 1;
+    struct CloseFd {
+        int fd;
+        ~CloseFd() { if (fd >= 0) close(fd); }
+    } guard{held};
     if (flock(held, LOCK_EX | LOCK_NB)) return 0;
     std::lock_guard<std::mutex> lock(planner);
     read_kept();
@@ -300,6 +306,15 @@ void multiply(fftwf_complex *x, const fftwf_complex *h, unsigned count)
         const __m128 re = _mm_shuffle_ps(v, v, _MM_SHUFFLE(2, 2, 0, 0)), im = _mm_shuffle_ps(v, v, _MM_SHUFFLE(3, 3, 1, 1));
         const __m128 swapped = _mm_shuffle_ps(t, t, _MM_SHUFFLE(2, 3, 0, 1));
         _mm_store_ps(x[k], _mm_add_ps(_mm_mul_ps(re, t), _mm_xor_ps(_mm_mul_ps(im, swapped), negate_even)));
+    }
+#elif defined(__ARM_NEON)
+    for (; k + 4 <= count; k += 4) {
+        const float32x4x2_t vx = vld2q_f32(reinterpret_cast<const float *>(x + k));
+        const float32x4x2_t vh = vld2q_f32(reinterpret_cast<const float *>(h + k));
+        float32x4x2_t out;
+        out.val[0] = vfmsq_f32(vmulq_f32(vx.val[0], vh.val[0]), vx.val[1], vh.val[1]);
+        out.val[1] = vfmaq_f32(vmulq_f32(vx.val[0], vh.val[1]), vx.val[1], vh.val[0]);
+        vst2q_f32(reinterpret_cast<float *>(x + k), out);
     }
 #endif
     for (; k < count; ++k) {
