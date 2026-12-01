@@ -19,7 +19,7 @@ asked. On macOS and Windows it defaults to `--uart auto` and `--stock-transport 
 (no root, port 69, or firewall redirect needed); rootfs provisioning uses local
 squashfs-tools when available and falls back to Docker/Podman otherwise.
 
-See docs/quickstart.md and docs/quickstart.md.
+See docs/quickstart.md and docs/platform-and-firmware.md.
 """
 import argparse
 from pathlib import Path
@@ -55,6 +55,10 @@ def main(argv=None):
     parser.add_argument(nand.UNTESTED_FLAG, dest='accept_untested', action='store_true',
                         help='install on a NAND part this project has never run on a unit '
                              '(the W25N04LV), at the risk of corrupting it')
+    parser.add_argument('--enable-ble', action='store_true',
+                        help='opt-in: persist EFR32MG21 BLE/Zigbee on (--keep) and reboot so /dev/ttyS1 is active')
+    parser.add_argument('--enable-gps', action='store_true',
+                        help='opt-in: persist AG3352Q GNSS on (--keep) and reboot so /dev/ttyS2 is active')
     args = parser.parse_args(argv)
     if args.list_ports:
         ports = session.available_ports()
@@ -69,7 +73,8 @@ def main(argv=None):
         return install.run(session.settings_from(args), args.expect_serial,
                            args.authorized_key, args.import_host_key, args.force,
                            args.backup_only, args.accept_untested,
-                           no_login_key=args.no_login_key)
+                           no_login_key=args.no_login_key,
+                           enable_ble=args.enable_ble, enable_gps=args.enable_gps)
     except (StepFailed, ProvisionError, RuntimeError) as error:
         sys.exit(f'install: {error}')
     except KeyboardInterrupt:
