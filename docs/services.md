@@ -279,15 +279,15 @@ Config keys (`esb.conf`): `ESB_ENABLE=0`, `ESB_PORT=57014`, `ESB_PCAP_UNIX=/tmp/
 
 ### Capture, DSP & Viewer-Gated Operation
 
-- **Multi-Band Snapshot Sweeper (`spec_capture.c`):** Captures short ICAP0 snapshots across selectable **2.4 GHz** (`2400–2496 MHz`, 160 Msps single step), **5 GHz** (`5150–5895 MHz`, 320 Msps stitched steps), and **6 GHz** (`5925–7125 MHz`, 320 Msps stitched steps) bands without saturating the AN7581 memory bus.
-- **On-Unit FFT & Waterfall (`spec_dsp.c`):** Computes 256-point Hann-windowed FFTs (configurable 1× / 2× / 4× averaging), peak hold, noise-floor tracking, and channel occupancy %, streaming compact SSE frames (`GET /events`) to the embedded browser UI with Wi-Fi channel guides.
+- **Multi-Band Snapshot Sweeper (`spec_capture.c`):** Captures locked-WM one-shot ICAP0 SYSRAM snapshots across selectable **2.4 GHz** (`2400–2496 MHz`, 160 Msps single step), **5 GHz** (`5150–5895 MHz`, 320 Msps stitched steps), and **6 GHz** (`5925–7125 MHz`, 320 Msps stitched steps) bands (up to 2048 contiguous path-0 samples per trigger across 2 SYSRAM pages, and multi-capture windows up to 8192 samples at high profiles).
+- **7-Level Performance Slider (`spec_dsp.c`):** Scales cleanly from Level **1 (Eco)** — the original low-CPU default (`256`-pt Hann FFT, `5 Hz`, `2×` avg, `154/300/300` bins, 1 core) — through **2 (Light)**, **3 (Balanced)**, **4 (Detailed)**, **5 (High)**, **6 (Ultra)**, up to Level **7 (Max)** (`2048`-pt 50%-overlapped Welch FFT, `1200` bins/band, uncapped sweep rate, 4-core parallel FFT worker pool, and yield-polled CTL readback). Streams compact SSE frames (`GET /events`) with live FPS/sweep-time telemetry, peak hold, noise-floor tracking, occupancy %, and Wi-Fi channel guides.
 - **Zero-CPU Idle Gating:** Automatically sleeps at ~0% CPU when no browser viewer is connected to `/events`, waking on demand when the SPA opens.
 
 ### HTTP/SSE Endpoints & Configuration (`/etc/w1700k/spectrum.conf`)
 
-- `GET /` — Embedded multi-band spectrum & waterfall SPA.
-- `GET /api/status`, `GET /events` (SSE), `POST /api/control` (live band selection, sweep rate, FFT averaging, gain/AGC).
-- Config keys (`spectrum.conf`): `SPECTRUM_ENABLE=0`, `SPECTRUM_LISTEN` (blank = `10.77.0.1`), `SPECTRUM_PORT=57022`, `SPECTRUM_BANDS=2g4` (`2g4`, `5g`, `6g`, comma-separated, `all`, or bitmask `1..7`), `SPECTRUM_RATE=5` (`1`, `2`, `5`, or `10` sweeps/s), `SPECTRUM_AVG=2` (`1`, `2`, or `4`), `SPECTRUM_GAIN=agc` (or `LNA,LPF`), `SPECTRUM_EXTRA`.
+- `GET /` — Embedded multi-band spectrum & waterfall SPA with live 1–7 performance slider.
+- `GET /api/status`, `GET /events` (SSE), `POST /api/control` (live band selection, `perf` 1..7 profile, sweep `rate_hz` `0` max or `1..60`, `avg_blocks` `1|2|4`, `gain` / AGC, `paused`).
+- Config keys (`spectrum.conf`): `SPECTRUM_ENABLE=0`, `SPECTRUM_LISTEN` (blank = `10.77.0.1`), `SPECTRUM_PORT=57022`, `SPECTRUM_BANDS=2g4` (`2g4`, `5g`, `6g`, comma-separated, `all`, or bitmask `1..7`), `SPECTRUM_PERF=1` (`1..7`), `SPECTRUM_RATE=5` (`0` = uncapped max or `1..60`, blank = profile default), `SPECTRUM_AVG=2` (`1`, `2`, or `4`, blank = profile default), `SPECTRUM_GAIN=agc` (or `LNA,LPF`), `SPECTRUM_EXTRA`.
 
 ---
 

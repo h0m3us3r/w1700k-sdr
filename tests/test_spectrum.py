@@ -65,18 +65,23 @@ class SpectrumDaemonTest(unittest.TestCase):
                 self.assertEqual(st['config']['bands_mask'], 1)
                 self.assertEqual(len(st['bands']), 3)
 
-                # Verify SPA HTML is served
+                # Verify SPA HTML is served with 1-7 performance slider
                 with urllib.request.urlopen(base + '/', timeout=5) as r:
                     html = r.read().decode()
                     self.assertEqual(r.status, 200)
                     self.assertIn('Spectrum Analyzer', html)
                     self.assertIn('/events', html)
+                    self.assertIn('rngPerf', html)
 
                 # Reject invalid controls
                 code, bad = http_json(base + '/api/control', 'POST', {'bands_mask': 0})
                 self.assertEqual(code, 400)
                 self.assertFalse(bad['ok'])
                 code, bad = http_json(base + '/api/control', 'POST', {'rate_hz': 99})
+                self.assertEqual(code, 400)
+                code, bad = http_json(base + '/api/control', 'POST', {'perf': 0})
+                self.assertEqual(code, 400)
+                code, bad = http_json(base + '/api/control', 'POST', {'perf': 8})
                 self.assertEqual(code, 400)
                 code, bad = http_json(base + '/api/control', 'POST', {'gain': 'bogus'})
                 self.assertEqual(code, 400)
@@ -131,11 +136,72 @@ class SpectrumDaemonTest(unittest.TestCase):
                 if proc.stderr:
                     proc.stderr.close()
 
+    def test_perf_profiles_scale_resolution_and_rate(self):
+        port = free_port()
+        with tempfile.TemporaryDirectory() as td:
+            status_path = Path(td) / 'status.json'
+            proc = subprocess.Popen(
+                [str(SPEC_BIN), '--demo', '--listen', '127.0.0.1', '--port', str(port),
+                 '--bands', '2g4', '--perf', '1', '--status', str(status_path)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            try:
+                base = f'http://127.0.0.1:{port}'
+                for _ in range(40):
+                    try:
+                        code, st = http_json(base + '/api/status')
+                        if code == 200:
+                            break
+                    except Exception:
+                        time.sleep(0.05)
+                self.assertEqual(st['config']['perf'], 1)
+                self.assertEqual(st['config']['fft_n'], 256)
+                self.assertEqual(st['config']['workers'], 1)
+
+                # Switch through Balanced (3) and Max (7) while SSE viewer is connected
+                with urllib.request.urlopen(base + '/events', timeout=5) as resp:
+                    for lv, exp_fft, exp_bins, exp_workers, exp_rate in (
+                        (3, 512, 308, 2, 12),
+                        (7, 2048, 1200, 4, 0),
+                    ):
+                        code, ok = http_json(base + '/api/control', 'POST', {'perf': lv})
+                        self.assertEqual(code, 200)
+                        self.assertTrue(ok['ok'])
+                        self.assertEqual(ok['perf'], lv)
+                        self.assertEqual(ok['fft_n'], exp_fft)
+                        self.assertEqual(ok['rate_hz'], exp_rate)
+                        _, stp = http_json(base + '/api/status')
+                        self.assertEqual(stp['config']['workers'], exp_workers)
+                        self.assertEqual(stp['bands'][0]['bins'], exp_bins)
+
+                        got = None
+                        deadline = time.monotonic() + 5.0
+                        while time.monotonic() < deadline:
+                            line = resp.readline().decode(errors='replace').strip()
+                            if line.startswith('data: '):
+                                fr = json.loads(line[6:])
+                                if fr.get('perf') == lv:
+                                    got = fr
+                                    break
+                        self.assertIsNotNone(got, f'no SSE frame received for perf={lv}')
+                        self.assertEqual(got['fft_n'], exp_fft)
+                        self.assertEqual(got['bins'], exp_bins)
+                        self.assertEqual(len(got['q']), exp_bins)
+                        self.assertGreater(got['peak_db'], got['floor_db'] + 3.0)
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+
     def test_control_script_args(self):
         out = subprocess.check_output(['sh', str(SPEC_SCRIPT), 'args'], text=True).splitlines()
         self.assertIn('--port', out)
         self.assertIn('57022', out)
         self.assertIn('--bands', out)
+        self.assertIn('--perf', out)
         self.assertIn('--rate', out)
 
 

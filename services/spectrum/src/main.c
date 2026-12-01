@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 /*
  * w1700k-specd [--device DEV] [--listen ADDRESS] [--port N]
- *              [--bands 2g4|5g|6g|all|MASK] [--rate 1|2|5|10] [--avg 1|2|4]
+ *              [--bands 2g4|5g|6g|all|MASK] [--perf 1..7]
+ *              [--rate 0|1..60] [--avg 1|2|4]
  *              [--gain agc|LNA,LPF] [--load COMMAND] [--eeprom FILE]
  *              [--status FILE] [--state FILE] [--demo]
  *
- * On-unit low-CPU multi-band spectrum analyzer & waterfall service.
- * Uses locked-WM one-shot ICAP0 SYSRAM window captures (no WFDMA, no busy-polling)
- * and sleeps automatically when 0 browser viewers are connected.
+ * On-unit multi-band spectrum analyzer & waterfall service with 7 performance
+ * profiles (1 = Eco low-CPU default .. 7 = Max 2048-pt FFT, 1200 bins, uncapped
+ * sweep rate, 4-core parallel FFT workers). Sleeps at ~0% CPU with 0 viewers.
  */
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -293,32 +294,39 @@ static int build_status_json(void *ctx, char *buf, size_t cap)
 	}
 	err_esc[eo] = '\0';
 
+	const struct spec_perf_profile *prof = spec_perf_profile(cfg.perf);
+
 	int pos = snprintf(buf, cap,
 			   "{\"state\":\"%s\",\"demo\":%s,\"error\":\"%s\",\"viewers\":%d,"
-			   "\"config\":{\"bands_mask\":%u,\"rate_hz\":%d,\"avg_blocks\":%d,"
+			   "\"config\":{\"bands_mask\":%u,\"perf\":%d,\"perf_name\":\"%s\","
+			   "\"fft_n\":%u,\"overlap\":%s,\"workers\":%u,"
+			   "\"rate_hz\":%d,\"avg_blocks\":%d,"
 			   "\"paused\":%s,\"gain\":\"%s\",\"agc\":%s,\"lna\":%d,\"lpf\":%d},"
 			   "\"stats\":{\"sweeps_total\":%llu,\"capture_errors\":%llu,\"retunes\":%llu,"
-			   "\"last_sweep_ms\":%.2f,\"avg_sweep_ms\":%.2f},\"bands\":[",
+			   "\"last_sweep_ms\":%.2f,\"avg_sweep_ms\":%.2f,\"fps\":%.1f},\"bands\":[",
 			   state_str, app->o.demo ? "true" : "false", err_esc, viewers,
-			   cfg.bands_mask, cfg.rate_hz, cfg.avg_blocks,
+			   cfg.bands_mask, prof->level, prof->name,
+			   prof->fft_n, prof->overlap ? "true" : "false", prof->workers,
+			   cfg.rate_hz, cfg.avg_blocks,
 			   cfg.paused ? "true" : "false", gain_s,
 			   cfg.gain.agc ? "true" : "false", cfg.gain.lna, cfg.gain.lpf,
 			   (unsigned long long)st.sweeps_total,
 			   (unsigned long long)st.capture_errors,
 			   (unsigned long long)st.retunes,
-			   st.last_sweep_ms, st.avg_sweep_ms);
+			   st.last_sweep_ms, st.avg_sweep_ms, st.fps);
 
 	if (pos < 0 || (size_t)pos >= cap)
 		return -1;
 	for (uint32_t b = 0; b < SPEC_NUM_BANDS; b++) {
 		const struct spec_band_plan *pl = spec_band_plan(b);
+		uint32_t bins = spec_band_out_bins(b, cfg.perf);
 		int en = (cfg.bands_mask & (1u << b)) != 0;
 		int n = snprintf(buf + pos, cap - (size_t)pos,
 				 "%s{\"band\":%u,\"id\":\"%s\",\"name\":\"%s\",\"enabled\":%s,"
 				 "\"start_mhz\":%.1f,\"stop_mhz\":%.1f,\"bins\":%u,\"steps\":%u,"
 				 "\"sweeps\":%llu,\"peak_db\":%.1f,\"floor_db\":%.1f,\"occ_pct\":%.1f,\"sweep_ms\":%.1f}",
 				 b ? "," : "", b, pl->id, pl->name, en ? "true" : "false",
-				 pl->start_mhz, pl->stop_mhz, pl->out_bins, pl->n_steps,
+				 pl->start_mhz, pl->stop_mhz, bins, pl->n_steps,
 				 (unsigned long long)st.sweeps_band[b],
 				 have[b] ? (double)lf[b].peak_db : (double)SPEC_MIN_DB,
 				 have[b] ? (double)lf[b].floor_db : (double)SPEC_MIN_DB,
@@ -459,10 +467,22 @@ static int on_control(void *ctx, const char *body, char *resp, size_t resp_cap)
 		}
 		app->cfg.bands_mask = (uint32_t)val;
 	}
-	if (json_get_int(body, "rate_hz", &val)) {
-		if (val != 1 && val != 2 && val != 5 && val != 10) {
+	if (json_get_int(body, "perf", &val)) {
+		if (val < SPEC_PERF_MIN || val > SPEC_PERF_MAX) {
 			pthread_mutex_unlock(&app->lock);
-			snprintf(resp, resp_cap, "{\"ok\":false,\"error\":\"rate_hz must be 1, 2, 5, or 10\"}\n");
+			snprintf(resp, resp_cap, "{\"ok\":false,\"error\":\"perf must be 1..7\"}\n");
+			return -1;
+		}
+		const struct spec_perf_profile *prof = spec_perf_profile(val);
+
+		app->cfg.perf = prof->level;
+		app->cfg.rate_hz = prof->default_rate_hz;
+		app->cfg.avg_blocks = prof->default_avg;
+	}
+	if (json_get_int(body, "rate_hz", &val)) {
+		if (val < 0 || val > 60) {
+			pthread_mutex_unlock(&app->lock);
+			snprintf(resp, resp_cap, "{\"ok\":false,\"error\":\"rate_hz must be 0 (max) or 1..60\"}\n");
 			return -1;
 		}
 		app->cfg.rate_hz = val;
@@ -491,9 +511,13 @@ static int on_control(void *ctx, const char *body, char *resp, size_t resp_cap)
 	struct spec_config cfg = app->cfg;
 	pthread_mutex_unlock(&app->lock);
 
+	const struct spec_perf_profile *prof = spec_perf_profile(cfg.perf);
+
 	snprintf(resp, resp_cap,
-		 "{\"ok\":true,\"bands_mask\":%u,\"rate_hz\":%d,\"avg_blocks\":%d,\"paused\":%s}\n",
-		 cfg.bands_mask, cfg.rate_hz, cfg.avg_blocks, cfg.paused ? "true" : "false");
+		 "{\"ok\":true,\"bands_mask\":%u,\"perf\":%d,\"perf_name\":\"%s\","
+		 "\"fft_n\":%u,\"rate_hz\":%d,\"avg_blocks\":%d,\"paused\":%s}\n",
+		 cfg.bands_mask, prof->level, prof->name, prof->fft_n,
+		 cfg.rate_hz, cfg.avg_blocks, cfg.paused ? "true" : "false");
 	return 0;
 }
 
@@ -502,10 +526,21 @@ static int on_control(void *ctx, const char *body, char *resp, size_t resp_cap)
 static void *sweep_main(void *arg)
 {
 	struct app_state *app = arg;
-	uint32_t iq_buf[SPEC_MAX_SAMPLES];
-	float step_db[SPEC_FFT_N];
-	float band_db[SPEC_MAX_BINS];
+	uint32_t *iq_buf = malloc(SPEC_MAX_SAMPLES * sizeof(uint32_t));
+	float *step_db = malloc(SPEC_FFT_MAX_N * sizeof(float));
+	float *band_db = malloc(SPEC_MAX_BINS * sizeof(float));
+	struct spec_frame *frame = malloc(sizeof(*frame));
 	uint64_t seq = 0;
+	uint64_t last_emit_ms = 0;
+
+	if (!iq_buf || !step_db || !band_db || !frame) {
+		free(iq_buf);
+		free(step_db);
+		free(band_db);
+		free(frame);
+		say("out of memory allocating sweep buffers");
+		return NULL;
+	}
 
 	while (!g_stop) {
 		int viewers = spec_http_client_count(app->http);
@@ -531,28 +566,40 @@ static void *sweep_main(void *arg)
 		if (cfg.paused || viewers <= 0) {
 			pthread_mutex_lock(&app->lock);
 			snprintf(app->state_str, sizeof(app->state_str), cfg.paused ? "paused" : "idle");
+			app->stats.fps = 0.0;
 			pthread_mutex_unlock(&app->lock);
+			last_emit_ms = 0;
 			usleep(100000);
 			continue;
 		}
+
+		const struct spec_perf_profile *prof = spec_perf_profile(cfg.perf);
+
+		app->cap.poll_us = prof->poll_us;
+		app->cap.settle_us = prof->settle_us;
 
 		pthread_mutex_lock(&app->lock);
 		snprintf(app->state_str, sizeof(app->state_str), "sweeping");
 		pthread_mutex_unlock(&app->lock);
 
 		uint64_t cycle_t0 = now_ms();
-		uint32_t n_words = (uint32_t)cfg.avg_blocks * SPEC_FFT_N;
-		uint64_t target_ms = (cfg.rate_hz > 0) ? (1000ull / (uint64_t)cfg.rate_hz) : 200ull;
+		uint32_t fft_n = prof->fft_n;
+		uint32_t n_words = (uint32_t)cfg.avg_blocks * fft_n;
+
+		if (n_words > SPEC_MAX_SAMPLES)
+			n_words = SPEC_MAX_SAMPLES;
+		uint64_t target_ms = (cfg.rate_hz > 0) ? (1000ull / (uint64_t)cfg.rate_hz) : 0ull;
 
 		for (uint32_t b = 0; b < SPEC_NUM_BANDS && !g_stop; b++) {
 			if (!(cfg.bands_mask & (1u << b)))
 				continue;
 			const struct spec_band_plan *pl = spec_band_plan(b);
+			uint32_t out_bins = prof->out_bins[b];
 			uint64_t t0 = now_ms();
 			int ok = 1;
 			char cerr[200] = "";
 
-			for (uint32_t i = 0; i < pl->out_bins; i++)
+			for (uint32_t i = 0; i < out_bins; i++)
 				band_db[i] = SPEC_MIN_DB;
 
 			for (uint32_t s = 0; s < pl->n_steps && !g_stop; s++) {
@@ -563,8 +610,9 @@ static void *sweep_main(void *arg)
 					ok = 0;
 					break;
 				}
-				spec_dsp_psd(app->dsp, iq_buf, n_words, step_db);
-				spec_dsp_stitch_step(pl, st, step_db, band_db);
+				spec_dsp_psd(app->dsp, iq_buf, n_words, fft_n,
+					     prof->overlap, prof->workers, step_db);
+				spec_dsp_stitch_step(pl, st, fft_n, out_bins, step_db, band_db);
 			}
 			if (g_stop)
 				break;
@@ -576,12 +624,13 @@ static void *sweep_main(void *arg)
 				usleep(50000);
 				continue;
 			}
-			float ms = (float)(now_ms() - t0);
-			struct spec_frame frame;
+			uint64_t t1 = now_ms();
+			float ms = (float)(t1 - t0);
 
-			spec_dsp_finalize(pl, band_db, ++seq, wall_ms(), ms, &frame);
+			spec_dsp_finalize(app->dsp, pl, out_bins, fft_n, prof->level,
+					  band_db, ++seq, wall_ms(), ms, frame);
 			pthread_mutex_lock(&app->lock);
-			app->last_frame[b] = frame;
+			app->last_frame[b] = *frame;
 			app->have_frame[b] = 1;
 			app->stats.sweeps_total++;
 			app->stats.sweeps_band[b]++;
@@ -589,16 +638,23 @@ static void *sweep_main(void *arg)
 			app->stats.last_sweep_ms = ms;
 			app->stats.avg_sweep_ms = app->stats.sweeps_total == 1
 				? ms : (app->stats.avg_sweep_ms * 0.85 + ms * 0.15);
+			if (last_emit_ms > 0 && t1 > last_emit_ms) {
+				double inst_fps = 1000.0 / (double)(t1 - last_emit_ms);
+
+				app->stats.fps = app->stats.fps <= 0.0
+					? inst_fps : (app->stats.fps * 0.8 + inst_fps * 0.2);
+			}
+			last_emit_ms = t1;
 			app->error_str[0] = '\0';
 			pthread_mutex_unlock(&app->lock);
 
-			spec_http_broadcast_frame(app->http, &frame);
+			spec_http_broadcast_frame(app->http, frame);
 		}
 
-		/* Sleep the remaining frame interval to keep CPU usage tiny. */
+		/* Sleep remaining interval (0 ms wait at rate_hz == 0 / Level 7 Max). */
 		uint64_t elapsed = now_ms() - cycle_t0;
 
-		if (elapsed < target_ms && !g_stop) {
+		if (target_ms > 0 && elapsed < target_ms && !g_stop) {
 			uint64_t rem = target_ms - elapsed;
 
 			while (rem > 0 && !g_stop) {
@@ -609,6 +665,10 @@ static void *sweep_main(void *arg)
 			}
 		}
 	}
+	free(frame);
+	free(band_db);
+	free(step_db);
+	free(iq_buf);
 	return NULL;
 }
 
@@ -659,6 +719,7 @@ static int parse_args(int argc, char **argv, struct options *o)
 	o->listen = "0.0.0.0";
 	o->port = 57022;
 	o->cfg.bands_mask = SPEC_BAND_MASK_2G4;
+	o->cfg.perf = 1;
 	o->cfg.rate_hz = 5;
 	o->cfg.avg_blocks = 2;
 	o->cfg.paused = 0;
@@ -675,7 +736,8 @@ static int parse_args(int argc, char **argv, struct options *o)
 		} else if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
 			fprintf(stderr,
 				"usage: w1700k-specd [--device DEV] [--listen IP] [--port 57022]\n"
-				"       [--bands 2g4,5g,6g|all|1..7] [--rate 1|2|5|10] [--avg 1|2|4]\n"
+				"       [--bands 2g4,5g,6g|all|1..7] [--perf 1..7]\n"
+				"       [--rate 0|1..60] [--avg 1|2|4]\n"
 				"       [--gain agc|LNA,LPF] [--load CMD] [--eeprom FILE]\n"
 				"       [--status FILE] [--state FILE] [--demo]\n");
 			return 1;
@@ -697,10 +759,23 @@ static int parse_args(int argc, char **argv, struct options *o)
 				return -1;
 			}
 			i++;
+		} else if (!strcmp(a, "--perf")) {
+			int p = atoi(v);
+
+			if (p < SPEC_PERF_MIN || p > SPEC_PERF_MAX) {
+				say("--perf must be 1..7");
+				return -1;
+			}
+			const struct spec_perf_profile *prof = spec_perf_profile(p);
+
+			o->cfg.perf = prof->level;
+			o->cfg.rate_hz = prof->default_rate_hz;
+			o->cfg.avg_blocks = prof->default_avg;
+			i++;
 		} else if (!strcmp(a, "--rate")) {
 			o->cfg.rate_hz = atoi(v);
-			if (o->cfg.rate_hz != 1 && o->cfg.rate_hz != 2 && o->cfg.rate_hz != 5 && o->cfg.rate_hz != 10) {
-				say("--rate must be 1, 2, 5, or 10");
+			if (o->cfg.rate_hz < 0 || o->cfg.rate_hz > 60) {
+				say("--rate must be 0 (max) or 1..60");
 				return -1;
 			}
 			i++;

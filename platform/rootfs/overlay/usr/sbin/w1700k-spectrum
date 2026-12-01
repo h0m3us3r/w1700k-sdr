@@ -37,8 +37,18 @@ settings() {
 arguments() {
 	settings
 	printf '%s\n' --device "$DEV" --listen "$listen" --port "${SPECTRUM_PORT:-57022}" \
-		--bands "${SPECTRUM_BANDS:-2g4}" --rate "${SPECTRUM_RATE:-5}" \
-		--avg "${SPECTRUM_AVG:-2}" --gain "${SPECTRUM_GAIN:-agc}" \
+		--bands "${SPECTRUM_BANDS:-2g4}" --perf "${SPECTRUM_PERF:-1}"
+	if [ -n "${SPECTRUM_RATE:-}" ]; then
+		printf '%s\n' --rate "$SPECTRUM_RATE"
+	elif [ "${SPECTRUM_PERF:-1}" = 1 ]; then
+		printf '%s\n' --rate 5
+	fi
+	if [ -n "${SPECTRUM_AVG:-}" ]; then
+		printf '%s\n' --avg "$SPECTRUM_AVG"
+	elif [ "${SPECTRUM_PERF:-1}" = 1 ]; then
+		printf '%s\n' --avg 2
+	fi
+	printf '%s\n' --gain "${SPECTRUM_GAIN:-agc}" \
 		--load "$SNIFFER load" --eeprom "$SNIFFER_RUN/eeprom.bin" \
 		--status "$RUN/status.json" --state "$STATE"
 	if [ -n "${SPECTRUM_EXTRA:-}" ]; then

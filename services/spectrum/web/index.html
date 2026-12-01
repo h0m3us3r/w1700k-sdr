@@ -78,6 +78,17 @@ select, button.ctrl {
 button.ctrl:hover, select:hover { border-color: #4b6182; }
 button.ctrl.active { border-color: var(--warn); color: #fde68a; background: #2c200b; }
 button.ctrl.on { border-color: var(--ok); color: #bbf7d0; background: #0d2a1b; }
+.perf-wrap { display: inline-flex; align-items: center; gap: 8px; }
+input[type="range"].perf-slider {
+  width: 128px; accent-color: var(--accent); cursor: pointer; margin: 0;
+}
+.perf-badge {
+  font-family: var(--mono); font-size: 11px; font-weight: 700;
+  padding: 2px 7px; border-radius: 5px; border: 1px solid #1e3a5f;
+  background: #0c1929; color: #7dd3fc; white-space: nowrap; min-width: 102px; text-align: center;
+}
+.perf-badge.hi { border-color: #92400e; background: #2a1806; color: #fcd34d; }
+.perf-badge.max { border-color: #991b1b; background: #330d12; color: #fca5a5; }
 
 main {
   padding: 14px 16px 24px; display: flex; flex-direction: column; gap: 14px;
@@ -131,7 +142,7 @@ canvas.wf {
   <a id="hubLink" class="back" href="/">← Hub</a>
   <div>
     <h1>Spectrum Analyzer</h1>
-    <div class="sub">Low-CPU multi-band ICAP0 snapshot sweeper · 2.4 / 5 / 6 GHz</div>
+    <div class="sub">Multi-band ICAP0 snapshot sweeper · 2.4 / 5 / 6 GHz · 1–7 Eco→Max CPU profiles</div>
   </div>
   <div class="spacer"></div>
   <div class="legend-bar">
@@ -151,13 +162,24 @@ canvas.wf {
     <button id="b1" class="band-btn" data-bit="2"><span class="bdot"></span>5 GHz</button>
     <button id="b2" class="band-btn" data-bit="4"><span class="bdot"></span>6 GHz</button>
   </div>
+  <div class="grp perf-wrap" title="Performance level 1 (Eco / Low-CPU) to 7 (Max detail, uncapped FPS, all 4 CPU cores)">
+    <label class="lbl" for="rngPerf">Perf</label>
+    <input id="rngPerf" class="perf-slider" type="range" min="1" max="7" step="1" value="1">
+    <span id="perfBadge" class="perf-badge">1 · Eco · 256</span>
+  </div>
   <div class="grp">
     <label class="lbl" for="selRate">Rate</label>
     <select id="selRate">
       <option value="1">1 Hz</option>
       <option value="2">2 Hz</option>
       <option value="5" selected>5 Hz</option>
+      <option value="8">8 Hz</option>
       <option value="10">10 Hz</option>
+      <option value="12">12 Hz</option>
+      <option value="16">16 Hz</option>
+      <option value="24">24 Hz</option>
+      <option value="35">35 Hz</option>
+      <option value="0">Max</option>
     </select>
     <label class="lbl" for="selAvg">Avg</label>
     <select id="selAvg">
@@ -255,6 +277,17 @@ canvas.wf {
     }
   ];
 
+  const PERF_META = [
+    null,
+    { level: 1, name: 'Eco',      fft: 256,  rate: 5,  avg: 2, workers: 1, cls: '' },
+    { level: 2, name: 'Light',    fft: 256,  rate: 8,  avg: 4, workers: 1, cls: '' },
+    { level: 3, name: 'Balanced', fft: 512,  rate: 12, avg: 2, workers: 2, cls: '' },
+    { level: 4, name: 'Detailed', fft: 512,  rate: 16, avg: 4, workers: 2, cls: '' },
+    { level: 5, name: 'High',     fft: 1024, rate: 24, avg: 2, workers: 3, cls: 'hi' },
+    { level: 6, name: 'Ultra',    fft: 1024, rate: 35, avg: 4, workers: 3, cls: 'hi' },
+    { level: 7, name: 'Max',      fft: 2048, rate: 0,  avg: 2, workers: 4, cls: 'max' },
+  ];
+
   const WF_ROWS = 196;
   const $ = (id) => document.getElementById(id);
   const hubLink = $('hubLink');
@@ -262,10 +295,21 @@ canvas.wf {
 
   let lut = new Uint8Array(256 * 4);
   let state = {
-    bands_mask: 1, rate_hz: 5, avg_blocks: 2, gain: 'agc', paused: false,
+    bands_mask: 1, perf: 1, fft_n: 256, rate_hz: 5, avg_blocks: 2, gain: 'agc', paused: false,
     showPeak: true, showCh: true, palette: 'sdrsharp',
     minDb: -80, maxDb: -15, autoScale: false
   };
+  let perfDragging = false;
+  let perfTimer = null;
+
+  function renderPerfUi(level, fftOverride) {
+    const pm = PERF_META[level] || PERF_META[1];
+    $('rngPerf').value = String(pm.level);
+    const b = $('perfBadge');
+    b.textContent = pm.level + ' · ' + pm.name + ' · ' + (fftOverride || pm.fft);
+    b.className = 'perf-badge' + (pm.cls ? (' ' + pm.cls) : '');
+    b.title = `Level ${pm.level} (${pm.name}): ${pm.fft}-pt FFT, ${pm.workers} CPU core${pm.workers > 1 ? 's' : ''}, ${pm.rate ? (pm.rate + ' Hz') : 'Uncapped Max'}`;
+  }
 
   function buildLut(name) {
     const stops = (PALETTES[name] || PALETTES.sdrsharp).map(hex => [
@@ -308,6 +352,7 @@ canvas.wf {
         <span class="metric">Peak <b class="m-peak">--</b></span>
         <span class="metric">Floor <b class="m-floor">--</b></span>
         <span class="metric occ">Usage <b class="m-occ">--</b></span>
+        <span class="metric">Bins <b class="m-bins">${m.bins}</b></span>
         <span class="metric">Sweep <b class="m-ms">--</b></span>
         <span class="cursor-readout">Hover to inspect</span>
       </div>
@@ -330,10 +375,11 @@ canvas.wf {
       elPeak: el.querySelector('.m-peak'),
       elFloor: el.querySelector('.m-floor'),
       elOcc: el.querySelector('.m-occ'),
+      elBins: el.querySelector('.m-bins'),
       elMs: el.querySelector('.m-ms'),
       elCursor: el.querySelector('.cursor-readout'),
       cur: null, smooth: null, peak: null,
-      hoverFrac: -1, lastFloor: -95, lastPeak: -30
+      hoverFrac: -1, lastFloor: -95, lastPeak: -30, dirty: false
     };
 
     const onMove = (ev) => {
@@ -478,8 +524,25 @@ canvas.wf {
       const o = x * 4;
       data[o] = lut[c]; data[o+1] = lut[c+1]; data[o+2] = lut[c+2]; data[o+3] = 255;
     }
-    v.wfCtx.putImageData(v.wfImg, 0, 0);
   }
+
+  let rafPending = false;
+  function schedulePaint() {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => {
+      rafPending = false;
+      for (const v of views) {
+        if (!v.dirty) continue;
+        v.dirty = false;
+        v.wfCtx.putImageData(v.wfImg, 0, 0);
+        drawSpectrum(v);
+        updateCursor(v);
+      }
+    });
+  }
+
+  let fpsWinCount = 0, fpsWinT0 = performance.now(), liveFps = 0;
 
   function ingestFrame(f) {
     const v = views[f.band];
@@ -511,11 +574,21 @@ canvas.wf {
     v.elPeak.textContent = f.peak_db.toFixed(1) + ' dBFS';
     v.elFloor.textContent = f.floor_db.toFixed(1) + ' dBFS';
     v.elOcc.textContent = f.occ_pct.toFixed(0) + '%';
+    if (v.elBins) v.elBins.textContent = String(n);
     v.elMs.textContent = f.sweep_ms.toFixed(1) + ' ms';
-    $('sweepPill').textContent = f.sweep_ms.toFixed(1) + ' ms/sweep';
+    fpsWinCount++;
+    const now = performance.now();
+    if (now - fpsWinT0 >= 500) {
+      liveFps = (fpsWinCount * 1000) / (now - fpsWinT0);
+      fpsWinCount = 0;
+      fpsWinT0 = now;
+    }
+    const fpsTxt = liveFps > 0 ? (' · ' + liveFps.toFixed(1) + ' fps') : '';
+    const fftTxt = f.fft_n ? (' · ' + f.fft_n + '-pt') : '';
+    $('sweepPill').textContent = f.sweep_ms.toFixed(1) + ' ms' + fpsTxt + fftTxt;
     pushWaterfallRow(v, v.cur);
-    drawSpectrum(v);
-    updateCursor(v);
+    v.dirty = true;
+    schedulePaint();
   }
 
   function syncBandCards() {
@@ -554,6 +627,11 @@ canvas.wf {
       const dot = $('stDot'), txt = $('stText');
       if (s.config) {
         state.bands_mask = s.config.bands_mask;
+        if (!perfDragging && s.config.perf) {
+          state.perf = s.config.perf;
+          state.fft_n = s.config.fft_n || state.fft_n;
+          renderPerfUi(state.perf, state.fft_n);
+        }
         state.rate_hz = s.config.rate_hz;
         state.avg_blocks = s.config.avg_blocks;
         state.paused = !!s.config.paused;
@@ -568,7 +646,8 @@ canvas.wf {
       dot.className = 'dot ' + (s.state === 'sweeping' ? 'ok' : (s.state === 'paused' || s.state === 'idle' ? 'warn' : 'bad'));
       txt.textContent = (s.state || 'unknown').toUpperCase() + (s.demo ? ' (DEMO)' : '');
       if (s.stats && s.stats.avg_sweep_ms > 0) {
-        $('sweepPill').textContent = s.stats.avg_sweep_ms.toFixed(1) + ' ms avg';
+        const fTxt = s.stats.fps > 0 ? (' · ' + s.stats.fps.toFixed(1) + ' fps') : '';
+        $('sweepPill').textContent = s.stats.avg_sweep_ms.toFixed(1) + ' ms' + fTxt + ' · ' + state.fft_n + '-pt';
       }
       showErr(s.error || '');
     } catch {
@@ -578,6 +657,37 @@ canvas.wf {
   }
 
   /* Bind controls */
+  const applyPerfLevel = (lv) => {
+    const pm = PERF_META[lv] || PERF_META[1];
+    state.perf = pm.level;
+    state.fft_n = pm.fft;
+    state.rate_hz = pm.rate;
+    state.avg_blocks = pm.avg;
+    renderPerfUi(pm.level, pm.fft);
+    $('selRate').value = String(pm.rate);
+    $('selAvg').value = String(pm.avg);
+    clearTimeout(perfTimer);
+    perfTimer = setTimeout(() => {
+      perfDragging = false;
+      sendControl({perf: pm.level});
+    }, 80);
+  };
+  $('rngPerf').addEventListener('input', (e) => {
+    perfDragging = true;
+    applyPerfLevel(Number(e.target.value));
+  });
+  $('rngPerf').addEventListener('change', (e) => {
+    perfDragging = false;
+    clearTimeout(perfTimer);
+    const lv = Number(e.target.value);
+    const pm = PERF_META[lv] || PERF_META[1];
+    state.perf = pm.level; state.fft_n = pm.fft; state.rate_hz = pm.rate; state.avg_blocks = pm.avg;
+    renderPerfUi(pm.level, pm.fft);
+    $('selRate').value = String(pm.rate);
+    $('selAvg').value = String(pm.avg);
+    sendControl({perf: pm.level});
+  });
+
   for (const id of ['b0','b1','b2']) {
     $(id).addEventListener('click', () => {
       const bit = Number($(id).dataset.bit);
