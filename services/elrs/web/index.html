@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>W1700K ExpressLRS 2.4 GHz Sniffer</title>
+<style>
+:root{--bg:#0f1216;--panel:#171c23;--ink:#e7ecf2;--soft:#8e9baa;--line:#262f3b;--ok:#34d399;--warn:#f59e0b;--bad:#f87171;--accent:#60a5fa}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
+h1{font-size:16px;margin:0;letter-spacing:.02em}
+.badges{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pill{padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--line);background:#10151c}
+.pill.ok{color:var(--ok);border-color:#1e4d3a}.pill.warn{color:var(--warn);border-color:#5b3d12}.pill.bad{color:var(--bad);border-color:#5a2121}
+main{max-width:1360px;margin:0 auto;padding:14px 18px;display:grid;gap:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.tile b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+.tile span{color:var(--soft);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+section{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+section h2{font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--soft);margin:0;padding:10px 12px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+.controls{display:flex;flex-wrap:wrap;gap:10px;padding:10px 12px;align-items:center}
+select,input,button{background:#0f1216;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:5px 9px;font-size:13px}
+button{cursor:pointer}button:hover{border-color:var(--accent)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:7px 10px;border-top:1px solid var(--line);text-align:left;font-variant-numeric:tabular-nums;white-space:nowrap}
+th{color:var(--soft);font-size:11px;text-transform:uppercase;border-top:none}
+.tlm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;padding:10px 12px}
+.card{background:#11161d;border:1px solid var(--line);border-radius:6px;padding:10px}
+.card h3{margin:0 0 6px;font-size:13px;color:var(--accent)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;font-size:12px}
+.kv span:nth-child(odd){color:var(--soft)}
+#log{max-height:280px;overflow-y:auto;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;padding:8px 12px}
+.row{padding:2px 0;border-bottom:1px solid #1d242e;white-space:pre-wrap;word-break:break-all}
+.tag{display:inline-block;min-width:64px;font-weight:600;color:var(--accent)}
+.tag.lock{color:var(--ok)}.tag.crsf,.tag.mavlink{color:var(--warn)}
+</style>
+</head>
+<body>
+<header>
+  <h1><a id="hubLink" href="/" style="color:var(--soft);text-decoration:none;margin-right:10px;font-size:13px">&#8592; Hub</a>W1700K ExpressLRS 2.4 GHz Passive Sniffer</h1>
+  <script>document.getElementById('hubLink').href=location.protocol+'//'+location.hostname+'/';</script>
+  <div class="badges">
+    <span id="sseBadge" class="pill warn">SSE connecting</span>
+    <span id="radioBadge" class="pill">--</span>
+    <span id="gainBadge" class="pill">gain --</span>
+    <span id="gpsBadge" class="pill">GPS --</span>
+  </div>
+</header>
+<main>
+  <div class="grid">
+    <div class="tile"><b id="kLinks">0</b><span>Active Links</span></div>
+    <div class="tile"><b id="kLocked">0</b><span>Locked</span></div>
+    <div class="tile"><b id="kPkts">0</b><span>Packets</span></div>
+    <div class="tile"><b id="kTlm">0</b><span>Downlink TLM</span></div>
+    <div class="tile"><b id="kCrsf">0</b><span>CRSF / MAVLink</span></div>
+    <div class="tile"><b id="kShed">0</b><span>Bursts Shed</span></div>
+    <div class="tile"><b id="kLapped">0</b><span>Bursts Lapped</span></div>
+    <div class="tile"><b id="kSync">0</b><span>Sync Scans</span></div>
+  </div>
+
+  <section>
+    <h2>Control</h2>
+    <div class="controls">
+      <label>Mode
+        <select id="ctlMode">
+          <option value="tlm">tlm (telemetry-only)</option>
+          <option value="all">all (auto-shed)</option>
+        </select>
+      </label>
+      <label>Gain
+        <select id="ctlGain">
+          <option value="auto">auto (long range)</option>
+          <option value="agc">hardware AGC</option>
+          <option value="4,9">fixed 4,9 (max)</option>
+          <option value="3,9">fixed 3,9 (high)</option>
+          <option value="2,9">fixed 2,9 (mid)</option>
+          <option value="1,9">fixed 1,9 (low)</option>
+          <option value="0,5">fixed 0,5 (min)</option>
+        </select>
+      </label>
+      <button id="btnApply">Apply</button>
+      <button id="btnClear">Clear Links</button>
+      <label>Event filter
+        <input id="evtFilter" type="text" placeholder="uid / type / crsf...">
+      </label>
+    </div>
+  </section>
+
+  <section>
+    <h2>Tracked Links</h2>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>UID</th><th>Seed</th><th>Ver</th><th>Rate</th><th>State</th>
+            <th>Ch</th><th>RSSI</th><th>SNR</th><th>UL RSSI / LQ</th><th>TLM</th><th>Pkts</th><th>CRSF/MAV</th><th>Prio</th>
+          </tr>
+        </thead>
+        <tbody id="linksBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Latest Telemetry (CRSF / MAVLink)</h2>
+    <div id="tlmCards" class="tlm-grid"><div style="color:var(--soft)">Waiting for downlink telemetry...</div></div>
+  </section>
+
+  <section>
+    <h2>Live Event Stream <button id="btnPause" style="font-size:11px;padding:2px 8px">Pause</button></h2>
+    <div id="log"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let paused = false;
+let ctlSynced = false;
+let polling = false;
+const tlmByUid = new Map();
+const logBuf = [];
+
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+
+async function pollStatus(){
+  if(polling) return;
+  polling = true;
+  try{
+    const r = await fetch('/api/status');
+    const s = await r.json();
+    if(!ctlSynced){
+      if(s.mode==='all'||s.mode==='tlm') $('ctlMode').value = s.mode;
+      const gv = s.gain==='fixed' ? `${s.lna},${s.lpf}` : s.gain;
+      if([...$('ctlGain').options].some(o=>o.value===gv)) $('ctlGain').value = gv;
+      ctlSynced = true;
+    }
+    $('radioBadge').textContent = `${s.state} · ${s.rate_msps} Msps @ ${(s.lo_hz/1e6).toFixed(1)} MHz`;
+    $('radioBadge').className = 'pill ' + (s.state==='sniffing'||s.state==='replaying'?'ok':'warn');
+    $('gainBadge').textContent = `gain ${s.gain} (${s.lna},${s.lpf})`;
+    $('gpsBadge').textContent = s.gps ? `GPS ${s.gps.receiver}` : 'GPS off';
+    $('kLinks').textContent = s.active_links ?? 0;
+    $('kLocked').textContent = s.links_locked ?? 0;
+    $('kPkts').textContent = s.packets ?? 0;
+    $('kTlm').textContent = s.tlm_frames ?? 0;
+    $('kCrsf').textContent = (s.crsf_frames||0) + (s.mavlink_frames||0);
+    $('kShed').textContent = s.bursts_shed ?? 0;
+    $('kLapped').textContent = s.bursts_lapped ?? 0;
+    $('kSync').textContent = s.sync_scans ?? 0;
+    renderLinks(s.links || []);
+  }catch(_){}finally{
+    polling = false;
+  }
+}
+
+function renderLinks(links){
+  const tb = $('linksBody');
+  if(!links.length){tb.innerHTML='<tr><td colspan="13" style="color:var(--soft)">No links detected yet</td></tr>';return}
+  tb.innerHTML = links.map(l=>`<tr>
+    <td><b>${esc(l.uid)}</b></td>
+    <td>${esc(l.seed)}</td>
+    <td>v${l.version}</td>
+    <td>${esc(l.rate)} (${esc(l.modem)}${l.ota_proto==='mavlink'?'/mav':''}${l.gemini?'/G':''})</td>
+    <td><span class="pill ${l.state==='locked'?'ok':'warn'}">${esc(l.state)}</span></td>
+    <td>${l.channel}</td>
+    <td>${l.rssi_dbm!=null?l.rssi_dbm.toFixed(1)+' dBm':'--'}</td>
+    <td>${l.snr_db!=null?l.snr_db.toFixed(1)+' dB':'--'}</td>
+    <td>${l.ul_lq!=null?`${l.ul_rssi1} dBm / ${l.ul_lq}%`:'--'}</td>
+    <td>${l.tlm_denom?`1:${l.tlm_denom}`:'off'}</td>
+    <td>${l.packets}</td>
+    <td>${(l.crsf||0)+(l.mavlink||0)}</td>
+    <td><button onclick="setPrio('${esc(l.uid)}',${l.priority?0:1})">${l.priority?'HIGH':'norm'}</button></td>
+  </tr>`).join('');
+}
+
+function renderTlm(){
+  const host = $('tlmCards');
+  if(!tlmByUid.size){host.innerHTML='<div style="color:var(--soft)">Waiting for downlink telemetry...</div>';return}
+  host.innerHTML = Array.from(tlmByUid.entries()).map(([uid,d])=>{
+    const rows = [];
+    if(d.flight_mode || d.heartbeat) rows.push(['Mode', `${d.flight_mode||'--'}${d.heartbeat?(d.heartbeat.armed?' (ARMED)':' (disarmed)'):''}`]);
+    if(d.battery) rows.push(['Battery', `${d.battery.voltage_v}V · ${d.battery.current_a}A${d.battery.mah?` · ${d.battery.mah}mAh`:''} (${d.battery.remaining_pct}%)${d.battery.temp_c!=null?` · ${d.battery.temp_c}°C`:''}`]);
+    if(d.power) rows.push(['Power', `Vcc ${d.power.vcc_v}V · Servo ${d.power.vservo_v}V`]);
+    if(d.gps) rows.push(['GPS', `${d.gps.lat.toFixed(6)}, ${d.gps.lon.toFixed(6)} · ${d.gps.alt_m}m · ${d.gps.sats} sat${d.gps.fix_type!=null?` (fix ${d.gps.fix_type})`:''}`]);
+    if(d.global_pos) rows.push(['Global Pos', `${d.global_pos.lat.toFixed(6)}, ${d.global_pos.lon.toFixed(6)} · alt ${d.global_pos.alt_m}m (rel ${d.global_pos.rel_alt_m}m) · hdg ${d.global_pos.heading_deg}°`]);
+    if(d.home) rows.push(['Home', `${d.home.lat.toFixed(6)}, ${d.home.lon.toFixed(6)} · ${d.home.alt_m}m`]);
+    if(d.attitude) rows.push(['Attitude', d.attitude.roll_deg!=null ? `R:${d.attitude.roll_deg.toFixed(1)}° P:${d.attitude.pitch_deg.toFixed(1)}° Y:${d.attitude.yaw_deg.toFixed(1)}°` : `P:${d.attitude.pitch_rad.toFixed(2)} R:${d.attitude.roll_rad.toFixed(2)} Y:${d.attitude.yaw_rad.toFixed(2)}`]);
+    if(d.vfr_hud) rows.push(['HUD', `GS:${d.vfr_hud.groundspeed}m/s AS:${d.vfr_hud.airspeed}m/s Alt:${d.vfr_hud.alt_m}m Climb:${d.vfr_hud.climb}m/s Hdg:${d.vfr_hud.heading}° Thr:${d.vfr_hud.throttle}%`]);
+    if(d.baro) rows.push(['Baro Alt', `${d.baro.alt_m}m${d.baro.vertical_mps!=null?` · ${d.baro.vertical_mps}m/s`:''}`]);
+    if(d.vario) rows.push(['Vario', `${d.vario.vertical_mps} m/s`]);
+    if(d.airspeed) rows.push(['Airspeed', `${d.airspeed.kmh} km/h`]);
+    if(d.cells && d.cells.v) rows.push(['Cells', d.cells.v.map(v=>v.toFixed(2)+'V').join(' ')]);
+    if(d.temp) rows.push(['Temp', `${d.temp.temp_c}°C`]);
+    if(d.pressure) rows.push(['Baro', `${d.pressure.press_hpa} hPa · ${d.pressure.temp_c}°C`]);
+    if(d.vibration) rows.push(['Vibration', `X:${d.vibration.x} Y:${d.vibration.y} Z:${d.vibration.z}`]);
+    if(d.ekf) rows.push(['EKF', `flags=${d.ekf.flags} vel=${d.ekf.vel_var} posH=${d.ekf.pos_h_var} posV=${d.ekf.pos_v_var}`]);
+    if(d.rc_channels) rows.push(['RC Ch1-8', d.rc_channels.ch.slice(0,8).join(', ')]);
+    if(d.statustext) rows.push(['Status', d.statustext.text]);
+    if(d.mavTypes && d.mavTypes.size) rows.push(['MAVLink Msgs', Array.from(d.mavTypes.entries()).map(([k,v])=>`${k}(${v})`).join(', ')]);
+    return `<div class="card"><h3>Link ${esc(uid)}</h3><div class="kv">${rows.map(([k,v])=>`<span>${esc(k)}</span><span>${esc(v)}</span>`).join('')}</div></div>`;
+  }).join('');
+}
+
+function pushLog(ev){
+  if(paused) return;
+  const f = $('evtFilter').value.trim().toLowerCase();
+  const text = JSON.stringify(ev);
+  if(f && !text.toLowerCase().includes(f)) return;
+  logBuf.unshift(ev);
+  if(logBuf.length > 120) logBuf.pop();
+  $('log').innerHTML = logBuf.map(e=>{
+    const kind = e.event || 'pkt';
+    const summary = e.event==='lock' ? `LOCK uid=${e.uid} seed=${e.seed} v${e.version} ${e.rate} phase=${e.phase}`
+      : e.event==='crsf' ? `CRSF ${e.crsf_name||e.crsf_type} uid=${e.uid} ${JSON.stringify(e.battery||e.gps||e.attitude||e.flight_mode||e.raw)}`
+      : e.event==='mavlink' ? `MAVLink v${e.mavlink_ver} ${e.mav_name||('msg='+e.msgid)} uid=${e.uid} sys=${e.sysid} seq=${e.seq}`
+      : `${e.dir||''} ${e.type||''} uid=${e.uid} v${e.version} ${e.rate} ch=${e.channel} rssi=${e.rssi_dbm??e.rssi_dbfs} snr=${e.snr_db}`;
+    return `<div class="row"><span class="tag ${esc(kind)}">${esc(kind)}</span>${esc(summary)}</div>`;
+  }).join('');
+}
+
+async function sendControl(obj){
+  await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});
+  pollStatus();
+}
+window.setPrio = (uid, priority) => sendControl({priority_uid: uid, priority});
+$('btnApply').onclick = () => sendControl({mode: $('ctlMode').value, gain: $('ctlGain').value});
+$('btnClear').onclick = () => {tlmByUid.clear(); renderTlm(); sendControl({clear_links: true});};
+$('btnPause').onclick = () => {paused = !paused; $('btnPause').textContent = paused ? 'Resume' : 'Pause';};
+
+function connectSse(){
+  const es = new EventSource('/events');
+  es.onopen = () => {$('sseBadge').textContent='SSE live'; $('sseBadge').className='pill ok';};
+  es.onerror = () => {$('sseBadge').textContent='SSE reconnecting'; $('sseBadge').className='pill bad';};
+  es.onmessage = m => {
+    try{
+      const ev = JSON.parse(m.data);
+      if(ev.event==='crsf' || ev.event==='mavlink'){
+        const cur = tlmByUid.get(ev.uid) || {mavTypes: new Map()};
+        if(!cur.mavTypes) cur.mavTypes = new Map();
+        if(ev.battery) cur.battery = ev.battery;
+        if(ev.power) cur.power = ev.power;
+        if(ev.gps) cur.gps = ev.gps;
+        if(ev.global_pos) cur.global_pos = ev.global_pos;
+        if(ev.home) cur.home = ev.home;
+        if(ev.attitude) cur.attitude = ev.attitude;
+        if(ev.baro) cur.baro = ev.baro;
+        if(ev.vario) cur.vario = ev.vario;
+        if(ev.airspeed) cur.airspeed = ev.airspeed;
+        if(ev.cells) cur.cells = ev.cells;
+        if(ev.temp) cur.temp = ev.temp;
+        if(ev.vfr_hud) cur.vfr_hud = ev.vfr_hud;
+        if(ev.pressure) cur.pressure = ev.pressure;
+        if(ev.vibration) cur.vibration = ev.vibration;
+        if(ev.ekf) cur.ekf = ev.ekf;
+        if(ev.rc_channels) cur.rc_channels = ev.rc_channels;
+        if(ev.heartbeat) cur.heartbeat = ev.heartbeat;
+        if(ev.statustext) cur.statustext = ev.statustext;
+        if(ev.flight_mode) cur.flight_mode = ev.flight_mode;
+        if(ev.event==='mavlink'){
+          cur.mavlink = ev;
+          const label = ev.mav_name || ('#' + ev.msgid);
+          cur.mavTypes.set(label, (cur.mavTypes.get(label)||0) + 1);
+        }
+        tlmByUid.set(ev.uid, cur);
+        renderTlm();
+      }
+      pushLog(ev);
+    }catch(_){}
+  };
+}
+connectSse();
+pollStatus();
+setInterval(pollStatus, 1000);
+</script>
+</body>
+</html>
