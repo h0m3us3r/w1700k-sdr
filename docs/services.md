@@ -4,6 +4,8 @@ All on-unit user-space services live under [`services/`](../services/) and share
 
 | Service | Directory | Binary | Unit CLI / Config | Ports / Endpoints | Boot Default |
 | --- | --- | --- | --- | --- | --- |
+| **Control Hub** | [`services/hub/`](../services/hub/) | `w1700k-hubd` | `w1700k-hub` / `hub.conf` | `http://10.77.0.1/` (`:80`) | Enabled |
+| **Wideband SDR Stream** | [`services/hub/`](../services/hub/) | `w1700k-sdrd` | `w1700k-sdr` / `sdr.conf` | `UDP 10.77.0.10:7700` | On-demand |
 | **802.11 Wi-Fi Sniffer** | [`services/sniffer/`](../services/sniffer/) | `w1700k-sniffd` | `w1700k-sniffer` / `sniffer.conf` | `TCP@10.77.0.1:57012` | Enabled |
 
 ---
@@ -22,7 +24,25 @@ Every shared C module and vendored library lives in [`services/common/`](../serv
 
 ---
 
-## 2. 802.11 Wi-Fi Sniffer (`services/sniffer/`)
+## 2. Control Hub & Wideband SDR Launcher (`services/hub/`)
+
+![Control Hub dashboard](images/ui-hub.png)
+
+### Control Hub (`w1700k-hubd`)
+
+Single-threaded `poll()` HTTP/1.1 portal listening on `http://10.77.0.1/` (configured via `/etc/w1700k/hub.conf`) with an embedded SPA (`services/hub/web/index.html`) and zero external dependencies.
+
+- **Non-blocking service orchestration:** Runs `/usr/sbin/w1700k-*` scripts asynchronously in isolated process groups with bounded timeouts (35 s) so `GET /` and `GET /api/services` remain responsive at all times.
+- **5-second System CPU Meter:** Samples `/proc/stat` (aggregate + per-core active ticks) and `/proc/loadavg` every 5 seconds (with an initial 1-second warm-up sample) and exposes `system: {cpu_pct, ncpus, cores, load1, sample_s}` in `/api/services`.
+- **HTTP API:** `GET /`, `GET /api/services` (alias `GET /api/status`), `POST /api/action` (`start`, `stop`, `stop-all`, `gps`, `reboot`).
+
+### Wideband SDR Launcher (`w1700k-sdrd`)
+
+Unit-side supervisor launched from the Hub's Wideband SDR card or `w1700k-sdr start` (configured via `/etc/w1700k/sdr.conf`): loads MT7996 firmware and EEPROM, brings up all three bands, selects optimal packing from the negotiated `eth1` link speed and MTU, starts `mt7996-stream` exporting UDP IQ to `10.77.0.10:7700`, and writes `/tmp/w1700k-state.json`.
+
+---
+
+## 3. 802.11 Wi-Fi Sniffer (`services/sniffer/`)
 
 `w1700k-sniffd` is enabled at boot by default (`SNIFFER_ENABLE=1`). It runs **simultaneous tri-band 802.11 wardriving** and serves a unified live **pcapng** stream over TCP on `10.77.0.1:57012`:
 
