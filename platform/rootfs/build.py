@@ -48,6 +48,7 @@ ELRS = ROOT / 'services/elrs/build/unit/w1700k-elrsd'
 ESB = ROOT / 'services/esb/build/unit/w1700k-esbd'
 ESB_VIDEO = ROOT / 'services/esb-video/build/unit/w1700k-esb-videod'
 DRONEID = ROOT / 'services/droneid/build/unit/w1700k-droneidd'
+SPECTRUM = ROOT / 'services/spectrum/build/unit/w1700k-specd'
 HUB = ROOT / 'services/hub/build/unit/w1700k-hubd'
 SDRD = ROOT / 'services/hub/build/unit/w1700k-sdrd'
 SNIFFER_LICENSES = {'kissfft/COPYING': ROOT / 'services/common/third_party/kissfft/COPYING',
@@ -180,7 +181,7 @@ def overlay_files(with_sdr):
             files[name] = (path.read_bytes(), overlay_mode(name))
     files['etc/fw_env.config'] = (fw_env_config().encode(), 0o644)
     if with_sdr:
-        missing = [path for path in [MODULE, *(CLIENT_DIR / name for name in CLIENTS), SNIFFER, SIGWATCH, GPS, ELRS, ESB, ESB_VIDEO, DRONEID, HUB, SDRD]
+        missing = [path for path in [MODULE, *(CLIENT_DIR / name for name in CLIENTS), SNIFFER, SIGWATCH, GPS, ELRS, ESB, ESB_VIDEO, DRONEID, SPECTRUM, HUB, SDRD]
                    if not path.is_file()]
         require(not missing, 'missing ' + ', '.join(str(p.relative_to(ROOT)) for p in missing)
                 + '; run uv run platform/linux/sdr.py')
@@ -195,6 +196,7 @@ def overlay_files(with_sdr):
         files[f'usr/sbin/{ESB.name}'] = (ESB.read_bytes(), 0o755)
         files[f'usr/sbin/{ESB_VIDEO.name}'] = (ESB_VIDEO.read_bytes(), 0o755)
         files[f'usr/sbin/{DRONEID.name}'] = (DRONEID.read_bytes(), 0o755)
+        files[f'usr/sbin/{SPECTRUM.name}'] = (SPECTRUM.read_bytes(), 0o755)
         files[f'usr/sbin/{HUB.name}'] = (HUB.read_bytes(), 0o755)
         files[f'usr/sbin/{SDRD.name}'] = (SDRD.read_bytes(), 0o755)
         for name, path in SNIFFER_LICENSES.items():

@@ -13,6 +13,7 @@ All on-unit user-space services live under [`services/`](../services/) and share
 | **nRF24 / ESB / XN297** | [`services/esb/`](../services/esb/) | `w1700k-esbd` | `w1700k-esb` / `esb.conf` | `TCP@10.77.0.1:57014`, `unix:///tmp/esb.sock`, `http://10.77.0.1:57015/` | On-demand |
 | **ESB Video Monitor** | [`services/esb-video/`](../services/esb-video/) | `w1700k-esb-videod` | `w1700k-esb-video` / `esb-video.conf` | `http://10.77.0.1:57017/` | On-demand (companion to `esb`) |
 | **DJI OcuSync DroneID** | [`services/droneid/`](../services/droneid/) | `w1700k-droneidd` | `w1700k-droneid` / `droneid.conf` | `http://10.77.0.1:57016/` | On-demand |
+| **On-Unit Spectrum Analyzer** | [`services/spectrum/`](../services/spectrum/) | `w1700k-specd` | `w1700k-spectrum` / `spectrum.conf` | `http://10.77.0.1:57022/` | On-demand |
 
 ---
 
@@ -146,3 +147,11 @@ Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`,
 ![DJI DroneID dashboard](images/ui-droneid.png)
 
 `w1700k-droneidd` (`DRONEID_ENABLE=0` at boot, started via Control Hub or `w1700k-droneid start`) captures 160 Msps across the 2.4 GHz band (with optional 5.8 GHz band hopping), detects and demodulates 10 MHz LTE-style DJI OcuSync DroneID bursts (aircraft/home/pilot coordinates, serial, altitude, velocity, heading), and serves an embedded live Web UI + SSE telemetry stream on `http://10.77.0.1:57016/`.
+
+---
+
+## 10. On-Unit RF Spectrum & Waterfall Analyzer (`services/spectrum/`)
+
+![On-unit Spectrum Analyzer dashboard](images/ui-spectrum.png)
+
+`w1700k-specd` (`SPECTRUM_ENABLE=0` at boot, started via Control Hub or `w1700k-spectrum start`) computes live wideband FFT spectra and waterfalls directly on the AN7581 from the 1 GiB DMA ring (up to 320 Msps across 2.4 / 5 / 6 GHz) and streams compact binary spectrum frames to an embedded browser Web UI on `http://10.77.0.1:57022/` over standard 1 GbE Ethernet.

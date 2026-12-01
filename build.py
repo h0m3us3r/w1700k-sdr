@@ -74,8 +74,9 @@ TARGETS = {
     'esb': ((), [['services/esb/build.py', 'host']]),
     'esb-video': ((), [['services/esb-video/build.py', 'host']]),
     'droneid': ((), [['services/droneid/build.py', 'host']]),
+    'spectrum': ((), [['services/spectrum/build.py', 'host']]),
     'hub': ((), [['services/hub/build.py', 'host']]),
-    'all': (('images', 'dumper', 'restorer', 'firmware', 'host', 'sniffer', 'sigwatch', 'gps', 'elrs', 'esb', 'esb-video', 'droneid', 'hub'), []),
+    'all': (('images', 'dumper', 'restorer', 'firmware', 'host', 'sniffer', 'sigwatch', 'gps', 'elrs', 'esb', 'esb-video', 'droneid', 'spectrum', 'hub'), []),
     'check': ((), [['tools/check_hw_names.py'], ['tools/test_report.py']]),
     'sweep': ((), [['tools/unit_sweep.py']]),
     'bench': ((), [['tools/host_bench.py']]),
@@ -88,11 +89,11 @@ CLEAN = ('platform/build/buildroot', 'platform/build/linux', 'platform/build/loa
          'platform/build/restorer', 'platform/build/mkimage', 'platform/build/bootstrap', 'platform/build/images',
          'platform/build/rootfs-overlay', 'platform/build/logs', 'firmware/build', 'kernel/w1700k_sdr/build',
          'host/stream/build', 'host/spectrum/build', 'host/recv/build', 'host/soapy/build',
-         'services/sniffer/build', 'services/sigwatch/build', 'services/gps/build', 'services/elrs/build', 'services/esb/build', 'services/esb-video/build', 'services/droneid/build', 'services/hub/build',
+         'services/sniffer/build', 'services/sigwatch/build', 'services/gps/build', 'services/elrs/build', 'services/esb/build', 'services/esb-video/build', 'services/droneid/build', 'services/spectrum/build', 'services/hub/build',
          'tools/dsp/build', 'tests/build')
 DISTCLEAN = ('platform/build', 'firmware/build', 'kernel/w1700k_sdr/build',
              'host/stream/build', 'host/spectrum/build', 'host/recv/build', 'host/soapy/build',
-             'services/sniffer/build', 'services/sigwatch/build', 'services/gps/build', 'services/elrs/build', 'services/esb/build', 'services/esb-video/build', 'services/droneid/build', 'services/hub/build',
+             'services/sniffer/build', 'services/sigwatch/build', 'services/gps/build', 'services/elrs/build', 'services/esb/build', 'services/esb-video/build', 'services/droneid/build', 'services/spectrum/build', 'services/hub/build',
              'tools/dsp/build', 'tests/build')
 
 # ---- the container ---------------------------------------------------------------------------
@@ -113,6 +114,7 @@ ARTIFACTS = (('platform/build/images', None), ('firmware/build', None), ('tests/
              ('services/esb/build/host', ('w1700k-esbd',)), ('services/esb/build/unit', ('w1700k-esbd',)),
              ('services/esb-video/build/host', ('w1700k-esb-videod',)), ('services/esb-video/build/unit', ('w1700k-esb-videod',)),
              ('services/droneid/build/host', ('w1700k-droneidd',)), ('services/droneid/build/unit', ('w1700k-droneidd',)),
+             ('services/spectrum/build/host', ('w1700k-specd',)), ('services/spectrum/build/unit', ('w1700k-specd',)),
              ('services/hub/build/host', ('w1700k-hubd', 'w1700k-sdrd')), ('services/hub/build/unit', ('w1700k-hubd', 'w1700k-sdrd')),
              ('kernel/w1700k_sdr/build', ('w1700k_sdr.ko',)), ('platform/build/logs', None))
 

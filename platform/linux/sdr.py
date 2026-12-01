@@ -144,7 +144,15 @@ def droneid():
     return ROOT / 'services/droneid/build/unit/w1700k-droneidd'
 
 
-STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'elrs': elrs, 'esb': esb, 'esb-video': esb_video, 'droneid': droneid, 'hub': hub}
+def spectrum():
+    env = environment()
+    env['CROSS_COMPILE'] = cross()
+    if subprocess.run([sys.executable, str(ROOT / 'services/spectrum/build.py'), 'unit'], env=env).returncode:
+        raise cbuild.BuildFailed('the spectrum analyzer did not build')
+    return ROOT / 'services/spectrum/build/unit/w1700k-specd'
+
+
+STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'elrs': elrs, 'esb': esb, 'esb-video': esb_video, 'droneid': droneid, 'spectrum': spectrum, 'hub': hub}
 
 
 def main(argv=None):
