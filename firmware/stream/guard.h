@@ -43,8 +43,12 @@ static int ctl_mmio_denied(uint32_t addr, int write, uint32_t set)
 	return 0;
 }
 
-/* The same for an A-die register (die << 16 | k << 12 | index). */
-static int ctl_adie_denied(uint32_t reg, int write, uint32_t set, int whole, uint32_t value)
+/* The same for an A-die register (die << 16 | k << 12 | index). When `loopback_ok` is non-zero
+ * (WM_WITH_TX builds with WM_UNLOCK == MT7996_PROBE_OWN_WM_LOOPBACK_MAGIC), an exact whole-word
+ * write (`exact`) of ADIE_CHAIN_EN_LOOP (same-chain on-die TX->RX loopback, ePA/FEM strictly OFF)
+ * is permitted; external TX blocks, FEM pins, eFuses, and all HAZARD accesses remain denied. */
+static int ctl_adie_denied_mode(uint32_t reg, int write, uint32_t set, int whole, int exact,
+				uint32_t value, int loopback_ok)
 {
 	uint32_t k = HW_GET(MT7996_PROBE_CTL_AREG_K, reg), index = HW_GET(MT7996_PROBE_CTL_AREG_INDEX, reg);
 
@@ -54,9 +58,13 @@ static int ctl_adie_denied(uint32_t reg, int write, uint32_t set, int whole, uin
 		return 1;
 	if (!write)	/* adie.h HAZARDS: reads that wedge a die's SPI until a power cycle */
 		return (k == ADIE_K_TOP && index - 0x200u < 0x100u) || (k == 1 && index == 0x5aau);
-	if (k < ADIE_NUM_K_WF)	/* a chain's transmit blocks and transmit detectors (rfmodes.h) */
-		return index == ADIE_CHAIN_EN &&
-		       (set & (ADIE_CHAIN_EN_TX_MASK | ADIE_CHAIN_EN_TXDET_A | ADIE_CHAIN_EN_TXDET_B)) != 0;
+	if (k < ADIE_NUM_K_WF) {	/* a chain's transmit blocks and transmit detectors (rfmodes.h) */
+		if (index != ADIE_CHAIN_EN)
+			return 0;
+		if (loopback_ok && exact && value == ADIE_CHAIN_EN_LOOP)
+			return 0;
+		return (set & (ADIE_CHAIN_EN_TX_MASK | ADIE_CHAIN_EN_TXDET_A | ADIE_CHAIN_EN_TXDET_B)) != 0;
+	}
 	/* TOP: the external front end's and antenna switches' pins (adie.h, mt7976.h), and the
 	 * two words whose zeroing makes an MT7977 keep no later write (adie.h HAZARDS). */
 	if ((index >= ADIE_TOP_FEM_490 && index <= ADIE_TOP_FEM_4A6) || index == MT7976_TOP_FEM)
@@ -65,7 +73,7 @@ static int ctl_adie_denied(uint32_t reg, int write, uint32_t set, int whole, uin
 }
 
 /* Whether a raw op {op, a, b, cc} of a host's program is one the guard keeps from it. */
-static int ctl_denied(uint32_t op, uint32_t a, uint32_t b, uint32_t cc)
+static int ctl_denied_mode(uint32_t op, uint32_t a, uint32_t b, uint32_t cc, int loopback_ok)
 {
 	switch (HW_GET(MT7996_PROBE_CTL_OP_CODE, op)) {
 	case MT7996_PROBE_CTL_OP_W32:
@@ -76,14 +84,19 @@ static int ctl_denied(uint32_t op, uint32_t a, uint32_t b, uint32_t cc)
 	case MT7996_PROBE_CTL_OP_POLL:
 		return ctl_mmio_denied(a, 0, 0);
 	case MT7996_PROBE_CTL_OP_AW:
-		return ctl_adie_denied(a, 1, b, 1, b);
+		return ctl_adie_denied_mode(a, 1, b, 1, 1, b, loopback_ok);
 	case MT7996_PROBE_CTL_OP_ARMW:	/* what it leaves is not known here: taken as leaving `cc` alone */
-		return ctl_adie_denied(a, 1, cc, 1, cc);
+		return ctl_adie_denied_mode(a, 1, cc, 1, 0, cc, loopback_ok);
 	case MT7996_PROBE_CTL_OP_AR:
 	case MT7996_PROBE_CTL_OP_APOLL:
-		return ctl_adie_denied(a, 0, 0, 0, 0);
+		return ctl_adie_denied_mode(a, 0, 0, 0, 0, 0, loopback_ok);
 	}
 	return 0;	/* DELAY and END reach nothing; SAR is the synthesizer's search and reaches only it */
+}
+
+static inline int ctl_denied(uint32_t op, uint32_t a, uint32_t b, uint32_t cc)
+{
+	return ctl_denied_mode(op, a, b, cc, 0);
 }
 
 #endif

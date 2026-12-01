@@ -355,6 +355,15 @@ static int ctl_unlocked(void)
 	return R32(MT7996_PROBE_OWN_WM_UNLOCK) == MT7996_PROBE_OWN_WM_UNLOCK_MAGIC;
 }
 
+static int ctl_loopback_ok(void)
+{
+#ifdef WM_WITH_TX
+	return R32(MT7996_PROBE_OWN_WM_UNLOCK) == MT7996_PROBE_OWN_WM_LOOPBACK_MAGIC;
+#else
+	return 0;
+#endif
+}
+
 /* One op of the posted program, at `at`. */
 static uint32_t ctl_op(struct ctl *c, uint32_t t0, uint32_t at, uint32_t *res)
 {
@@ -362,7 +371,7 @@ static uint32_t ctl_op(struct ctl *c, uint32_t t0, uint32_t at, uint32_t *res)
 
 	if (HW_GET(MT7996_PROBE_CTL_OP_CODE, op) == MT7996_PROBE_CTL_OP_RF)
 		return ctl_rf(c, t0, a, b, cc, res);
-	if (ctl_denied(op, a, b, cc) && !ctl_unlocked())
+	if (ctl_denied_mode(op, a, b, cc, ctl_loopback_ok()) && !ctl_unlocked())
 		return MT7996_PROBE_CTL_DENIED;
 	return ctl_exec(c, op, a, b, cc, res);
 }

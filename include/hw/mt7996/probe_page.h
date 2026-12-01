@@ -292,6 +292,7 @@
  * refused; a refused op is its program's status (MT7996_PROBE_CTL_DENIED). */
 #define MT7996_PROBE_OWN_WM_UNLOCK        (MT7996_PROBE_OWN_WM_STATUS + 0x9cu)
 #define   MT7996_PROBE_OWN_WM_UNLOCK_MAGIC 0x4b4c4e55u	/* 'UNLK' */
+#define   MT7996_PROBE_OWN_WM_LOOPBACK_MAGIC 0x4b42504cu	/* 'LPBK': guarded on-die loopback only */
 #define MT7996_PROBE_OWN_WM_DENIED        (MT7996_PROBE_OWN_WM_STATUS + 0xa0u)
 /* Our WA's status block (firmware/wa/wa.h), after the WM's and up to the CTL mailbox: 8 words.
  * (It was at +0x80, on top of the WM's radio words.) */
@@ -482,7 +483,31 @@
 #define MT7996_PROBE_CTL_RF_OUT(i)        (MT7996_PROBE_CTL_RF_BASE + 0x10u + 4u * (i))
 #define MT7996_PROBE_CTL_RF_OUT_MAX       16u	/* the RF block ends at 0x0090fe90 */
 
-/* Free in the probe page: 0x0090fe90..0x0090ffff (nothing of ours uses it). */
+/* ------------------------------------------------------------------------
+ * 0x0090ff00: WM TX DMA bridge mailbox (WM_WITH_TX builds; 16 words to 0x0090ff40)
+ * ------------------------------------------------------------------------ */
+#define MT7996_PROBE_TXBR_BASE            0x0090ff00u
+#define MT7996_PROBE_TXBR_MAGIC           (MT7996_PROBE_TXBR_BASE + 0x00u)
+#define   MT7996_PROBE_TXBR_MAGIC_VAL     0x54584252u	/* "TXBR" */
+#define MT7996_PROBE_TXBR_CTRL            (MT7996_PROBE_TXBR_BASE + 0x04u)
+#define   MT7996_PROBE_TXBR_CTRL_IDLE     0u
+#define   MT7996_PROBE_TXBR_CTRL_COPY     1u	/* one-shot MEM_DMA SRC -> DST (LEN bytes) */
+#define   MT7996_PROBE_TXBR_CTRL_BRIDGE   2u	/* continuous MCU_DMA0 RX0 -> MEM_DMA -> DSP DTCM ring */
+#define MT7996_PROBE_TXBR_SRC             (MT7996_PROBE_TXBR_BASE + 0x08u)
+#define MT7996_PROBE_TXBR_DST             (MT7996_PROBE_TXBR_BASE + 0x0cu)
+#define MT7996_PROBE_TXBR_LEN             (MT7996_PROBE_TXBR_BASE + 0x10u)
+#define MT7996_PROBE_TXBR_RING_BASE       (MT7996_PROBE_TXBR_BASE + 0x14u)	/* MCU-view DSP DTCM ring base */
+#define MT7996_PROBE_TXBR_RING_MASK       (MT7996_PROBE_TXBR_BASE + 0x18u)	/* ring_words - 1 (power of 2) */
+#define MT7996_PROBE_TXBR_HEAD_ADDR       (MT7996_PROBE_TXBR_BASE + 0x1cu)	/* MCU-view DSP ring_head addr */
+#define MT7996_PROBE_TXBR_TAIL_ADDR       (MT7996_PROBE_TXBR_BASE + 0x20u)	/* MCU-view DSP ring_tail addr */
+#define MT7996_PROBE_TXBR_FRAMES          (MT7996_PROBE_TXBR_BASE + 0x24u)	/* WM: RX0 frames bridged */
+#define MT7996_PROBE_TXBR_BYTES           (MT7996_PROBE_TXBR_BASE + 0x28u)	/* WM: payload bytes transferred */
+#define MT7996_PROBE_TXBR_CYCLES          (MT7996_PROBE_TXBR_BASE + 0x2cu)	/* WM: last MEM_DMA duration */
+#define MT7996_PROBE_TXBR_STATUS          (MT7996_PROBE_TXBR_BASE + 0x30u)	/* 0 = ok, nonzero = error */
+#define MT7996_PROBE_TXBR_DROPS           (MT7996_PROBE_TXBR_BASE + 0x34u)	/* WM: malformed/oversized frames */
+#define MT7996_PROBE_TXBR_WORDS           16u
+
+/* Free in the probe page: 0x0090fe90..0x0090feff and 0x0090ff40..0x0090ffff. */
 
 /* ------------------------------------------------------------------------
  * WA blob slots (WA ILM tail; MCU and WA see the same addresses)
