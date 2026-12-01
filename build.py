@@ -70,8 +70,9 @@ TARGETS = {
     'sniffer': ((), [['services/sniffer/build.py', 'host']]),
     'sigwatch': ((), [['services/sigwatch/build.py', 'host']]),
     'gps': ((), [['services/gps/build.py', 'host']]),
+    'elrs': ((), [['services/elrs/build.py', 'host']]),
     'hub': ((), [['services/hub/build.py', 'host']]),
-    'all': (('images', 'dumper', 'restorer', 'firmware', 'host', 'sniffer', 'sigwatch', 'gps', 'hub'), []),
+    'all': (('images', 'dumper', 'restorer', 'firmware', 'host', 'sniffer', 'sigwatch', 'gps', 'elrs', 'hub'), []),
     'check': ((), [['tools/check_hw_names.py'], ['tools/test_report.py']]),
     'sweep': ((), [['tools/unit_sweep.py']]),
     'bench': ((), [['tools/host_bench.py']]),
@@ -84,11 +85,11 @@ CLEAN = ('platform/build/buildroot', 'platform/build/linux', 'platform/build/loa
          'platform/build/restorer', 'platform/build/mkimage', 'platform/build/bootstrap', 'platform/build/images',
          'platform/build/rootfs-overlay', 'platform/build/logs', 'firmware/build', 'kernel/w1700k_sdr/build',
          'host/stream/build', 'host/spectrum/build', 'host/recv/build', 'host/soapy/build',
-         'services/sniffer/build', 'services/sigwatch/build', 'services/gps/build', 'services/hub/build',
+         'services/sniffer/build', 'services/sigwatch/build', 'services/gps/build', 'services/elrs/build', 'services/hub/build',
          'tools/dsp/build', 'tests/build')
 DISTCLEAN = ('platform/build', 'firmware/build', 'kernel/w1700k_sdr/build',
              'host/stream/build', 'host/spectrum/build', 'host/recv/build', 'host/soapy/build',
-             'services/sniffer/build', 'services/sigwatch/build', 'services/gps/build', 'services/hub/build',
+             'services/sniffer/build', 'services/sigwatch/build', 'services/gps/build', 'services/elrs/build', 'services/hub/build',
              'tools/dsp/build', 'tests/build')
 
 # ---- the container ---------------------------------------------------------------------------
@@ -105,6 +106,7 @@ ARTIFACTS = (('platform/build/images', None), ('firmware/build', None), ('tests/
              ('services/sniffer/build/host', ('w1700k-sniffd',)), ('services/sniffer/build/unit', ('w1700k-sniffd',)),
              ('services/sigwatch/build/host', ('w1700k-sigwatchd',)), ('services/sigwatch/build/unit', ('w1700k-sigwatchd',)),
              ('services/gps/build/host', ('w1700k-gpsd',)), ('services/gps/build/unit', ('w1700k-gpsd',)),
+             ('services/elrs/build/host', ('w1700k-elrsd',)), ('services/elrs/build/unit', ('w1700k-elrsd',)),
              ('services/hub/build/host', ('w1700k-hubd', 'w1700k-sdrd')), ('services/hub/build/unit', ('w1700k-hubd', 'w1700k-sdrd')),
              ('kernel/w1700k_sdr/build', ('w1700k_sdr.ko',)), ('platform/build/logs', None))
 

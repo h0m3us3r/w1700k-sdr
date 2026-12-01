@@ -114,7 +114,15 @@ def gps():
     return ROOT / 'services/gps/build/unit/w1700k-gpsd'
 
 
-STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'hub': hub}
+def elrs():
+    env = environment()
+    env['CROSS_COMPILE'] = cross()
+    if subprocess.run([sys.executable, str(ROOT / 'services/elrs/build.py'), 'unit'], env=env).returncode:
+        raise cbuild.BuildFailed('the elrs sniffer did not build')
+    return ROOT / 'services/elrs/build/unit/w1700k-elrsd'
+
+
+STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'elrs': elrs, 'hub': hub}
 
 
 def main(argv=None):
