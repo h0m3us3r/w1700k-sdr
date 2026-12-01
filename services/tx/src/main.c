@@ -40,12 +40,13 @@ static uint32_t *load_iq_file(const char *path, int fmt, unsigned *out_n, int am
 	if (!f) { perror(path); return NULL; }
 	fseek(f, 0, SEEK_END);
 	long sz = ftell(f);
+	if (sz <= 0) { fclose(f); return NULL; }
 	fseek(f, 0, SEEK_SET);
 	if (fmt == 2) { /* cs8: packed 2 samples per u32 word */
 		unsigned nw = (unsigned)(sz / 4);
 		if (nw == 0) { fclose(f); return NULL; }
-		uint32_t *buf = malloc(nw * 4u);
-		if (fread(buf, 4, nw, f) != nw) { free(buf); fclose(f); return NULL; }
+		uint32_t *buf = malloc((size_t)nw * 4u);
+		if (!buf || fread(buf, 4, nw, f) != nw) { free(buf); fclose(f); return NULL; }
 		fclose(f);
 		*out_n = nw;
 		return buf;
@@ -53,16 +54,17 @@ static uint32_t *load_iq_file(const char *path, int fmt, unsigned *out_n, int am
 	size_t step = (fmt == 0) ? 8u : 4u;
 	unsigned n = (unsigned)(sz / (long)step);
 	if (n == 0) { fclose(f); return NULL; }
-	uint32_t *buf = malloc(n * sizeof(uint32_t));
+	uint32_t *buf = malloc((size_t)n * sizeof(uint32_t));
+	if (!buf) { fclose(f); return NULL; }
 	if (fmt == 0) {
 		float *tmp = malloc((size_t)n * 8u);
-		if (fread(tmp, 8, n, f) != n) { free(tmp); free(buf); fclose(f); return NULL; }
+		if (!tmp || fread(tmp, 8, n, f) != n) { free(tmp); free(buf); fclose(f); return NULL; }
 		for (unsigned i = 0; i < n; i++)
 			buf[i] = pack_sample((int32_t)llround(tmp[2*i] * amp), (int32_t)llround(tmp[2*i+1] * amp), it, qt);
 		free(tmp);
 	} else {
 		int16_t *tmp = malloc((size_t)n * 4u);
-		if (fread(tmp, 4, n, f) != n) { free(tmp); free(buf); fclose(f); return NULL; }
+		if (!tmp || fread(tmp, 4, n, f) != n) { free(tmp); free(buf); fclose(f); return NULL; }
 		double s = (double)amp / 32767.0;
 		for (unsigned i = 0; i < n; i++)
 			buf[i] = pack_sample((int32_t)llround(tmp[2*i] * s), (int32_t)llround(tmp[2*i+1] * s), it, qt);
@@ -85,7 +87,7 @@ static void usage(void)
 		"  w1700k-txd vna [-b 0|1|2] [--f0 kHz] [--f1 kHz] [--steps N]\n"
 		"  w1700k-txd radar [-b 0|1|2] [--bw kHz] [--len N]\n"
 		"  w1700k-txd relay [--band-a 0] [--band-b 2] [--text MSG]\n"
-		"  w1700k-txd serve [--port 7701] [--ctl-port 7702] [-b 0|1|2] [-m loopback|digital|antenna] [--status PATH]\n"
+		"  w1700k-txd serve [--listen IP] [--port 7701] [--ctl-port 7702] [-b 0|1|2] [-m loopback|digital|antenna] [--allow-antenna] [--status PATH]\n"
 		"  w1700k-txd tx [-b 0|1|2] [-f MHz] [-r Msps] [-g dB] [-a 0..1023] [-m loopback|digital|antenna]\n"
 		"                [--i-trim N] [--q-trim N] [--iq-gain Q14] [--iq-phase Q14]\n"
 		"                (--tone kHz | --twotone f1,f2 | --chirp f0,f1[,N]\n"
@@ -161,15 +163,20 @@ int main(int argc, char **argv)
 		}
 		rc = ensure_radio_up(&d, &io, 0) ? -1 : cmd_relay(&d, &io, ba, bb, msg);
 	} else if (!strcmp(sub, "serve")) {
-		int port = 7701, cport = 7702, mode = TX_MODE_LOOPBACK; uint32_t band = 0; const char *st_path = NULL;
-		for (int i = 2; i + 1 < argc; i++) {
-			if (!strcmp(argv[i], "--port")) port = atoi(argv[++i]);
-			else if (!strcmp(argv[i], "--ctl-port")) cport = atoi(argv[++i]);
-			else if (!strcmp(argv[i], "-b") || !strcmp(argv[i], "--band")) band = (uint32_t)strtoul(argv[++i], NULL, 0);
-			else if (!strcmp(argv[i], "-m") || !strcmp(argv[i], "--mode")) mode = tx_mode_parse(argv[++i]);
-			else if (!strcmp(argv[i], "--status")) st_path = argv[++i];
+		const char *listen_ip = "127.0.0.1";
+		int port = 7701, cport = 7702, mode = TX_MODE_LOOPBACK, allow_ant = 0;
+		uint32_t band = 0; const char *st_path = NULL;
+		for (int i = 2; i < argc; i++) {
+			if (!strcmp(argv[i], "--listen") && i + 1 < argc) listen_ip = argv[++i];
+			else if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
+			else if (!strcmp(argv[i], "--ctl-port") && i + 1 < argc) cport = atoi(argv[++i]);
+			else if ((!strcmp(argv[i], "-b") || !strcmp(argv[i], "--band")) && i + 1 < argc) band = (uint32_t)strtoul(argv[++i], NULL, 0);
+			else if ((!strcmp(argv[i], "-m") || !strcmp(argv[i], "--mode")) && i + 1 < argc) mode = tx_mode_parse(argv[++i]);
+			else if (!strcmp(argv[i], "--allow-antenna")) allow_ant = 1;
+			else if (!strcmp(argv[i], "--status") && i + 1 < argc) st_path = argv[++i];
 		}
-		rc = cmd_serve(&d, &io, port, cport, band, mode, st_path);
+		if (mode == TX_MODE_ANTENNA) allow_ant = 1;
+		rc = cmd_serve(&d, &io, listen_ip, port, cport, band, mode, allow_ant, st_path);
 	} else if (!strcmp(sub, "tx")) {
 		uint32_t band = 0, rx_band = 99, rx_slices = 32;
 		double freq_mhz = 0.0, rate_msps = 16.0, gain_db = 0.0, duration = 0.5;
