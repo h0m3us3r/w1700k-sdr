@@ -68,8 +68,9 @@ TARGETS = {
     'restorer': (('toolchain',), [['platform/restorer/build.py']]),
     'host': ((), [['host/build.py']]),
     'sniffer': ((), [['services/sniffer/build.py', 'host']]),
+    'esb': ((), [['services/esb/build.py', 'host']]),
     'hub': ((), [['services/hub/build.py', 'host']]),
-    'all': (('images', 'dumper', 'restorer', 'firmware', 'host', 'sniffer', 'hub'), []),
+    'all': (('images', 'dumper', 'restorer', 'firmware', 'host', 'sniffer', 'esb', 'hub'), []),
     'check': ((), [['tools/check_hw_names.py'], ['tools/test_report.py']]),
     'sweep': ((), [['tools/unit_sweep.py']]),
     'bench': ((), [['tools/host_bench.py']]),
@@ -82,11 +83,11 @@ CLEAN = ('platform/build/buildroot', 'platform/build/linux', 'platform/build/loa
          'platform/build/restorer', 'platform/build/mkimage', 'platform/build/bootstrap', 'platform/build/images',
          'platform/build/rootfs-overlay', 'platform/build/logs', 'firmware/build', 'kernel/w1700k_sdr/build',
          'host/stream/build', 'host/spectrum/build', 'host/recv/build', 'host/soapy/build',
-         'services/sniffer/build', 'services/hub/build',
+         'services/sniffer/build', 'services/esb/build', 'services/hub/build',
          'tools/dsp/build', 'tests/build')
 DISTCLEAN = ('platform/build', 'firmware/build', 'kernel/w1700k_sdr/build',
              'host/stream/build', 'host/spectrum/build', 'host/recv/build', 'host/soapy/build',
-             'services/sniffer/build', 'services/hub/build',
+             'services/sniffer/build', 'services/esb/build', 'services/hub/build',
              'tools/dsp/build', 'tests/build')
 
 # ---- the container ---------------------------------------------------------------------------
@@ -101,6 +102,7 @@ ARTIFACTS = (('platform/build/images', None), ('firmware/build', None), ('tests/
              ('host/stream/build', ('w1700k-stream',)), ('host/spectrum/build', ('w1700k-spectrum',)),
              ('host/recv/build', ('sdr-recv',)), ('host/soapy/build', ('libw1700kSupport.so',)),
              ('services/sniffer/build/host', ('w1700k-sniffd',)), ('services/sniffer/build/unit', ('w1700k-sniffd',)),
+             ('services/esb/build/host', ('w1700k-esbd',)), ('services/esb/build/unit', ('w1700k-esbd',)),
              ('services/hub/build/host', ('w1700k-hubd', 'w1700k-sdrd')), ('services/hub/build/unit', ('w1700k-hubd', 'w1700k-sdrd')),
              ('kernel/w1700k_sdr/build', ('w1700k_sdr.ko',)), ('platform/build/logs', None))
 

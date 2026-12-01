@@ -3,6 +3,7 @@
 console::respawn:/bin/sh
 ::respawn:/usr/sbin/w1700k-keyslot serve
 ::respawn:/usr/sbin/w1700k-sniffer run
+::respawn:/usr/sbin/w1700k-esb run
 ::respawn:/usr/sbin/w1700k-hub run
 ::respawn:/usr/sbin/w1700k-sdr run
 ::ctrlaltdel:/sbin/reboot
