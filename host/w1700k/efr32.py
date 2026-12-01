@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The W1700K's low-power radio from the host: a Silicon Labs EFR32MG21 (Bluetooth LE, Zigbee and
 Thread at 2.4 GHz) on the unit's second serial port, which the unit hands to the host over ssh
-(`w1700k-efr32 link` there: platform/README.md, "The low-power radio").
+(`w1700k-efr32 link` there: docs/ble-zigbee-and-gps.md).
 
     w1700k efr32 status          whether it runs, what start-up does with it, whether its port is there
     w1700k efr32 on [--keep]     let it run; with --keep, at every start-up too (and its port with it)

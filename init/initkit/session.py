@@ -139,7 +139,7 @@ def _host_ip_hint(address):
         return f'assign {address}/24 to the Ethernet adapter (e.g. sudo ifconfig enX {address} netmask 255.255.255.0 up)'
     if sys.platform == 'win32':
         return f'set static IPv4 {address} / subnet mask 255.255.255.0 on the Ethernet adapter cabled to lan3'
-    return 'see init/README.md, "Host setup"'
+    return 'see docs/quickstart.md, "Host Network Setup"'
 
 
 def preflight(settings, network=True):
