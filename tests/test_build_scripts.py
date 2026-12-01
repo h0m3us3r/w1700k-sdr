@@ -252,8 +252,8 @@ class ContainerTest(unittest.TestCase):
         # as main() decides it: a target goes to the container when it, or anything it needs,
         # builds on Linux only
         handed = {t for t in build.TARGETS if set(build.order([t])) & build.LINUX_ONLY}
-        self.assertEqual(handed, {'toolchain', 'linux', 'sdr', 'rootfs', 'loader', 'images', 'dumper', 'restorer', 'host', 'all'})
-        self.assertEqual(set(build.TARGETS) - handed, {'firmware', 'sniffer', 'droneid', 'hub', 'check', 'sweep', 'bench', 'clean', 'distclean'})
+        self.assertEqual(handed, {'toolchain', 'linux', 'sdr', 'rootfs', 'loader', 'images', 'dumper', 'restorer', 'host', 'sniffer', 'droneid', 'hub', 'all'})
+        self.assertEqual(set(build.TARGETS) - handed, {'firmware', 'check', 'sweep', 'bench', 'clean', 'distclean'})
 
     def test_no_container_program_is_said_plainly(self):
         env = dict(os.environ, PATH=str(self.tmp), W1700K_CONTAINER_ENGINE='')
