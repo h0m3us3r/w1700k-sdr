@@ -23,6 +23,7 @@ int main(void)
 	SIZE(w1700k_sdr_export_header);
 	SIZE(w1700k_sdr_stream_rx);
 	SIZE(w1700k_sdr_ctl);
+	SIZE(w1700k_sdr_stream_tx);
 	OFF(w1700k_sdr_info, bar0_size);
 	OFF(w1700k_sdr_download, result);
 	OFF(w1700k_sdr_stream_ring, ctrl);
@@ -36,6 +37,7 @@ int main(void)
 	OFF(w1700k_sdr_export_header, seq);
 	OFF(w1700k_sdr_ctl, read);
 	OFF(w1700k_sdr_ctl, result);
+	OFF(w1700k_sdr_stream_tx, result);
 	IOCTL(W1700K_SDR_GET_INFO);
 	IOCTL(W1700K_SDR_ACQUIRE_HOST);
 	IOCTL(W1700K_SDR_DOWNLOAD);
@@ -44,6 +46,7 @@ int main(void)
 	IOCTL(W1700K_SDR_STREAM_RX);
 	IOCTL(W1700K_SDR_CTL);
 	IOCTL(W1700K_SDR_LED);
+	IOCTL(W1700K_SDR_STREAM_TX);
 	printf(",\"abi\":%d}\n", W1700K_SDR_ABI_VERSION);
 	return 0;
 }

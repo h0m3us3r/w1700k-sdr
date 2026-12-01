@@ -858,6 +858,117 @@ static long sdr_do_led(void __user *user)
 	return sdr_led_set(&sdr_led, &req);
 }
 
+static long sdr_do_stream_tx(struct sdr_device *sdr, void __user *user)
+{
+	struct w1700k_sdr_stream_tx req;
+	struct sdr_dma_ring *tx;
+	unsigned long deadline;
+	u8 *buf = NULL;
+	u32 chunk_max, off = 0;
+	int ret;
+
+	if (copy_from_user(&req, user, sizeof(req)))
+		return -EFAULT;
+	req.submitted = 0;
+	req.completed = 0;
+	req.bytes_sent = 0;
+	req.result = 0;
+	if (!req.data || !req.bytes || req.bytes > W1700K_SDR_STREAM_TX_MAX ||
+	    req.chunk_bytes > W1700K_SDR_STREAM_TX_CHUNK_MAX ||
+	    !req.timeout_ms || req.timeout_ms > SDR_CTL_TIMEOUT_MAX ||
+	    (req.flags & ~W1700K_SDR_STREAM_TX_FLAGS)) {
+		ret = -EINVAL;
+		goto report;
+	}
+	chunk_max = req.chunk_bytes ? req.chunk_bytes : W1700K_SDR_STREAM_TX_CHUNK_MAX;
+	buf = kmalloc(chunk_max, GFP_KERNEL);
+	if (!buf) {
+		ret = -ENOMEM;
+		goto report;
+	}
+	ret = mutex_lock_interruptible(&sdr->io_lock);
+	if (ret)
+		goto free_buf;
+	ret = sdr_session_locked(sdr);
+	if (!ret) {
+		tx = sdr->ring[SDR_DMA_WM_TX];
+		if (!tx)
+			ret = -ENODEV;
+	}
+	if (ret)
+		goto unlock;
+	deadline = jiffies + msecs_to_jiffies(req.timeout_ms);
+	while (off < req.bytes) {
+		u32 chunk = min(chunk_max, req.bytes - off);
+		int rc;
+
+		if (copy_from_user(buf, u64_to_user_ptr(req.data + off), chunk)) {
+			ret = -EFAULT;
+			break;
+		}
+		for (;;) {
+			rc = sdr_dma_tx_reap(tx);
+			if (rc > 0)
+				req.completed += (u32)rc;
+			rc = sdr_dma_tx_submit(tx, buf, chunk);
+			if (!rc) {
+				req.submitted++;
+				req.bytes_sent += chunk;
+				off += chunk;
+				break;
+			}
+			if (rc != -EAGAIN) {
+				ret = rc;
+				break;
+			}
+			if (signal_pending(current) || READ_ONCE(sdr->removing)) {
+				ret = -EINTR;
+				break;
+			}
+			if (time_after(jiffies, deadline)) {
+				ret = -ETIMEDOUT;
+				break;
+			}
+			udelay(2);
+			cond_resched();
+		}
+		if (ret)
+			break;
+	}
+	while (req.completed < req.submitted) {
+		int rc = sdr_dma_tx_reap(tx);
+
+		if (rc > 0) {
+			req.completed += (u32)rc;
+			continue;
+		}
+		if (rc < 0) {
+			if (!ret)
+				ret = rc;
+			break;
+		}
+		if (signal_pending(current) || READ_ONCE(sdr->removing)) {
+			if (!ret)
+				ret = -EINTR;
+			break;
+		}
+		if (time_after(jiffies, deadline)) {
+			if (!ret)
+				ret = -ETIMEDOUT;
+			break;
+		}
+		udelay(2);
+		cond_resched();
+	}
+unlock:
+	mutex_unlock(&sdr->io_lock);
+free_buf:
+	kfree(buf);
+report:
+	req.result = ret;
+	return copy_to_user(user, &req, sizeof(req)) ? -EFAULT : ret;
+}
+
 static bool sdr_privileged_ioctl(unsigned int cmd)
 {
 	switch (cmd) {
@@ -868,6 +979,7 @@ static bool sdr_privileged_ioctl(unsigned int cmd)
 	case W1700K_SDR_STREAM_RX:
 	case W1700K_SDR_CTL:
 	case W1700K_SDR_LED:
+	case W1700K_SDR_STREAM_TX:
 		return true;
 	}
 	return false;
@@ -899,6 +1011,8 @@ static long sdr_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return sdr_do_ctl(sdr, user);
 	case W1700K_SDR_LED:
 		return sdr_do_led(user);
+	case W1700K_SDR_STREAM_TX:
+		return sdr_do_stream_tx(sdr, user);
 	}
 	return -ENOTTY;
 }
@@ -994,7 +1108,8 @@ static int sdr_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		.abi_version = W1700K_SDR_ABI_VERSION,
 		.capabilities = W1700K_SDR_CAP_HOST_OWN | W1700K_SDR_CAP_DOWNLOAD |
 				W1700K_SDR_CAP_RESET | W1700K_SDR_CAP_MEM |
-				W1700K_SDR_CAP_STREAM_RX | W1700K_SDR_CAP_CTL | W1700K_SDR_CAP_LED,
+				W1700K_SDR_CAP_STREAM_RX | W1700K_SDR_CAP_CTL | W1700K_SDR_CAP_LED |
+				W1700K_SDR_CAP_STREAM_TX,
 		.vendor = pdev->vendor, .device = pdev->device, .revision = pdev->revision,
 		.max_read = SDR_MMIO_MAX_READ, .bar0_size = sdr->io.bar_size,
 	};
