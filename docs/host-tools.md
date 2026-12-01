@@ -36,7 +36,7 @@ Override path with `$W1700K_CONFIG` or `--config`. Every key is optional:
 
 | Command | Description |
 | --- | --- |
-| `load [--band B]` | Verifies ROM SHA-256, downloads firmware + EEPROM, brings up all 3 bands (~2 s) |
+| `load [--band B]` | Stops any on-unit sniffer, verifies ROM SHA-256, downloads firmware + EEPROM, brings up all 3 bands (~2 s) |
 | `band B [--rate RATE] [--lo FREQ]` | Select band (`0`=2.4G, `1`=5G, `2`=6G), rate (`40`, `80`, `160`, `320`, or `640/2` on band 2), or LO |
 | `start [--packing P] [--channels 2]` | Start UDP IQ export (packing auto-selected from link speed; `--channels 2` enables coherent 2-chain RX) |
 | `stop` | Stop streaming cleanly |
@@ -106,10 +106,7 @@ PATH="$PWD/host/bin:$PATH" host/spectrum/build/w1700k-spectrum --listen 127.0.0.
 | `--web DIR` | Built-in | Serve web assets from disk for UI development |
 | `--dump-dir DIR`, `--dump-seconds S` | `/tmp`, `0.3` | Destination and length of `kill -USR1` raw `.bin` + `.json` IQ snapshots |
 
-### Who Is Answered
-
-Enforces strict `Host` / `Origin` checks (returning `421` to DNS-rebinding attempts). Beyond loopback, generates a random per-start bearer/query/cookie token (or uses `W1700K_SPECTRUM_TOKEN`, ≥16 chars) unless `--no-token` is passed. Use SSH port forwarding or a TLS reverse proxy on untrusted networks.
-
+- **Security:** Enforces strict `Host` / `Origin` checks (returning `421` to DNS-rebinding attempts). Beyond loopback, generates a random per-start bearer/query/cookie token (or uses `W1700K_SPECTRUM_TOKEN`, ≥16 chars) unless `--no-token` is passed. Use SSH port forwarding or a TLS reverse proxy on untrusted networks.
 - **Two-Channel Views:** Supports Channel 0, Channel 1, or Both (overlaid or side-by-side spectrum & waterfall).
 
 ---
@@ -149,7 +146,8 @@ python3 host/soapy/examples/gnuradio_capture.py --freq 5250e6
 ```
 
 - **Capabilities:** 1 or 2 RX channels (`CS16` native full-scale `8192`, or `CF32`), rates `40 / 80 / 160 / 320 Msps`, antennas `2.4G / 5G / 6G`, `LNA` (`0–24 dB`) & `LPF` (`0–18 dB`) or AGC, analog bandwidth `20–320 MHz` (`0` = auto), settings `flatten` and `capture_640`, and live status sensors.
-- **Device Arguments:** `stream=/w1700k-stream`, `packing=<mode>`, `controller=none` (read-only listener), `service=none` (do not auto-launch `w1700k-stream`). External commands are configured strictly via environment variables (`W1700K_CONTROLLER`, `W1700K_STREAM_SERVICE`), never via device arguments (safe under SoapyRemote).
+- **Full-Duplex TX (`--with-tx` images):** Pass `tx_host=<ip>` (or `tx=true`, defaulting to `10.77.0.1`) with optional `tx_port=7701`, `tx_ctl_port=7702`, and `tx_mode=loopback|digital` (defaulting strictly to `loopback`, ePA OFF) to enable `SOAPY_SDR_TX` channel 0 (`CS8` / `CS16` / `CF32`, `0.05–17.78 Msps`, `TX_DIGITAL` gain `-16.0..+15.875 dB`, `2.4G / 5G / 6G`) backed by `w1700k-txd`. Combine with `controller=none,service=none` for pure TX without running `w1700k-stream`. See [tx-sdr.md](tx-sdr.md#7-sdr-ecosystem-tx-api--network-server).
+- **Device Arguments:** `stream=/w1700k-stream`, `packing=<mode>`, `controller=none` (read-only listener), `service=none` (do not auto-launch `w1700k-stream`), plus optional `tx_host`, `tx`, `tx_port`, `tx_ctl_port`, `tx_mode`. External commands are configured strictly via environment variables (`W1700K_CONTROLLER`, `W1700K_STREAM_SERVICE`), never via device arguments (safe under SoapyRemote).
 - **Gap Semantics:** Lost or overwritten slices return `SOAPY_SDR_OVERFLOW` with monotonic sample-clock timestamps rather than silent zero-padding.
 
 ---

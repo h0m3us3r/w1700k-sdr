@@ -143,12 +143,13 @@ Once the unit boots, the **Control Hub** (`w1700k-hubd`) is always listening on 
 | **nRF24 / ESB / XN297 SPA** | `http://10.77.0.1:57015/` | Launch from Hub; live controls (`Legacy`, `XN297`, `CRC-8`, `Gain`, `Filter 320/160 MHz`), Wireshark PCAP-over-IP on `10.77.0.1:57014` (`services/esb/tools/esb.lua`); see [services.md](services.md) |
 | **ESB Video Monitor** | `http://10.77.0.1:57017/` | Optional companion to `esb` (off at boot, toggleable from Hub or `w1700k-esb-video start`); live 4:2:0 JPEG video wall over `unix:///tmp/esb.sock` |
 | **DJI OcuSync DroneID SPA** | `http://10.77.0.1:57016/` | Launch from Hub or `ssh root@10.77.0.1 w1700k-droneid start` |
+| **RF Spectrum Analyzer SPA** | `http://10.77.0.1:57022/` | Launch from Hub or `ssh root@10.77.0.1 w1700k-spectrum start` (viewer-gated, ~0% idle CPU) |
 | **Wideband SDR IQ Stream** | Launch from Hub (`http://10.77.0.1/`) or `w1700k-sdr start` | Exports 40–320 Msps IQ on 2.4 / 5 / 6 GHz to `10.77.0.10:7700` (see Section 6 below) |
 | **Full-Duplex TX SDR** *(`--with-tx` only)* | `ssh root@10.77.0.1 w1700k-tx ...` | Off at boot (`TX_ENABLE=0`), loopback ePA OFF default; TCP/UDP `:7701` (IQ) & TCP `:7702` (JSON); see [tx-sdr.md](tx-sdr.md) |
 
 ### Unit Configuration & SSH CLI
 
-Default unit configs live in `platform/rootfs/overlay/etc/w1700k/` before building (`hub.conf`, `sdr.conf`, `sniffer.conf`, `elrs.conf`, `esb.conf`, `esb-video.conf`, `droneid.conf`, `network.conf`, and `tx.conf` on `--with-tx` builds). By default `droneid.conf` uses `DRONEID_BAND=auto` (auto-hopping 2.4 and 5.8 GHz); set `DRONEID_BAND=0` or `1` to pin a single band.
+Default unit configs live in `platform/rootfs/overlay/etc/w1700k/` before building (`hub.conf`, `sdr.conf`, `sniffer.conf`, `sigwatch.conf`, `gpsview.conf`, `elrs.conf`, `esb.conf`, `esb-video.conf`, `droneid.conf`, `spectrum.conf`, `network.conf`, and `tx.conf` on `--with-tx` builds). By default `droneid.conf` uses `DRONEID_BAND=auto` (auto-hopping 2.4 and 5.8 GHz); set `DRONEID_BAND=0` or `1` to pin a single band.
 
 ```sh
 # CLI control on the unit over SSH (mirrors the Control Hub buttons):
@@ -156,6 +157,7 @@ ssh root@10.77.0.1 w1700k-elrs start
 ssh root@10.77.0.1 w1700k-esb start
 ssh root@10.77.0.1 w1700k-esb-video start
 ssh root@10.77.0.1 w1700k-droneid start
+ssh root@10.77.0.1 w1700k-spectrum start
 ssh root@10.77.0.1 w1700k-sniffer start
 ssh root@10.77.0.1 w1700k-sdr start
 ssh root@10.77.0.1 w1700k-tx start         # --with-tx builds only (loopback, ePA OFF)
