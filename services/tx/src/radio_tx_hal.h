@@ -120,10 +120,16 @@ static int sram_write(const struct radio_io *io, uint32_t addr, const uint32_t *
 	return 0;
 }
 
+static int wm_unlock_guarded(const struct radio_io *io, int allow_antenna)
+{
+	uint32_t a = WM_STATUS + WM_UNLOCK;
+	uint32_t v = allow_antenna ? WM_UNLOCK_MAGIC : MT7996_PROBE_OWN_WM_LOOPBACK_MAGIC;
+	return io->ctl(io->ctx, &a, &v, 1, 0, NULL, 0);
+}
+
 static int wm_unlock(const struct radio_io *io)
 {
-	uint32_t a = WM_STATUS + WM_UNLOCK, v = WM_UNLOCK_MAGIC;
-	return io->ctl(io->ctx, &a, &v, 1, 0, NULL, 0);
+	return wm_unlock_guarded(io, 1);
 }
 
 static int wm_call(const struct radio_io *io, uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t *ret)
@@ -569,6 +575,11 @@ static int rx_capture_buf(struct dev *d, const struct radio_io *io, uint32_t rx_
 		uint64_t wn = (got - 2 < n_slices) ? (got - 2) : n_slices;
 		size_t nbytes = (size_t)wn * SLICE_BYTES;
 		uint32_t *buf = malloc(nbytes);
+		if (!buf) {
+			munmap(d->map, d->map_len);
+			d->map = NULL;
+			return -1;
+		}
 		for (uint64_t i = 0; i < wn; i++) {
 			const uint8_t *p = d->slices + ((from + 2 + i) % d->n_slices) * SLICE_BYTES;
 			memcpy((uint8_t *)buf + i * SLICE_BYTES, p, SLICE_BYTES);

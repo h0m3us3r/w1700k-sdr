@@ -27,15 +27,23 @@ DAEMON=w1700k-txd
 say() { echo "w1700k-tx: $*" >&2; }
 die() { say "$*"; exit 1; }
 
+NETWORK=${W1700K_NETWORK_CONF:-/etc/w1700k/network.conf}
+
 settings() {
 	[ -r "$CONF" ] && . "$CONF"
+	[ -r "$NETWORK" ] && . "$NETWORK"
 	[ -r "$OVERRIDE" ] && . "$OVERRIDE"
+	listen=${TX_LISTEN:-${EXPORT_ADDRESS:-10.77.0.1/24}}
+	listen=${listen%/*}
 }
 
 arguments() {
 	settings
-	printf '%s\n' serve --port "${TX_IQ_PORT:-7701}" --ctl-port "${TX_CTL_PORT:-7702}" \
+	printf '%s\n' serve --listen "$listen" --port "${TX_IQ_PORT:-7701}" --ctl-port "${TX_CTL_PORT:-7702}" \
 		-b "${TX_BAND:-0}" -m "${TX_MODE:-loopback}" --status "$RUN/status.json"
+	if [ "${TX_MODE:-loopback}" = "antenna" ]; then
+		printf '%s\n' --allow-antenna
+	fi
 }
 
 running() { pidof "$DAEMON" > /dev/null 2>&1; }
@@ -94,19 +102,9 @@ start() {
 			"$svc" stop || die "could not stop $svc"
 		fi
 	done
-	# If already running, restart cleanly so any runtime override.conf takes effect without reboot.
+	# If already running, stop via hold first so init does not respawn during restart.
 	if running; then
-		n=0
-		while pids=$(pidof "$DAEMON"); do
-			if [ "$n" -eq 0 ] || [ "$n" -eq 30 ]; then
-				kill -TERM $pids 2>/dev/null || true
-			elif [ "$n" -ge 80 ]; then
-				kill -KILL $pids 2>/dev/null || true
-			fi
-			[ "$n" -lt 120 ] || die "$DAEMON does not end"
-			sleep 0.1
-			n=$((n + 1))
-		done
+		stop || die "could not restart $DAEMON"
 	fi
 	mkdir -p "$RUN"
 	: > "$RUN/wanted"

@@ -9,7 +9,8 @@
 # ///
 """Build this repository: what `make` did, on any system with uv.
 
-    uv run build.py                 build everything (images, dumper, restorer, firmware, host)
+    uv run build.py                 build the receive-only image & tools (default, no TX)
+    uv run build.py --with-tx       build everything including the opt-in 3-band TX SDR service
     uv run build.py check           run the test suite; its report is tests/build/report.html
     uv run build.py firmware host   only these (and what they need)
     uv run build.py --list          the targets
@@ -24,7 +25,8 @@
   dumper      the write-free NAND dumper used for the backup before installation
   restorer    the restorer, which writes a backup back
   host        the stream service, the spectrum server, the IQ recorder, the SoapySDR module
-  all         images dumper restorer firmware host                   (the default)
+  tx          the opt-in 3-band TX SDR CLI/daemon (included in unit images with --with-tx)
+  all         images, dumper, restorer, firmware, host, and RX services (+tx with --with-tx)
   check       every test (none needs a unit)
   sweep       each stream mode on a unit that is reachable, briefly, added to the report
   bench       watch the stream this host is taking in, until Ctrl-C
