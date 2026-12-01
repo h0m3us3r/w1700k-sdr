@@ -725,11 +725,24 @@ static struct pipe_ctx *pipe_new(struct app_state *app)
 	return p;
 }
 
+static void pipe_wake(struct pipe_ctx *p)
+{
+	if (!p)
+		return;
+	pthread_mutex_lock(&p->mu);
+	p->active_workers = PIPE_WORKERS;
+	pthread_cond_broadcast(&p->cv_ready);
+	pthread_cond_broadcast(&p->cv_free);
+	pthread_mutex_unlock(&p->mu);
+}
+
 static void pipe_drain(struct pipe_ctx *p)
 {
 	if (!p)
 		return;
 	pthread_mutex_lock(&p->mu);
+	p->active_workers = PIPE_WORKERS;
+	pthread_cond_broadcast(&p->cv_ready);
 	for (;;) {
 		int busy = p->q_count > 0u;
 
@@ -933,12 +946,16 @@ static void *sweep_main(void *arg)
 								      prof->level, pl->n_steps, t0);
 				if (!bj)
 					break;
+				uint32_t submitted = 0;
+				int aborted = 0;
+
 				for (uint32_t s = 0; s < pl->n_steps && !g_stop; s++) {
 					uint32_t sidx = 0;
 					struct step_job *sj = pipe_alloc_step(app->pipe, &sidx);
 
 					if (!sj) {
-						pipe_abort_band(app->pipe, bj, pl->n_steps - s);
+						pipe_abort_band(app->pipe, bj, pl->n_steps - submitted);
+						aborted = 1;
 						break;
 					}
 					const struct spec_step *st = &pl->steps[s];
@@ -949,7 +966,8 @@ static void *sweep_main(void *arg)
 						sj->in_use = 0;
 						pthread_cond_signal(&app->pipe->cv_free);
 						pthread_mutex_unlock(&app->pipe->mu);
-						pipe_abort_band(app->pipe, bj, pl->n_steps - s);
+						pipe_abort_band(app->pipe, bj, pl->n_steps - submitted);
+						aborted = 1;
 						pthread_mutex_lock(&app->lock);
 						app->stats.capture_errors++;
 						snprintf(app->error_str, sizeof(app->error_str), "%s", cerr);
@@ -966,7 +984,10 @@ static void *sweep_main(void *arg)
 					sj->out_bins = out_bins;
 					sj->overlap = prof->overlap;
 					pipe_submit_step(app->pipe, sidx, prof->workers - 1u);
+					submitted++;
 				}
+				if (!aborted && submitted < pl->n_steps)
+					pipe_abort_band(app->pipe, bj, pl->n_steps - submitted);
 				continue;
 			}
 
@@ -1244,6 +1265,7 @@ int main(int argc, char **argv)
 		}
 	}
 
+	pipe_wake(app.pipe);
 	if (app.sweep_started)
 		pthread_join(app.sweep_thr, NULL);
 	pipe_free(app.pipe);
