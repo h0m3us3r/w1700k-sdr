@@ -21,7 +21,7 @@
     init/flash --recovery          # boot the recovery system from RAM; writes nothing
     init/flash --detect-only       # report where the unit is; transmits one Ctrl-C
 
-Run `make` first. See init/README.md.
+Run `make` first. See docs/platform-and-firmware.md.
 """
 import argparse
 from pathlib import Path
