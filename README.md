@@ -17,7 +17,7 @@ This project was built with AI (Gemini Neon) on the [foundation](https://github.
 ## Features
 
 - **Open-Source MT7996 Tri-Band SDR Firmware:** No MediaTek firmware blobs loaded; receive-only by default, capturing 14-bit complex IQ at **40 / 80 / 160 / 320 Msps** across **2.4 GHz (MT7976)**, **5 GHz**, and **6 GHz (two MT7977s)** (`~2.08–2.75 GHz` and `4.65–7.58 GHz`), plus coherent 2-channel RX (`2 × 160 Msps`) and on-chip RISC-V DSP spectrum occupancy (`w1700k occupancy`).
-- **Always-On Control Hub (`http://10.77.0.1/`):** Single-page dashboard with 5-second aggregate/per-core CPU monitoring, exclusive MT7996 radio handoff, GPS hardware power/boot switches, and one-click service control.
+- **Always-On Control Hub (`http://10.77.0.1/`):** Single-page dashboard with 5-second aggregate/per-core CPU monitoring, exclusive MT7996 radio handoff, GPS & EFR32 BLE hardware power/boot switches, and one-click service control.
 - **Tri-Band 802.11 Wi-Fi Sniffer (`TCP@10.77.0.1:57012`):** Simultaneous all-13-channel 2.4 GHz wideband IQ demodulation (802.11b/g/n) merged with 5 GHz (25 ch) and 6 GHz (15 PSC) hardware MAC management sweeping into a live GPS-tagged **pcapng** stream (PPI + Kismet GPS options) for Wireshark and Kismet.
 - **Counter-Surveillance — SigWatch (`http://10.77.0.1:57018/`):** Fuses tri-band 802.11 management frames with strictly passive **EFR32MG21 BLE** scanning (`/dev/ttyS1`, zero `SCAN_REQ` TX) to detect ALPR/Flock/Raven sensors, LE/Axon beacons, Ray-Ban Meta smart glasses, AirTag/FindMy/DULT trackers, ASTM F3411 Drone Remote ID, skimmers, RF attacks, and custom watchlists/allowlists with a decaying threat score.
 - **GNSS / GPS Viewer — WAAS, RTK & L1 Jamming (`http://10.77.0.1:57019/`):** Live **Airoha AG3352Q** telemetry SPA (polar skyplot, C/N0 bars, DOP/GST 1σ, static position-averaging survey), default volatile WAAS/SBAS, live **RTK RTCM3** MSM4/MSM7/Base streaming (`TCP :57020`) & browser `.rtcm3` capture download, simultaneous local clean NMEA mirror (`127.0.0.1:57021`) for all sniffers, **1 Hz L1 RF AGC** telemetry, **12-tone AIC** toggle, and an on-demand **10-sweep L1 Jamming Spectrum Scanner**.
@@ -83,7 +83,7 @@ The unit demodulates directly from the 160 Msps DMA ring on its Cortex-A53 cores
 
 | Service | Endpoint / Port | Unit CLI | Description |
 | --- | --- | --- | --- |
-| **Control Hub** | `http://10.77.0.1/` | `w1700k-hub` | Service launcher, live status, 5 s CPU meter, GPS power/boot controls, and radio release (`Stop All`) |
+| **Control Hub** | `http://10.77.0.1/` | `w1700k-hub` | Service launcher, live status, 5 s CPU meter, GPS & EFR32 BLE power/boot controls, and radio release (`Stop All`) |
 | **802.11 Wi-Fi Sniffer** | `TCP@10.77.0.1:57012` | `w1700k-sniffer` | Active at boot; simultaneous 2.4 GHz wideband IQ (Ch 1–13) + 5/6 GHz HW MAC sweep pcapng stream (PPI/radiotap + GPS) |
 | **Counter-Surveillance (SigWatch)** | `http://10.77.0.1:57018/` | `w1700k-sigwatch` | Companion to `sniffer` + passive EFR32MG21 BLE: ALPR/Flock, LE/Axon, smart glasses, AirTag/DULT, Drone Remote ID, skimmers & custom rules |
 | **GNSS / GPS Viewer** | `http://10.77.0.1:57019/`, `TCP :57020`, `127.0.0.1:57021` | `w1700k-gpsview` | Independent of MT7996: AG3352Q skyplot, survey, WAAS/SBAS, RTK RTCM3 streaming/download, NMEA mirror, 1 Hz AGC, AIC & L1 Jamming scanner |
