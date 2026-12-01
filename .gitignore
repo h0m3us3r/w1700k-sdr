@@ -3,6 +3,10 @@
 **/build/
 **/out/
 build.py.lock
+**/node_modules/
+**/.angular/
+services/esb-video/web/dist/
+services/esb-video/bin/
 *.test
 
 # Python / uv tooling and test caches.

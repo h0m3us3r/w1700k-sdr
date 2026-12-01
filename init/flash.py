@@ -18,7 +18,7 @@
     uv run init/flash.py --recovery                            # boot recovery from RAM
     uv run init/flash.py --detect-only                         # report console state
 
-Run `uv run build.py sdr rootfs images` (or `uv run build.py`) first. See docs/platform-and-firmware.md.
+Run `uv run build.py sdr rootfs images` (or `uv run build.py [--with-tx]`) first. See docs/platform-and-firmware.md.
 """
 import argparse
 from pathlib import Path
