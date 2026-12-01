@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>w1700k nRF24 / ESB Sniffer</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--bd:#30363d;--fg:#e6edf3;--dim:#8b949e;--acc:#58a6ff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--bd)}
+h1{margin:0;font-size:15px;color:var(--acc)}
+.pill{padding:2px 8px;border-radius:12px;border:1px solid var(--bd);font-size:12px}
+.ok{border-color:var(--ok);color:var(--ok)}.warn{border-color:var(--warn);color:var(--warn)}.bad{border-color:var(--bad);color:var(--bad)}
+main{display:grid;gap:12px;padding:12px 16px;max-width:1440px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:10px 12px}
+.card h2{margin:0 0 8px;font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+label{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+button,select{background:#21262d;color:var(--fg);border:1px solid var(--bd);border-radius:4px;padding:4px 9px;font:inherit;cursor:pointer}
+button:hover{border-color:var(--acc)}
+.grid{display:grid;grid-template-columns:repeat(42,1fr);gap:2px}
+.ch{height:20px;border-radius:2px;background:#21262d;font-size:9px;display:flex;align-items:center;justify-content:center;color:#6e7681;user-select:none}
+.ch.oob{background:#1c1d24}
+.ch.hit{background:#1f6feb;color:#fff}
+.ch.hot{background:var(--ok);color:#000;font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:4px 8px;text-align:left;border-bottom:1px solid #21262d;white-space:nowrap}
+th{color:var(--dim);font-weight:600}
+.feed{max-height:280px;overflow-y:auto}
+.dim{color:var(--dim)}
+.navlink{color:var(--dim);text-decoration:none;border:1px solid var(--bd);border-radius:4px;padding:2px 7px;font-size:12px}
+.navlink:hover{border-color:var(--acc);color:var(--fg)}
+</style>
+</head>
+<body>
+<header>
+  <a id="hub-link" class="navlink" href="/">&#8592; Hub</a>
+  <script>document.getElementById('hub-link').href=location.protocol+'//'+location.hostname+'/';</script>
+  <h1>w1700k-esbd</h1>
+  <span id="st-state" class="pill">connecting</span>
+  <span id="st-rf" class="dim">160 Msps · 2462.5 MHz</span>
+  <span id="st-pcap" class="dim">PCAP: —</span>
+  <span id="st-cnt" class="dim">devices: 0 · pkts: 0</span>
+  <span id="st-gps" class="dim">GPS: off</span>
+</header>
+<main>
+  <section class="card">
+    <h2>Controls</h2>
+    <div class="controls">
+      <label><input type="checkbox" id="c-pay"> Payloads</label>
+      <label><input type="checkbox" id="c-xn"> XN297</label>
+      <label><input type="checkbox" id="c-leg"> Legacy</label>
+      <label><input type="checkbox" id="c-crc8"> CRC-8</label>
+      <label>Gain
+        <select id="c-gain">
+          <option value="auto">auto</option>
+          <option value="agc">agc</option>
+          <option value="4,9">4,9 (max)</option>
+          <option value="3,9">3,9 (-5.6 dB)</option>
+          <option value="2,9">2,9 (-11.4 dB)</option>
+          <option value="1,9">1,9 (-17.5 dB)</option>
+          <option value="0,9">0,9 (-24.3 dB)</option>
+          <option value="0,5">0,5 (-32.3 dB)</option>
+        </select>
+      </label>
+      <label>Filter
+        <select id="c-filter">
+          <option value="320">320 MHz (flat)</option>
+          <option value="160">160 MHz</option>
+        </select>
+      </label>
+      <button id="b-clear">Clear Devices</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>126-Channel Map (2400–2525 MHz · ISM 0–83 / Above-ISM 84–125)</h2>
+    <div id="ch-grid" class="grid"></div>
+  </section>
+
+  <section class="card">
+    <h2>Confirmed Devices</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr><th>Address</th><th>Kind</th><th>Rate</th><th>CRC</th><th>Hits</th><th>Channels</th><th>RSSI</th><th>CFO</th><th>Last Len</th><th>Last Payload</th></tr>
+        </thead>
+        <tbody id="dev-body"><tr><td colspan="10" class="dim">No confirmed devices yet.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const chEls = [];
+const prevHits = new Map();
+let syncing = false;
+let polling = false;
+
+(function buildGrid(){
+  const g = $('ch-grid');
+  for(let c = 0; c < 126; c++){
+    const d = document.createElement('div');
+    d.className = 'ch' + (c > 83 ? ' oob' : '');
+    d.textContent = c;
+    d.title = `ch ${c} (${2400+c} MHz)`;
+    g.appendChild(d);
+    chEls.push(d);
+  }
+})();
+
+function fmtRate(r){ return r >= 1500000 ? '2M' : r >= 500000 ? '1M' : '250k'; }
+function fmtRssi(o){ return o.rssi_dbm !== undefined ? `${o.rssi_dbm.toFixed(1)} dBm` : `${o.rssi_dbfs.toFixed(1)} dBFS`; }
+
+function renderStatus(s){
+  const st = $('st-state');
+  st.textContent = s.state || 'unknown';
+  st.className = 'pill ' + (s.state === 'sniffing' ? 'ok' : s.state === 'waiting' ? 'warn' : 'bad');
+  const gStr = s.lna >= 0 ? `${s.gain} (${s.lna},${s.lpf})` : (s.gain || '');
+  $('st-rf').textContent = `${s.rate_msps||160} Msps · ${((s.lo_hz||2462.5e6)/1e6).toFixed(1)} MHz · ${s.filter_mhz||320} MHz LPF · gain ${gStr}`;
+  $('st-pcap').textContent = `PCAP ${s.pcap_listen||''} (${s.pcap_clients||0})`;
+  $('st-cnt').textContent = `devices: ${s.devices_confirmed||0}/${s.devices_total||0} · pkts: ${s.packets||0} · bursts: ${s.bursts||0} (drop ${s.bursts_dropped||0}, lap ${s.bursts_lapped||0}) · lost: ${s.slices_lost||0}`;
+  $('st-gps').textContent = s.gps ? `GPS: ${s.gps.receiver} (${s.gps.satellites||0} sat)` : 'GPS: off';
+  syncing = true;
+  $('c-pay').checked = !!s.payloads;
+  $('c-xn').checked = !!s.xn297;
+  $('c-leg').checked = !!s.legacy;
+  $('c-crc8').checked = !!s.crc8;
+  if(['auto','agc'].includes(s.gain)) $('c-gain').value = s.gain;
+  else if(s.gain === 'fixed' && s.lna != null && s.lpf != null) {
+    const k = `${s.lna},${s.lpf}`;
+    if(['4,9','3,9','2,9','1,9','0,9','0,5'].includes(k)) $('c-gain').value = k;
+  }
+  if(s.filter_mhz === 320 || s.filter_mhz === 160) $('c-filter').value = String(s.filter_mhz);
+  syncing = false;
+  renderDevices(s.devices || []);
+}
+
+function renderDevices(devs){
+  const tb = $('dev-body');
+  const activeCh = new Set();
+  const hotCh = new Set();
+  devs.forEach(d => {
+    const key = `${d.addr}:${d.kind}:${d.rate_bps}`;
+    const prev = prevHits.get(key) || 0;
+    const growing = (d.hits || 0) > prev;
+    prevHits.set(key, d.hits || 0);
+    (d.channels||[]).forEach(c => {
+      activeCh.add(c);
+      if(growing) hotCh.add(c);
+    });
+  });
+  for(let c = 0; c < 126; c++){
+    const cls = ['ch'];
+    if(c > 83) cls.push('oob');
+    if(hotCh.has(c)) cls.push('hot');
+    else if(activeCh.has(c)) cls.push('hit');
+    chEls[c].className = cls.join(' ');
+  }
+  if(!devs.length){
+    prevHits.clear();
+    tb.innerHTML = '<tr><td colspan="10" class="dim">No confirmed devices yet.</td></tr>';
+    return;
+  }
+  tb.innerHTML = '';
+  devs.sort((a,b) => (b.hits||0) - (a.hits||0)).forEach(d => {
+    const tr = document.createElement('tr');
+    const cells = [
+      d.addr, d.kind, fmtRate(d.rate_bps), `CRC-${d.crc_len*8}`, d.hits,
+      (d.channels||[]).join(','), fmtRssi(d), `${(d.cfo_hz/1e3).toFixed(1)} kHz`,
+      d.last_payload_len, d.last_payload || '—'
+    ];
+    cells.forEach(v => { const td = document.createElement('td'); td.textContent = v; tr.appendChild(td); });
+    tb.appendChild(tr);
+  });
+}
+
+async function postControl(obj){
+  if(syncing) return;
+  await fetch('/api/control', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(obj)});
+  pollStatus();
+}
+
+$('c-pay').onchange = e => postControl({payloads: e.target.checked});
+$('c-xn').onchange = e => postControl({xn297: e.target.checked});
+$('c-leg').onchange = e => postControl({legacy: e.target.checked});
+$('c-crc8').onchange = e => postControl({crc8: e.target.checked});
+$('c-gain').onchange = e => postControl({gain: e.target.value});
+$('c-filter').onchange = e => postControl({filter_mhz: Number(e.target.value)});
+$('b-clear').onclick = () => postControl({clear_devices: true});
+
+async function pollStatus(){
+  if(polling) return;
+  polling = true;
+  try{
+    const r = await fetch('/api/status');
+    if(r.ok) renderStatus(await r.json());
+  }catch(_){}
+  finally{ polling = false; }
+}
+pollStatus();
+setInterval(pollStatus, 1000);
+</script>
+</body>
+</html>
