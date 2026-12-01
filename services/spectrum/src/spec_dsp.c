@@ -46,25 +46,25 @@ static const struct spec_perf_profile k_perf_profiles[SPEC_PERF_MAX] = {
 	},
 	{
 		.level = 4, .name = "Detailed",
-		.fft_n = 512u, .default_rate_hz = 16, .default_avg = 4,
+		.fft_n = 512u, .default_rate_hz = 18, .default_avg = 4,
 		.overlap = 1, .workers = 2u, .poll_us = 0u, .settle_us = 300u,
 		.out_bins = { 308u, 600u, 600u },
 	},
 	{
 		.level = 5, .name = "High",
-		.fft_n = 1024u, .default_rate_hz = 24, .default_avg = 2,
+		.fft_n = 1024u, .default_rate_hz = 28, .default_avg = 1,
 		.overlap = 1, .workers = 3u, .poll_us = 0u, .settle_us = 280u,
 		.out_bins = { 614u, 900u, 900u },
 	},
 	{
 		.level = 6, .name = "Ultra",
-		.fft_n = 1024u, .default_rate_hz = 35, .default_avg = 4,
+		.fft_n = 1024u, .default_rate_hz = 40, .default_avg = 2,
 		.overlap = 1, .workers = 3u, .poll_us = 0u, .settle_us = 250u,
 		.out_bins = { 614u, 900u, 900u },
 	},
 	{
 		.level = 7, .name = "Max",
-		.fft_n = 2048u, .default_rate_hz = 0, .default_avg = 2,
+		.fft_n = 2048u, .default_rate_hz = 0, .default_avg = 1,
 		.overlap = 1, .workers = 4u, .poll_us = 0u, .settle_us = 250u,
 		.out_bins = { 1200u, 1200u, 1200u },
 	},
@@ -413,6 +413,68 @@ void spec_dsp_psd(struct spec_dsp *d, const uint32_t *words, uint32_t n_words,
 	out_db[dc] = 0.5f * (out_db[dc - 1u] + out_db[dc + 1u]);
 }
 
+void spec_dsp_psd_slot(struct spec_dsp *d, uint32_t wid, const uint32_t *words, uint32_t n_words,
+		       uint32_t fft_n, int overlap, float *out_db)
+{
+	int slot = fft_slot_for(fft_n);
+
+	fft_n = k_fft_sizes[slot];
+	if (wid >= SPEC_MAX_WORKERS)
+		wid = 0u;
+	if (n_words < fft_n) {
+		for (uint32_t k = 0; k < fft_n; k++)
+			out_db[k] = SPEC_MIN_DB;
+		return;
+	}
+	uint32_t hop = overlap ? (fft_n >> 1) : fft_n;
+	uint32_t n_segs = 1u + (n_words - fft_n) / hop;
+	struct dsp_worker_buf *wb = &d->wbuf[wid];
+	const float *win = d->win[slot];
+	kiss_fft_cfg cfg = d->fft[slot];
+	uint32_t half = fft_n >> 1;
+	uint32_t mask = fft_n - 1u;
+	float inv_n = 1.0f / (float)fft_n;
+
+	memset(wb->acc, 0, fft_n * sizeof(float));
+	for (uint32_t s = 0; s < n_segs; s++) {
+		const uint32_t *p = words + s * hop;
+		float mi = 0.0f, mq = 0.0f;
+
+		for (uint32_t i = 0; i < fft_n; i++) {
+			mi += (float)MT7996_IQ_GET_I(p[i]);
+			mq += (float)MT7996_IQ_GET_Q(p[i]);
+		}
+		mi *= inv_n;
+		mq *= inv_n;
+		for (uint32_t i = 0; i < fft_n; i++) {
+			float w = win[i];
+
+			wb->in[i].r = ((float)MT7996_IQ_GET_I(p[i]) - mi) * w;
+			wb->in[i].i = ((float)MT7996_IQ_GET_Q(p[i]) - mq) * w;
+		}
+		kiss_fft(cfg, wb->in, wb->out);
+		for (uint32_t k = 0; k < fft_n; k++) {
+			uint32_t dst = (k + half) & mask;
+			float re = wb->out[k].r, im = wb->out[k].i;
+
+			wb->acc[dst] += re * re + im * im;
+		}
+	}
+
+	float scale = d->full_scale_inv[slot] / (float)n_segs;
+
+	for (uint32_t k = 0; k < fft_n; k++) {
+		float pwr = wb->acc[k] * scale;
+
+		out_db[k] = pwr > 1e-12f ? 10.0f * log10f(pwr) : SPEC_MIN_DB;
+		if (out_db[k] < SPEC_MIN_DB)
+			out_db[k] = SPEC_MIN_DB;
+		else if (out_db[k] > 0.0f)
+			out_db[k] = 0.0f;
+	}
+	out_db[half] = 0.5f * (out_db[half - 1u] + out_db[half + 1u]);
+}
+
 void spec_dsp_stitch_step(const struct spec_band_plan *plan, const struct spec_step *step,
 			  uint32_t fft_n, uint32_t out_bins, const float *step_db, float *band_db)
 {
@@ -444,12 +506,10 @@ static int cmp_float(const void *a, const void *b)
 	return (fa > fb) - (fa < fb);
 }
 
-void spec_dsp_finalize(struct spec_dsp *d, const struct spec_band_plan *plan,
-		       uint32_t out_bins, uint32_t fft_n, int perf, const float *band_db,
-		       uint64_t seq, uint64_t ts_ms, float sweep_ms, struct spec_frame *out)
+void spec_dsp_finalize_buf(const struct spec_band_plan *plan, uint32_t out_bins, uint32_t fft_n,
+			   int perf, const float *band_db, float *sorted, float *filled,
+			   uint64_t seq, uint64_t ts_ms, float sweep_ms, struct spec_frame *out)
 {
-	float *sorted = d->sorted;
-	float *filled = d->filled;
 	uint32_t n = out_bins;
 	float peak = SPEC_MIN_DB;
 
@@ -513,4 +573,12 @@ void spec_dsp_finalize(struct spec_dsp *d, const struct spec_band_plan *plan,
 	out->floor_db = floor_db;
 	out->occ_pct = n ? (100.0f * (float)busy / (float)n) : 0.0f;
 	out->sweep_ms = sweep_ms;
+}
+
+void spec_dsp_finalize(struct spec_dsp *d, const struct spec_band_plan *plan,
+		       uint32_t out_bins, uint32_t fft_n, int perf, const float *band_db,
+		       uint64_t seq, uint64_t ts_ms, float sweep_ms, struct spec_frame *out)
+{
+	spec_dsp_finalize_buf(plan, out_bins, fft_n, perf, band_db,
+			      d->sorted, d->filled, seq, ts_ms, sweep_ms, out);
 }

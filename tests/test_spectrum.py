@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for the on-unit low-CPU multi-band Spectrum Analyzer (services/spectrum/)."""
+import base64
 import json
 from pathlib import Path
 import socket
@@ -188,6 +189,25 @@ class SpectrumDaemonTest(unittest.TestCase):
                         self.assertEqual(got['bins'], exp_bins)
                         self.assertEqual(len(got['q']), exp_bins)
                         self.assertGreater(got['peak_db'], got['floor_db'] + 3.0)
+
+                # Verify compact base64 SSE transport (/events?fmt=b64) across all 3 bands at Max (perf=7)
+                code, ok = http_json(base + '/api/control', 'POST', {'bands_mask': 7, 'perf': 7})
+                self.assertEqual(code, 200)
+                seen_b64 = {}
+                with urllib.request.urlopen(base + '/events?fmt=b64', timeout=5) as resp:
+                    deadline = time.monotonic() + 5.0
+                    while len(seen_b64) < 3 and time.monotonic() < deadline:
+                        line = resp.readline().decode(errors='replace').strip()
+                        if line.startswith('data: '):
+                            fr = json.loads(line[6:])
+                            if fr.get('perf') == 7 and 'b64' in fr:
+                                seen_b64[fr['band']] = fr
+                self.assertEqual(set(seen_b64.keys()), {0, 1, 2})
+                for b, fr in seen_b64.items():
+                    raw_q = base64.b64decode(fr['b64'])
+                    self.assertEqual(len(raw_q), 1200)
+                    self.assertEqual(fr['bins'], 1200)
+                    self.assertGreater(fr['peak_db'], fr['floor_db'] + 3.0)
             finally:
                 proc.terminate()
                 proc.wait(timeout=5)
