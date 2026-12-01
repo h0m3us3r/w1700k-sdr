@@ -106,7 +106,15 @@ def sigwatch():
     return ROOT / 'services/sigwatch/build/unit/w1700k-sigwatchd'
 
 
-STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'hub': hub}
+def gps():
+    env = environment()
+    env['CROSS_COMPILE'] = cross()
+    if subprocess.run([sys.executable, str(ROOT / 'services/gps/build.py'), 'unit'], env=env).returncode:
+        raise cbuild.BuildFailed('the gps service did not build')
+    return ROOT / 'services/gps/build/unit/w1700k-gpsd'
+
+
+STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'hub': hub}
 
 
 def main(argv=None):

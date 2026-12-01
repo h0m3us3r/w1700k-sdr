@@ -7,6 +7,7 @@ console::respawn:/bin/sh
 ::respawn:/usr/sbin/w1700k-dhcp serve mgmt
 ::respawn:/usr/sbin/w1700k-sniffer run
 ::respawn:/usr/sbin/w1700k-sigwatch run
+::respawn:/usr/sbin/w1700k-gpsview run
 ::respawn:/usr/sbin/w1700k-hub run
 ::respawn:/usr/sbin/w1700k-sdr run
 ::ctrlaltdel:/sbin/reboot

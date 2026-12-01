@@ -1,0 +1,960 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>w1700k GNSS Viewer (AG3352)</title>
+<style>
+:root{
+  --bg:#0d1117;--card:#161b22;--card2:#1c222b;--bd:#30363d;--fg:#e6edf3;--dim:#8b949e;
+  --acc:#58a6ff;--ok:#3fb950;--warn:#d29922;--bad:#f85149;
+  --gp:#58a6ff;--gl:#f0883e;--ga:#a371f7;--gb:#3fb950;--gq:#f778ba;--ot:#8b949e;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:20}
+.brand{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+h1{margin:0;font-size:15px;color:var(--acc);letter-spacing:.02em}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:12px;border:1px solid var(--bd);font-size:11.5px;white-space:nowrap}
+.ok{border-color:var(--ok);color:var(--ok)}.warn{border-color:var(--warn);color:var(--warn)}.bad{border-color:var(--bad);color:var(--bad)}.dim{color:var(--dim)}.acc{border-color:var(--acc);color:var(--acc)}
+main{display:grid;gap:12px;padding:14px 16px 24px;max-width:1440px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #21262d;padding-bottom:7px}
+.card-title{font-size:13px;font-weight:700;color:var(--fg);letter-spacing:.02em}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:1050px){.grid3{grid-template-columns:1fr}}
+@media(max-width:860px){.grid2{grid-template-columns:1fr}}
+.alert{display:none;padding:9px 12px;border-radius:7px;border:1px solid var(--warn);background:#221b0d;color:#f2cc60;font-size:12px}
+.alert.show{display:block}
+.alert.bad{border-color:var(--bad);background:#251215;color:#ff9492}
+.toast{display:none;padding:8px 12px;border-radius:6px;border:1px solid var(--bd);background:var(--card2);font-size:12px}
+.toast.show{display:block}.toast.ok{border-color:var(--ok);color:var(--ok)}.toast.bad{border-color:var(--bad);color:var(--bad)}
+.ctrl-row{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.field{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--dim)}
+select,button,a.btn{background:#21262d;color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:6px 10px;font:inherit;font-size:12px;text-decoration:none;cursor:pointer}
+select:focus,button:hover:not(:disabled),a.btn:hover{border-color:var(--acc);outline:none}
+button.primary{background:#1f6feb;border-color:#388bfd;color:#fff;font-weight:600}
+button.primary:hover:not(:disabled){background:#388bfd}
+button.sm{padding:3px 8px;font-size:11px}
+button:disabled{opacity:.45;cursor:not-allowed}
+.hw-strip{display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:#0b0f14;border:1px solid #21262d;border-radius:6px;padding:7px 10px;font-size:11.5px}
+.kv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.kv{background:#0b0f14;border:1px solid #21262d;border-radius:6px;padding:7px 9px;min-width:0}
+.kv.wide{grid-column:1 / -1}
+.kv span{display:block;font-size:10.5px;color:var(--dim);text-transform:uppercase;letter-spacing:.04em}
+.kv b{display:block;font-size:13.5px;color:var(--fg);word-break:break-word;margin-top:1px}
+.kv small{display:block;font-size:11px;color:var(--dim);margin-top:2px}
+.big-coord{font-size:16px!important;color:#fff!important;letter-spacing:.01em}
+.const-row{display:flex;flex-wrap:wrap;gap:6px}
+.cbadge{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border-radius:4px;font-size:11px;border:1px solid #2b313a;background:#0b0f14}
+.cdot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.sky-wrap{display:flex;flex-direction:column;align-items:center;gap:8px}
+#skyplot{width:100%;max-width:360px;height:auto;display:block}
+.legend{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;font-size:11px;color:var(--dim)}
+.chart-wrap{width:100%;overflow-x:auto}
+#snr-chart{width:100%;height:155px;display:block;background:#0b0f14;border:1px solid #21262d;border-radius:6px}
+#agc-chart{width:100%;height:74px;display:block;background:#0b0f14;border:1px solid #21262d;border-radius:6px}
+#jam-chart{width:100%;height:165px;display:block;background:#0b0f14;border:1px solid #21262d;border-radius:6px}
+.survey-split{display:grid;grid-template-columns:1fr 150px;gap:10px;align-items:center}
+@media(max-width:560px){.survey-split{grid-template-columns:1fr}}
+#scatter-svg{width:150px;height:150px;background:#0b0f14;border:1px solid #21262d;border-radius:6px;display:block;margin:0 auto}
+.cmd-box{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#090c10;border:1px solid #21262d;border-radius:5px;padding:6px 9px;font-size:11.5px;overflow-x:auto}
+.cmd-box code{white-space:nowrap;color:#c9d1d9}
+.tbl-wrap{overflow-x:auto;max-height:360px;overflow-y:auto;border:1px solid #21262d;border-radius:6px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:5px 8px;border-bottom:1px solid #21262d;text-align:left;white-space:nowrap}
+th{background:#0b0f14;color:var(--dim);font-weight:600;position:sticky;top:0;z-index:2;font-size:11px;text-transform:uppercase}
+tr:hover td{background:#1b222c}
+.snr-cell{display:flex;align-items:center;gap:7px;min-width:110px}
+.snr-track{flex:1;height:7px;background:#21262d;border-radius:3px;overflow:hidden}
+.snr-bar{height:100%;border-radius:3px}
+.cnt-grid{display:flex;flex-wrap:wrap;gap:6px}
+.cnt-pill{background:#0b0f14;border:1px solid #21262d;border-radius:4px;padding:3px 7px;font-size:11px}
+.cnt-pill b{color:var(--fg);margin-left:4px}
+.raw-log{background:#090c10;border:1px solid #21262d;border-radius:6px;padding:8px 10px;height:210px;overflow-y:auto;font-size:11px;line-height:1.4;color:#b1bac4;white-space:pre}
+.note{font-size:11px;color:var(--dim);margin:0}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <a id="hub-link" class="btn sm" href="/">← Hub</a>
+    <h1>w1700k GNSS Viewer</h1>
+    <span id="fix-pill" class="pill dim">connecting</span>
+    <span id="mode-pill" class="pill acc">WAAS</span>
+    <span id="rf-pill" class="pill dim">RF: —</span>
+    <span id="time-pill" class="pill dim">UTC: —</span>
+  </div>
+  <div class="brand">
+    <span id="conn-pill" class="pill dim">SSE: connecting</span>
+  </div>
+</header>
+
+<main>
+  <div id="port-alert" class="alert"></div>
+  <div id="toast" class="toast"></div>
+
+  <!-- Control & Hardware Card -->
+  <section class="card">
+    <div class="card-head">
+      <span class="card-title">Receiver Mode &amp; AG3352 Hardware Control</span>
+      <span id="pending-badge" class="pill dim">idle</span>
+    </div>
+    <div class="ctrl-row">
+      <label class="field">Operating Mode
+        <select id="sel-mode">
+          <option value="waas">WAAS / SBAS (Default — RTCM3 Off)</option>
+          <option value="standard">Standard L1 Standalone (SBAS Off)</option>
+          <option value="rtk_msm4">RTK Raw — RTCM3 MSM4 + Ephemeris</option>
+          <option value="rtk_msm7">RTK Raw — RTCM3 MSM7 + Ephemeris (Full Precision)</option>
+          <option value="rtk_base">RTK Base — MSM7 + Ephemeris + 1005 ARP</option>
+        </select>
+      </label>
+      <label class="field">Fix Rate
+        <select id="sel-rate">
+          <option value="1000">1 Hz (1000 ms)</option>
+          <option value="500">2 Hz (500 ms)</option>
+          <option value="200">5 Hz (200 ms)</option>
+          <option value="100">10 Hz (100 ms)</option>
+        </select>
+      </label>
+      <button id="btn-apply" class="primary">Apply Mode</button>
+      <button id="btn-query">Query Chip</button>
+    </div>
+    <div id="hw-strip" class="hw-strip">
+      <span class="dim">Querying AG3352 hardware registers…</span>
+    </div>
+    <p class="note">Settings are volatile (no NVRAM wear). RTK raw RTCM3 output is active only while this viewer runs — stopping the service automatically restores WAAS ON and disables RTCM3.</p>
+  </section>
+
+  <!-- Position / Accuracy / Kinematics -->
+  <section class="grid3">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">Position &amp; Altitude</span>
+        <button id="btn-copy-pos" class="sm">Copy Lat,Lon</button>
+      </div>
+      <div class="kv-grid">
+        <div class="kv wide">
+          <span>Latitude</span>
+          <b id="v-lat" class="big-coord">—</b>
+          <small id="v-lat-dms">—</small>
+        </div>
+        <div class="kv wide">
+          <span>Longitude</span>
+          <b id="v-lon" class="big-coord">—</b>
+          <small id="v-lon-dms">—</small>
+        </div>
+        <div class="kv"><span>Alt MSL</span><b id="v-alt">—</b></div>
+        <div class="kv"><span>Ellipsoidal / Geoid</span><b id="v-ellip">—</b><small id="v-geoid">geoid: —</small></div>
+        <div class="kv"><span>Fix Type / Dims</span><b id="v-fixtype">—</b></div>
+        <div class="kv"><span>Clock Offset / Age</span><b id="v-clk">—</b><small id="v-age">age: —</small></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">Precision, DOP &amp; 1σ Error Ellipsoid</span>
+        <span id="epe-pill" class="pill dim">EPE: —</span>
+      </div>
+      <div class="kv-grid">
+        <div class="kv"><span>HDOP / VDOP</span><b id="v-hdop">—</b><small id="v-pdop">PDOP: —</small></div>
+        <div class="kv"><span>Airoha EPE (H / V)</span><b id="v-epe">—</b><small>GNEPE 1σ est.</small></div>
+        <div class="kv"><span>GST Lat σ / Lon σ</span><b id="v-gst-ll">—</b><small id="v-gst-alt">Alt σ: —</small></div>
+        <div class="kv"><span>GST Ellipsoid</span><b id="v-gst-el">—</b><small id="v-gst-rms">RMS: —</small></div>
+      </div>
+      <div class="const-row" id="const-badges"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">Kinematics &amp; Satellites</span>
+        <span id="sats-pill" class="pill dim">0 / 0 sats</span>
+      </div>
+      <div class="kv-grid">
+        <div class="kv"><span>Ground Speed</span><b id="v-spd-ms">—</b><small id="v-spd-oth">—</small></div>
+        <div class="kv"><span>Course (True / Mag)</span><b id="v-crs">—</b></div>
+        <div class="kv"><span>Satellites Used / Tracked</span><b id="v-sat-cnt">—</b><small id="v-sat-view">in view: —</small></div>
+        <div class="kv"><span>Peak C/N0</span><b id="v-max-snr">—</b><small id="v-uart-io">UART: —</small></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Skyplot + C/N0 + Survey -->
+  <section class="grid2">
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">Polar Skyplot (Constellations &amp; Fix Usage)</span>
+        <span class="dim" style="font-size:11px">Filled = Used &nbsp;|&nbsp; Ring = In View</span>
+      </div>
+      <div class="sky-wrap">
+        <svg id="skyplot" viewBox="-120 -120 240 240" aria-label="Satellite polar skyplot"></svg>
+        <div class="legend">
+          <span><i class="cdot" style="background:var(--gp)"></i> GPS (GP)</span>
+          <span><i class="cdot" style="background:var(--gl)"></i> GLONASS (GL)</span>
+          <span><i class="cdot" style="background:var(--ga)"></i> Galileo (GA)</span>
+          <span><i class="cdot" style="background:var(--gb)"></i> BeiDou (GB)</span>
+          <span><i class="cdot" style="background:var(--gq)"></i> QZSS (GQ)</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">C/N0 Signal Bars &amp; Static Survey Averager</span>
+        <div class="brand">
+          <button id="btn-copy-srv" class="sm">Copy Mean</button>
+          <button id="btn-rst-srv" class="sm">Reset Survey</button>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <svg id="snr-chart" viewBox="0 0 600 155" preserveAspectRatio="none"></svg>
+      </div>
+      <div class="survey-split">
+        <div class="kv-grid">
+          <div class="kv wide"><span>Weighted Mean Position</span><b id="v-srv-ll">—</b><small id="v-srv-alt">Alt: —</small></div>
+          <div class="kv"><span>Samples</span><b id="v-srv-n">0</b></div>
+          <div class="kv"><span>Spread (N × E)</span><b id="v-srv-span">—</b></div>
+        </div>
+        <svg id="scatter-svg" viewBox="-75 -75 150 150" aria-label="Survey scatter plot"></svg>
+      </div>
+    </div>
+  </section>
+
+  <!-- RF Interference & L1 Jamming Monitor -->
+  <section class="card">
+    <div class="card-head">
+      <span class="card-title">RF Interference &amp; L1 Jamming Monitor (AG3352Q)</span>
+      <span id="jam-pill" class="pill dim">RF: awaiting AGC</span>
+    </div>
+    <div class="ctrl-row" style="background:#0b0f14;border:1px solid #21262d;border-radius:6px;padding:9px 11px">
+      <label class="field">Spectrum Scan Band
+        <select id="sel-jam-band">
+          <option value="0">GPS L1 (1575.42 MHz · 4.10 MHz span)</option>
+          <option value="1">GLONASS G1 (~1602 MHz)</option>
+          <option value="2">BeiDou B1I (1561.10 MHz)</option>
+        </select>
+      </label>
+      <button id="btn-jam-scan" class="primary">Run L1 Jamming Scan (~12s)</button>
+      <button id="btn-aic">AIC: —</button>
+      <span id="jam-scan-st" class="pill dim">no scan yet</span>
+    </div>
+    <div class="grid2">
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div class="kv-grid">
+          <div class="kv"><span>RF Front-End Gain (LNA / PGA)</span><b id="v-agc-gain">—</b><small id="v-agc-lock">AGC Lock: —</small></div>
+          <div class="kv"><span>ADC Mean Level (1 Hz)</span><b id="v-agc-avg">—</b><small id="v-agc-ch">Ch: —</small></div>
+        </div>
+        <div class="chart-wrap">
+          <svg id="agc-chart" viewBox="0 0 360 74" preserveAspectRatio="none" aria-label="1 Hz AGC history"></svg>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div class="kv-grid">
+          <div class="kv"><span>Spectrum Peak / Floor</span><b id="v-jam-db">—</b><small id="v-jam-fp">Floor / Peak: —</small></div>
+          <div class="kv"><span>Peak Frequency</span><b id="v-jam-mhz">—</b><small id="v-jam-sw">Sweeps: —</small></div>
+        </div>
+        <div class="chart-wrap">
+          <svg id="jam-chart" viewBox="0 0 600 165" preserveAspectRatio="none" aria-label="L1 RF jamming spectrum"></svg>
+        </div>
+      </div>
+    </div>
+    <p class="note">Live 1 Hz RF AGC (<code>$PAIRAGC</code>) and Active Interference Cancellation (<code>$PAIR074</code> AIC) run continuously with zero nav disruption. Clicking <b>Run L1 Jamming Scan</b> triggers an on-demand 10-sweep DSP spectrum scan (<code>$PAIR392</code>, ~12 s; pauses fixes briefly, then resumes navigation automatically).</p>
+  </section>
+
+  <!-- RTK / RTCM3 Stream Telemetry -->
+  <section class="card">
+    <div class="card-head">
+      <span class="card-title">RTK / RTCM3 Raw Stream &amp; Capture Download</span>
+      <span id="rtcm-pill" class="pill dim">RTCM3: inactive</span>
+    </div>
+    <div class="ctrl-row" style="background:#0b0f14;border:1px solid #21262d;border-radius:6px;padding:9px 11px">
+      <label class="field">Capture Duration
+        <select id="sel-rec-sec">
+          <option value="30">30 seconds</option>
+          <option value="60">1 minute (60 s)</option>
+          <option value="300" selected>5 minutes (300 s)</option>
+          <option value="600">10 minutes (600 s)</option>
+          <option value="900">15 minutes (900 s)</option>
+          <option value="0">Continuous (manual stop)</option>
+        </select>
+      </label>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--dim);padding-bottom:6px;cursor:pointer">
+        <input id="chk-auto-rtk" type="checkbox" checked>
+        Auto-enable RTK MSM7 &amp; restore mode after
+      </label>
+      <button id="btn-rec-start" class="primary">Record &amp; Download RTCM3</button>
+      <button id="btn-rec-stop" style="display:none;border-color:#6e2d2c;color:var(--bad)">Stop &amp; Save</button>
+      <span id="rec-status" class="pill dim">ready</span>
+    </div>
+    <div class="grid2">
+      <div style="display:grid;gap:7px">
+        <div class="cmd-box">
+          <code id="cmd-rtklib">tcpcli://10.77.0.1:57020</code>
+          <button class="sm" data-copy="cmd-rtklib">Copy RTKLIB</button>
+        </div>
+        <div class="cmd-box">
+          <code id="cmd-nc">curl -o capture.rtcm3 "http://10.77.0.1:57019/api/rtcm/download?seconds=300"</code>
+          <button class="sm" data-copy="cmd-nc">Copy Capture</button>
+        </div>
+        <p class="note">Downloads stream pure CRC-24Q-verified binary RTCM3 frames directly to your browser (zero NAND wear). Port <b>:57020</b> streams raw UART bytes for live RTKLIB; <b>127.0.0.1:57021</b> mirrors clean ASCII NMEA for Sniffer / DroneID / ELRS coexistence.</p>
+      </div>
+      <div class="kv-grid">
+        <div class="kv"><span>RTCM3 Frames</span><b id="v-rtcm-f">0</b><small id="v-rtcm-b">0 B</small></div>
+        <div class="kv"><span>Bad CRC-24Q</span><b id="v-rtcm-bad">0</b></div>
+        <div class="kv"><span>Raw TCP :57020 Clients</span><b id="v-cli-raw">0</b></div>
+        <div class="kv"><span>NMEA Mirror :57021 Clients</span><b id="v-cli-nmea">0</b></div>
+      </div>
+    </div>
+    <div class="tbl-wrap" style="max-height:180px">
+      <table>
+        <thead><tr><th>RTCM3 Type</th><th>Description</th><th>Frames</th><th>Last Length</th></tr></thead>
+        <tbody id="rtcm-tbody"><tr><td colspan="4" class="dim">No RTCM3 frames received yet — select an RTK mode above to enable raw MSM4/MSM7 observations.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Full Satellite Table -->
+  <section class="card">
+    <div class="card-head">
+      <span class="card-title">Satellites In View</span>
+      <span id="sat-tbl-meta" class="dim" style="font-size:11px">Sorted by Used → C/N0</span>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>Constellation</th><th>PRN</th><th>Signal</th><th>Elev</th><th>Azim</th><th>C/N0 (dB-Hz)</th><th>Status</th></tr></thead>
+        <tbody id="sat-tbody"><tr><td colspan="7" class="dim">Waiting for GSV sentences…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- NMEA Counters & Raw Tail -->
+  <section class="card">
+    <div class="card-head">
+      <span class="card-title">NMEA / $PAIR Telemetry &amp; Raw Console</span>
+      <button id="btn-pause" class="sm">Pause Log</button>
+    </div>
+    <div id="cnt-grid" class="cnt-grid"></div>
+    <div id="raw-log" class="raw-log">Waiting for NMEA stream…</div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const CONST_COLOR = {GP:'#58a6ff', GL:'#f0883e', GA:'#a371f7', GB:'#3fb950', BD:'#3fb950', GQ:'#f778ba'};
+const CONST_NAME = {GP:'GPS', GL:'GLONASS', GA:'Galileo', GB:'BeiDou', BD:'BeiDou', GQ:'QZSS'};
+let lastData = null;
+let ctrlTouched = false;
+let logPaused = false;
+
+$('hub-link').href = location.protocol + '//' + location.hostname + '/';
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+function fmtBytes(n) {
+  if (n == null) return '0 B';
+  if (n >= 1048576) return (n / 1048576).toFixed(2) + ' MiB';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KiB';
+  return n + ' B';
+}
+function toDMS(deg, isLat) {
+  if (!Number.isFinite(deg)) return '—';
+  const hemi = isLat ? (deg >= 0 ? 'N' : 'S') : (deg >= 0 ? 'E' : 'W');
+  const a = Math.abs(deg);
+  const d = Math.floor(a);
+  const mFull = (a - d) * 60;
+  const m = Math.floor(mFull);
+  const s = ((mFull - m) * 60).toFixed(3);
+  return `${d}° ${String(m).padStart(2,'0')}' ${s}" ${hemi}`;
+}
+function toast(msg, ok) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'toast show ' + (ok ? 'ok' : 'bad');
+  clearTimeout(t._tm);
+  t._tm = setTimeout(() => t.className = 'toast', 4500);
+}
+function copyText(txt, label) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => toast('Copied ' + label, true), () => toast('Copy failed', false));
+  } else {
+    toast(txt, true);
+  }
+}
+
+$('sel-mode').addEventListener('change', () => { ctrlTouched = true; });
+$('sel-rate').addEventListener('change', () => { ctrlTouched = true; });
+
+async function postControl(payload, okMsg) {
+  try {
+    const r = await fetch('/api/control', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload)
+    });
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    toast(okMsg || 'Applied', true);
+    ctrlTouched = false;
+  } catch (e) {
+    toast('Control failed: ' + e.message, false);
+  }
+}
+
+$('btn-apply').addEventListener('click', () => {
+  postControl({
+    mode: $('sel-mode').value,
+    rate_ms: parseInt($('sel-rate').value, 10)
+  }, `Queued mode=${$('sel-mode').value}, rate=${$('sel-rate').value} ms`);
+});
+$('btn-query').addEventListener('click', () => postControl({action: 'refresh_info'}, 'Queued AG3352 register query'));
+$('btn-rst-srv').addEventListener('click', () => postControl({action: 'reset_survey'}, 'Survey average reset'));
+$('btn-jam-scan').addEventListener('click', () => {
+  const band = parseInt($('sel-jam-band').value, 10) || 0;
+  postControl({action: 'jam_scan', band}, 'Started 10-sweep L1 RF jamming scan (~12s)…');
+});
+$('btn-aic').addEventListener('click', () => {
+  const cur = lastData && lastData.rf ? lastData.rf.aic : 1;
+  const next = cur === 1 ? 0 : 1;
+  postControl({aic: next}, `Queued Active Interference Cancellation: ${next ? 'ON' : 'OFF'}`);
+});
+$('btn-pause').addEventListener('click', () => {
+  logPaused = !logPaused;
+  $('btn-pause').textContent = logPaused ? 'Resume Log' : 'Pause Log';
+});
+$('btn-copy-pos').addEventListener('click', () => {
+  if (!lastData || !lastData.fix || !lastData.fix.valid) return toast('No valid fix yet', false);
+  copyText(`${lastData.fix.lat.toFixed(7)}, ${lastData.fix.lon.toFixed(7)}`, 'position');
+});
+$('btn-copy-srv').addEventListener('click', () => {
+  if (!lastData || !lastData.survey || !lastData.survey.count) return toast('No survey samples yet', false);
+  copyText(`${lastData.survey.lat.toFixed(7)}, ${lastData.survey.lon.toFixed(7)}, ${lastData.survey.alt.toFixed(3)}`, 'survey mean');
+});
+document.querySelectorAll('[data-copy]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const el = $(btn.dataset.copy);
+    if (el) copyText(el.textContent, 'command');
+  });
+});
+
+let recAbort = null;
+let recTimer = null;
+
+function fmtDur(sec) {
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+}
+
+function saveRtcmBlob(chunks, bytes) {
+  if (!bytes) {
+    toast('No RTCM3 frames captured — ensure RTK mode is enabled and receiver is tracking satellites', false);
+    return;
+  }
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z').replace('T', '-');
+  const blob = new Blob(chunks, {type: 'application/octet-stream'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `w1700k-${stamp}.rtcm3`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  toast(`Saved w1700k-${stamp}.rtcm3 (${fmtBytes(bytes)})`, true);
+}
+
+$('btn-rec-stop').addEventListener('click', () => {
+  if (recAbort) recAbort.abort();
+});
+
+$('btn-rec-start').addEventListener('click', async () => {
+  if (recAbort) return;
+  const secs = parseInt($('sel-rec-sec').value, 10) || 0;
+  const autoRtk = $('chk-auto-rtk').checked;
+  const prevMode = (lastData && lastData.control && lastData.control.mode) || 'waas';
+  const prevRate = (lastData && lastData.control && lastData.control.rate_ms) || 1000;
+  const switchedRtk = autoRtk && !prevMode.startsWith('rtk');
+
+  const btnStart = $('btn-rec-start');
+  const btnStop = $('btn-rec-stop');
+  const stPill = $('rec-status');
+  btnStart.disabled = true;
+  btnStop.style.display = 'inline-flex';
+  stPill.className = 'pill warn';
+
+  const chunks = [];
+  let totalBytes = 0;
+  recAbort = new AbortController();
+
+  try {
+    if (switchedRtk) {
+      stPill.textContent = 'enabling RTK MSM7…';
+      await postControl({mode: 'rtk_msm7', rate_ms: prevRate}, 'Enabled RTK MSM7 for RTCM3 capture');
+      await new Promise(r => setTimeout(r, 1400));
+    }
+    const t0 = Date.now();
+    const updStatus = () => {
+      const el = (Date.now() - t0) / 1000;
+      const dur = secs > 0 ? `${fmtDur(Math.min(el, secs))} / ${fmtDur(secs)}` : fmtDur(el);
+      stPill.textContent = `REC ${dur} · ${fmtBytes(totalBytes)}`;
+    };
+    updStatus();
+    recTimer = setInterval(updStatus, 500);
+
+    const resp = await fetch(`/api/rtcm/download?seconds=${secs}`, {signal: recAbort.signal});
+    if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
+    const reader = resp.body.getReader();
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      if (value && value.byteLength) {
+        chunks.push(value);
+        totalBytes += value.byteLength;
+      }
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') toast('RTCM3 capture error: ' + e.message, false);
+  } finally {
+    clearInterval(recTimer);
+    recTimer = null;
+    recAbort = null;
+    btnStart.disabled = false;
+    btnStop.style.display = 'none';
+    stPill.textContent = totalBytes ? `saved ${fmtBytes(totalBytes)}` : 'idle';
+    stPill.className = 'pill ' + (totalBytes ? 'ok' : 'dim');
+    saveRtcmBlob(chunks, totalBytes);
+    if (switchedRtk) {
+      await postControl({mode: prevMode, rate_ms: prevRate}, `Restored ${prevMode.toUpperCase()} mode after capture`);
+    }
+  }
+});
+
+function renderSkyplot(sats) {
+  const svg = $('skyplot');
+  let h = '';
+  [90, 60, 30].forEach(r => {
+    h += `<circle cx="0" cy="0" r="${r}" fill="${r===90?'#0b0f14':'none'}" stroke="#262c36" stroke-width="1"/>`;
+  });
+  h += '<line x1="-90" y1="0" x2="90" y2="0" stroke="#262c36" stroke-width="1"/>';
+  h += '<line x1="0" y1="-90" x2="0" y2="90" stroke="#262c36" stroke-width="1"/>';
+  h += '<text x="0" y="-96" fill="#8b949e" font-size="9" text-anchor="middle">N</text>';
+  h += '<text x="98" y="3" fill="#8b949e" font-size="9" text-anchor="middle">E</text>';
+  h += '<text x="0" y="105" fill="#8b949e" font-size="9" text-anchor="middle">S</text>';
+  h += '<text x="-98" y="3" fill="#8b949e" font-size="9" text-anchor="middle">W</text>';
+  h += '<text x="3" y="-61" fill="#484f58" font-size="7">30°</text>';
+  h += '<text x="3" y="-31" fill="#484f58" font-size="7">60°</text>';
+
+  (sats || []).forEach(s => {
+    if (s.el < 0 || s.az < 0) return;
+    const rad = (90 - Math.max(0, Math.min(90, s.el)));
+    const ang = (s.az - 90) * Math.PI / 180;
+    const x = +(rad * Math.cos(ang)).toFixed(1);
+    const y = +(rad * Math.sin(ang)).toFixed(1);
+    const col = CONST_COLOR[s.c] || '#8b949e';
+    const fill = s.used ? col : '#0b0f14';
+    const op = s.snr > 0 ? 1 : 0.45;
+    const r = s.used ? 6.5 : 5.5;
+    h += `<g opacity="${op}"><title>${esc(s.c)}${s.prn} (${esc(s.sig)}) El:${s.el}° Az:${s.az}° SNR:${s.snr>=0?s.snr:'—'} dB-Hz ${s.used?'USED':'VIEW'}</title>`;
+    h += `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}" stroke="${col}" stroke-width="1.6"/>`;
+    h += `<text x="${x}" y="${y+2.6}" fill="${s.used?'#0d1117':col}" font-size="6.5" font-weight="700" text-anchor="middle">${s.prn}</text></g>`;
+  });
+  svg.innerHTML = h;
+}
+
+function renderSnrChart(sats) {
+  const svg = $('snr-chart');
+  const list = (sats || []).filter(s => s.snr > 0).sort((a,b) => (b.used - a.used) || (b.snr - a.snr)).slice(0, 32);
+  const W = 600, H = 155, padL = 26, padB = 24, padT = 10;
+  let h = '';
+  [20, 35, 50].forEach(v => {
+    const y = H - padB - (v / 55) * (H - padB - padT);
+    h += `<line x1="${padL}" y1="${y}" x2="${W-6}" y2="${y}" stroke="#21262d" stroke-dasharray="3 3"/>`;
+    h += `<text x="2" y="${y+3}" fill="#6e7681" font-size="9">${v}</text>`;
+  });
+  if (!list.length) {
+    h += `<text x="${W/2}" y="${H/2}" fill="#6e7681" font-size="11" text-anchor="middle">No C/N0 satellite signals tracked yet</text>`;
+    svg.innerHTML = h;
+    return;
+  }
+  const bw = Math.max(10, Math.min(24, (W - padL - 10) / list.length));
+  list.forEach((s, i) => {
+    const x = padL + 4 + i * bw;
+    const bh = Math.min(1, s.snr / 55) * (H - padB - padT);
+    const y = H - padB - bh;
+    const col = CONST_COLOR[s.c] || '#8b949e';
+    const op = s.used ? 0.95 : 0.4;
+    h += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${(bw-3).toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${col}" opacity="${op}"><title>${esc(s.c)}${s.prn}: ${s.snr} dB-Hz</title></rect>`;
+    h += `<text x="${(x + (bw-3)/2).toFixed(1)}" y="${(y-2).toFixed(1)}" fill="#c9d1d9" font-size="8" text-anchor="middle">${s.snr}</text>`;
+    h += `<text x="${(x + (bw-3)/2).toFixed(1)}" y="${H-8}" fill="${col}" font-size="7.5" text-anchor="middle">${esc(s.c[1]||s.c)}${s.prn}</text>`;
+  });
+  svg.innerHTML = h;
+}
+
+function renderScatter(survey) {
+  const svg = $('scatter-svg');
+  const pts = (survey && survey.pts) || [];
+  let maxR = 1.0;
+  pts.forEach(p => { maxR = Math.max(maxR, Math.abs(p[0]), Math.abs(p[1])); });
+  maxR = Math.ceil(maxR * 1.15 * 10) / 10;
+  let h = '<circle cx="0" cy="0" r="60" fill="none" stroke="#21262d"/><circle cx="0" cy="0" r="30" fill="none" stroke="#21262d"/>';
+  h += '<line x1="-65" y1="0" x2="65" y2="0" stroke="#21262d"/><line x1="0" y1="-65" x2="0" y2="65" stroke="#21262d"/>';
+  h += `<text x="64" y="-3" fill="#6e7681" font-size="8" text-anchor="end">±${maxR.toFixed(1)}m</text>`;
+  pts.forEach((p, idx) => {
+    const x = Math.max(-62, Math.min(62, (p[0] / maxR) * 60));
+    const y = Math.max(-62, Math.min(62, -(p[1] / maxR) * 60));
+    const isLast = idx === pts.length - 1;
+    h += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${isLast?3:1.8}" fill="${isLast?'#3fb950':'#58a6ff'}" opacity="${isLast?1:0.55}"/>`;
+  });
+  svg.innerHTML = h;
+}
+
+function renderAgcChart(agc) {
+  const svg = $('agc-chart');
+  const hist = (agc && agc.hist) || [];
+  const W = 360, H = 74, padL = 36, padR = 6, padT = 8, padB = 14;
+  let h = '';
+  if (!hist.length) {
+    h += `<text x="${W/2}" y="${H/2+3}" fill="#6e7681" font-size="10" text-anchor="middle">Waiting for 1 Hz $PAIRAGC telemetry…</text>`;
+    svg.innerHTML = h;
+    return;
+  }
+  let mn = hist[0], mx = hist[0];
+  hist.forEach(v => { if (v < mn) mn = v; if (v > mx) mx = v; });
+  const span = Math.max(400, (mx - mn) * 1.4);
+  const mid = (mn + mx) / 2;
+  const lo = Math.max(0, Math.floor((mid - span / 2) / 100) * 100);
+  const hi = Math.ceil((mid + span / 2) / 100) * 100;
+  [lo, Math.round((lo + hi) / 2), hi].forEach((v, idx) => {
+    const y = H - padB - ((v - lo) / Math.max(1, hi - lo)) * (H - padT - padB);
+    h += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W-padR}" y2="${y.toFixed(1)}" stroke="#21262d" stroke-dasharray="2 3"/>`;
+    if (idx !== 1) h += `<text x="${padL-3}" y="${(y+3).toFixed(1)}" fill="#6e7681" font-size="8" text-anchor="end">${v}</text>`;
+  });
+  const pts = hist.map((v, i) => {
+    const x = padL + (hist.length > 1 ? (i / (hist.length - 1)) * (W - padL - padR) : (W - padL - padR) / 2);
+    const y = H - padB - ((v - lo) / Math.max(1, hi - lo)) * (H - padT - padB);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  h += `<polyline fill="none" stroke="#58a6ff" stroke-width="1.6" points="${pts.join(' ')}"/>`;
+  h += `<text x="${W-padR}" y="${H-3}" fill="#6e7681" font-size="8" text-anchor="end">last ${hist.length}s (ADC mean)</text>`;
+  svg.innerHTML = h;
+}
+
+function renderJamChart(jam) {
+  const svg = $('jam-chart');
+  const bins = (jam && jam.bins) || [];
+  const W = 600, H = 165, padL = 34, padR = 10, padT = 16, padB = 24;
+  let h = '';
+  if (!bins.length || !jam.floor) {
+    const msg = jam && jam.scanning
+      ? `Sweeping RF front-end (${jam.sweeps_done || 0}/${jam.sweeps_total || 10})…`
+      : 'Click "Run L1 Jamming Scan" to capture a 4.1 MHz AG3352Q DSP spectrum snapshot';
+    h += `<text x="${W/2}" y="${H/2+4}" fill="#6e7681" font-size="11" text-anchor="middle">${esc(msg)}</text>`;
+    svg.innerHTML = h;
+    return;
+  }
+  const floor = Math.max(1, jam.floor);
+  const dbVals = bins.map(v => v > 0 ? 20 * Math.log10(v / floor) : -6);
+  const minDb = -6;
+  const maxDb = Math.max(24, Math.ceil(((jam.peak_db || 12) + 4) / 6) * 6);
+  const yOf = db => H - padB - ((Math.max(minDb, Math.min(maxDb, db)) - minDb) / (maxDb - minDb)) * (H - padT - padB);
+
+  [0, 6, 12, 18, 24].forEach(d => {
+    if (d > maxDb) return;
+    const y = yOf(d);
+    const col = d === 0 ? '#3fb950' : d === 18 ? '#f85149' : '#21262d';
+    const op = (d === 0 || d === 18) ? '0.65' : '1';
+    h += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W-padR}" y2="${y.toFixed(1)}" stroke="${col}" opacity="${op}" stroke-dasharray="3 3"/>`;
+    h += `<text x="${padL-4}" y="${(y+3).toFixed(1)}" fill="#6e7681" font-size="8.5" text-anchor="end">${d>=0?'+':''}${d}</text>`;
+  });
+  const ySpur = yOf(14);
+  h += `<line x1="${padL}" y1="${ySpur.toFixed(1)}" x2="${W-padR}" y2="${ySpur.toFixed(1)}" stroke="#d29922" opacity="0.55" stroke-dasharray="3 3"/>`;
+
+  const totalSw = jam.sweeps_total || 10;
+  const startMhz = (jam.start_hz || 0) / 1e6;
+  const spanMhz = (totalSw * (jam.step_hz || 0)) / 1e6;
+  const endMhz = startMhz + spanMhz;
+  const refMhz = jam.band === 2 ? 1561.098 : jam.band === 1 ? 1602.0 : 1575.42;
+  if (spanMhz > 0 && refMhz >= startMhz && refMhz <= endMhz) {
+    const rx = padL + ((refMhz - startMhz) / spanMhz) * (W - padL - padR);
+    h += `<line x1="${rx.toFixed(1)}" y1="${padT}" x2="${rx.toFixed(1)}" y2="${H-padB}" stroke="#58a6ff" opacity="0.55" stroke-dasharray="2 3"/>`;
+    h += `<text x="${rx.toFixed(1)}" y="${padT-4}" fill="#58a6ff" font-size="8.5" text-anchor="middle">${refMhz.toFixed(2)} MHz</text>`;
+  }
+
+  let peakIdx = -1, peakVal = -999;
+  const pts = [];
+  for (let i = 0; i < bins.length; i++) {
+    if (!bins[i]) continue;
+    const x = padL + ((i + 0.5) / bins.length) * (W - padL - padR);
+    const db = dbVals[i];
+    const y = yOf(db);
+    pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+    if (db > peakVal) { peakVal = db; peakIdx = i; }
+  }
+  const strokeCol = jam.peak_db >= 18 ? '#f85149' : jam.peak_db >= 14 ? '#d29922' : '#58a6ff';
+  if (pts.length > 1) {
+    const baseY = (H - padB).toFixed(1);
+    const firstX = pts[0].split(',')[0], lastX = pts[pts.length - 1].split(',')[0];
+    h += `<polygon fill="${strokeCol}" opacity="0.16" points="${firstX},${baseY} ${pts.join(' ')} ${lastX},${baseY}"/>`;
+    h += `<polyline fill="none" stroke="${strokeCol}" stroke-width="1.5" points="${pts.join(' ')}"/>`;
+  }
+  if (peakIdx >= 0) {
+    const px = padL + ((peakIdx + 0.5) / bins.length) * (W - padL - padR);
+    const py = yOf(peakVal);
+    h += `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3.2" fill="${strokeCol}" stroke="#0d1117" stroke-width="1"/>`;
+    const anchor = px > W - 120 ? 'end' : px < padL + 80 ? 'start' : 'middle';
+    h += `<text x="${px.toFixed(1)}" y="${Math.max(padT+8, py-6).toFixed(1)}" fill="${strokeCol}" font-size="8.5" font-weight="700" text-anchor="${anchor}">+${jam.peak_db.toFixed(1)} dB</text>`;
+  }
+  if (spanMhz > 0) {
+    h += `<text x="${padL}" y="${H-6}" fill="#8b949e" font-size="8.5">${startMhz.toFixed(2)} MHz</text>`;
+    h += `<text x="${(padL + W - padR)/2}" y="${H-6}" fill="#8b949e" font-size="8.5" text-anchor="middle">${(startMhz + spanMhz/2).toFixed(2)} MHz (dB rel. floor)</text>`;
+    h += `<text x="${W-padR}" y="${H-6}" fill="#8b949e" font-size="8.5" text-anchor="end">${endMhz.toFixed(2)} MHz</text>`;
+  }
+  svg.innerHTML = h;
+}
+
+function render(d) {
+  lastData = d;
+  const host = location.hostname || '10.77.0.1';
+  const rawPort = (d.port && d.port.raw_port) || 57020;
+  $('cmd-rtklib').textContent = `tcpcli://${host}:${rawPort}`;
+  $('cmd-nc').textContent = `curl -o capture.rtcm3 "http://${host}:${location.port || 57019}/api/rtcm/download?seconds=${$('sel-rec-sec').value}"`;
+
+  /* Port warning banner */
+  const pa = $('port-alert');
+  if (d.port && d.port.error) {
+    pa.textContent = `Serial Port (${d.port.device}): ${d.port.error}`;
+    pa.className = 'alert show ' + (d.port.state === 'error' ? 'bad' : '');
+  } else {
+    pa.className = 'alert';
+  }
+
+  /* Header pills */
+  const f = d.fix || {};
+  const fp = $('fix-pill');
+  if (f.valid) {
+    fp.textContent = `${f.quality_label} (${f.dims}D)`;
+    fp.className = 'pill ' + (f.differential ? 'ok' : 'acc');
+  } else {
+    fp.textContent = d.state === 'searching' ? 'Searching…' : (d.state || 'idle');
+    fp.className = 'pill ' + (d.state === 'searching' ? 'warn' : 'bad');
+  }
+  const c = d.control || {};
+  const mp = $('mode-pill');
+  mp.textContent = `Mode: ${(c.mode || 'waas').toUpperCase()} @ ${c.rate_ms ? (1000/c.rate_ms).toFixed(0)+'Hz' : '—'}`;
+  mp.className = 'pill ' + ((c.mode || '').startsWith('rtk') ? 'warn' : (c.hw_sbas === 1 ? 'ok' : 'acc'));
+  $('time-pill').textContent = (f.utc_date || f.utc_time) ? `UTC: ${f.utc_date || ''} ${f.utc_time || ''}` : 'UTC: —';
+
+  /* Controls sync */
+  if (!ctrlTouched && c.mode) {
+    $('sel-mode').value = c.mode;
+    if (c.rate_ms) $('sel-rate').value = String(c.rate_ms);
+  }
+  const pb = $('pending-badge');
+  pb.textContent = c.pending_cmds > 0 ? `syncing ${c.pending_cmds} PAIR cmd…` : 'chip synced';
+  pb.className = 'pill ' + (c.pending_cmds > 0 ? 'warn' : 'ok');
+
+  /* Hardware strip */
+  const sbasTxt = c.hw_sbas === 1 ? 'ON' : c.hw_sbas === 0 ? 'OFF' : '?';
+  const aicTxt = c.hw_aic === 1 ? 'ON' : c.hw_aic === 0 ? 'OFF' : '?';
+  const dgpsTxt = c.hw_dgps === 2 ? 'SBAS' : c.hw_dgps === 1 ? 'RTCM' : c.hw_dgps === 0 ? 'OFF' : '?';
+  const rtcmTxt = c.hw_rtcm_mode === 1 ? 'MSM7' : c.hw_rtcm_mode === 0 ? 'MSM4' : c.hw_rtcm_mode === -1 ? 'OFF' : '?';
+  const cNames = ['GPS','GLO','GAL','BDS','QZSS','NavIC'];
+  const cActive = (c.constellations || []).map((v,i) => v ? cNames[i] : null).filter(Boolean).join('+') || '—';
+  $('hw-strip').innerHTML =
+    `<span class="pill acc">FW: ${esc(c.fw_version || 'querying…')}${c.fw_band ? ' ('+esc(c.fw_band)+'/'+esc(c.fw_nav)+')' : ''}</span>` +
+    `<span class="pill ${c.hw_sbas===1?'ok':'dim'}">SBAS: ${sbasTxt}</span>` +
+    `<span class="pill ${c.hw_aic===1?'ok':c.hw_aic===0?'warn':'dim'}">AIC: ${aicTxt}</span>` +
+    `<span class="pill ${c.hw_dgps===2?'ok':'dim'}">DGPS: ${dgpsTxt}</span>` +
+    `<span class="pill ${c.hw_rtcm_mode>=0?'warn':'dim'}">RTCM3: ${rtcmTxt}</span>` +
+    `<span class="pill ${c.hw_rtcm_ephem===1?'warn':'dim'}">Ephem: ${c.hw_rtcm_ephem===1?'ON':c.hw_rtcm_ephem===0?'OFF':'?'}</span>` +
+    `<span class="pill ${c.hw_rtcm_1005===1?'warn':'dim'}">1005 ARP: ${c.hw_rtcm_1005===1?'ON':c.hw_rtcm_1005===0?'OFF':'?'}</span>` +
+    `<span class="pill dim">HW Rate: ${c.hw_rate_ms ? c.hw_rate_ms+' ms' : '?'}</span>` +
+    `<span class="pill dim">Baud: ${c.hw_baud || (d.port && d.port.baud) || '—'}</span>` +
+    `<span class="pill dim">GNSS: ${esc(cActive)}</span>`;
+
+  /* Position */
+  $('v-lat').textContent = f.valid ? f.lat.toFixed(7) + '°' : '—';
+  $('v-lat-dms').textContent = f.valid ? toDMS(f.lat, true) : 'No fix';
+  $('v-lon').textContent = f.valid ? f.lon.toFixed(7) + '°' : '—';
+  $('v-lon-dms').textContent = f.valid ? toDMS(f.lon, false) : 'No fix';
+  $('v-alt').textContent = f.have_alt ? f.alt_msl.toFixed(2) + ' m' : '—';
+  $('v-ellip').textContent = (f.have_alt && f.have_geoid) ? f.alt_ellip.toFixed(2) + ' m' : '—';
+  $('v-geoid').textContent = f.have_geoid ? `geoid sep: ${f.geoid_sep >= 0 ? '+' : ''}${f.geoid_sep.toFixed(2)} m` : 'geoid: —';
+  $('v-fixtype').textContent = `${f.quality_label || 'No Fix'} (${f.dims || 1}D)`;
+  $('v-clk').textContent = f.have_clock_off ? `${f.clock_off_ms >= 0 ? '+' : ''}${f.clock_off_ms} ms` : '—';
+  $('v-age').textContent = f.age_ms >= 0 ? `last fix: ${(f.age_ms/1000).toFixed(1)}s ago` : 'last fix: never';
+
+  /* Precision & DOP */
+  const dop = d.dop || {};
+  $('v-hdop').textContent = dop.hdop ? `${dop.hdop.toFixed(2)} / ${dop.vdop.toFixed(2)}` : '—';
+  $('v-pdop').textContent = dop.pdop ? `PDOP: ${dop.pdop.toFixed(2)}` : 'PDOP: —';
+  const epe = d.epe || {};
+  $('v-epe').textContent = epe.valid ? `${epe.h.toFixed(2)} m / ${epe.v.toFixed(2)} m` : '—';
+  $('epe-pill').textContent = epe.valid ? `H-EPE ${epe.h.toFixed(2)}m` : 'EPE: —';
+  const gst = d.gst || {};
+  $('v-gst-ll').textContent = gst.valid ? `${gst.lat_sd.toFixed(2)} m / ${gst.lon_sd.toFixed(2)} m` : '—';
+  $('v-gst-alt').textContent = gst.valid ? `Alt σ: ${gst.alt_sd.toFixed(2)} m` : 'Alt σ: —';
+  $('v-gst-el').textContent = gst.valid ? `${gst.maj.toFixed(2)} × ${gst.min.toFixed(2)} m @ ${gst.orient.toFixed(0)}°` : '—';
+  $('v-gst-rms').textContent = gst.valid ? `RMS: ${gst.rms.toFixed(2)} m` : 'RMS: —';
+
+  /* Constellation summary badges */
+  const ss = d.sats_summary || {};
+  const byC = ss.by_const || {};
+  $('const-badges').innerHTML = ['GP','GL','GA','GB','GQ'].map(k => {
+    const pair = byC[k] || [0,0];
+    return `<span class="cbadge"><i class="cdot" style="background:${CONST_COLOR[k]}"></i><b>${CONST_NAME[k]}</b> ${pair[0]}/${pair[1]}</span>`;
+  }).join('');
+
+  /* Kinematics */
+  const kin = d.kin || {};
+  $('v-spd-ms').textContent = `${(kin.speed_ms || 0).toFixed(2)} m/s`;
+  $('v-spd-oth').textContent = `${(kin.speed_kmh || 0).toFixed(1)} km/h · ${(kin.speed_kn || 0).toFixed(1)} kn`;
+  $('v-crs').textContent = kin.have_course ? `${kin.course_true.toFixed(1)}° T / ${kin.course_mag.toFixed(1)}° M` : '—';
+  $('v-sat-cnt').textContent = `${ss.used || 0} used / ${ss.tracked || 0} tracked`;
+  $('v-sat-view').textContent = `in view: ${ss.in_view || 0}`;
+  $('sats-pill').textContent = `${ss.used || 0} / ${ss.in_view || 0} sats`;
+  $('v-max-snr').textContent = ss.max_snr ? `${ss.max_snr} dB-Hz` : '—';
+  $('v-uart-io').textContent = `RX ${fmtBytes(d.port && d.port.rx_bytes)} · TX ${fmtBytes(d.port && d.port.tx_bytes)}`;
+
+  /* Skyplot, SNR chart, Survey */
+  renderSkyplot(d.sats);
+  renderSnrChart(d.sats);
+  const srv = d.survey || {};
+  $('v-srv-n').textContent = String(srv.count || 0);
+  $('v-srv-ll').textContent = srv.count ? `${srv.lat.toFixed(7)}°, ${srv.lon.toFixed(7)}°` : 'Waiting for fix…';
+  $('v-srv-alt').textContent = srv.count ? `Mean Alt MSL: ${srv.alt.toFixed(2)} m` : 'Alt: —';
+  $('v-srv-span').textContent = srv.count > 1 ? `${srv.span_n_m.toFixed(2)} × ${srv.span_e_m.toFixed(2)} m` : '—';
+  renderScatter(srv);
+
+  /* RF Interference & Jamming */
+  const rf = d.rf || {};
+  const agc = rf.agc || {};
+  const jam = rf.jam || {};
+  const rfSt = rf.status || 'unknown';
+  const rfMap = {
+    clean:    ['RF: Clean', 'ok'],
+    elevated: ['RF: Elevated / Spur', 'warn'],
+    jamming:  ['RF: JAMMING', 'bad'],
+    scanning: [`RF: Scanning ${jam.sweeps_done || 0}/${jam.sweeps_total || 10}`, 'warn'],
+    unknown:  ['RF: —', 'dim']
+  };
+  const [rfLbl, rfCls] = rfMap[rfSt] || rfMap.unknown;
+  const rfp = $('rf-pill');
+  rfp.textContent = rfSt === 'jamming' || (rfSt === 'elevated' && jam.peak_db >= 14)
+    ? `${rfLbl} (+${(jam.peak_db || 0).toFixed(1)} dB)` : rfLbl;
+  rfp.className = 'pill ' + rfCls;
+  const jp = $('jam-pill');
+  jp.textContent = rfp.textContent;
+  jp.className = 'pill ' + rfCls;
+
+  const btnAic = $('btn-aic');
+  btnAic.textContent = rf.aic === 1 ? 'AIC: ON (Disable)' : rf.aic === 0 ? 'AIC: OFF (Enable)' : 'AIC: ?';
+  $('btn-jam-scan').disabled = !!jam.scanning;
+  const jst = $('jam-scan-st');
+  if (jam.scanning) {
+    jst.textContent = `sweeping ${jam.sweeps_done || 0}/${jam.sweeps_total || 10}…`;
+    jst.className = 'pill warn';
+  } else if (jam.err) {
+    jst.textContent = 'scan failed / timed out';
+    jst.className = 'pill bad';
+  } else if (jam.age_ms >= 0) {
+    const s = Math.round(jam.age_ms / 1000);
+    jst.textContent = s < 60 ? `scanned ${s}s ago` : `scanned ${Math.floor(s/60)}m ago`;
+    jst.className = 'pill ok';
+  } else {
+    jst.textContent = 'no scan yet';
+    jst.className = 'pill dim';
+  }
+
+  $('v-agc-gain').textContent = agc.valid ? `LNA ${agc.lna} · PGA ${agc.pga}` : '—';
+  $('v-agc-lock').textContent = agc.valid ? `AGC Lock: ${agc.lock ? 'LOCKED' : 'UNLOCKED'} · age ${(Math.max(0, agc.age_ms)/1000).toFixed(1)}s` : 'AGC Lock: —';
+  $('v-agc-avg').textContent = agc.valid ? `${agc.avg}` : '—';
+  $('v-agc-ch').textContent = agc.valid && agc.adc ? `Ch: ${agc.adc.join(' / ')}` : 'Ch: —';
+  renderAgcChart(agc);
+
+  const hasJam = jam.bins && jam.bins.length > 0 && jam.floor > 0;
+  $('v-jam-db').textContent = hasJam ? `+${jam.peak_db.toFixed(1)} dB` : '—';
+  $('v-jam-fp').textContent = hasJam ? `Floor ${jam.floor} · Peak ${jam.peak}` : 'Floor / Peak: —';
+  $('v-jam-mhz').textContent = hasJam && jam.peak_mhz > 0 ? `${jam.peak_mhz.toFixed(3)} MHz` : '—';
+  $('v-jam-sw').textContent = jam.sweeps_total ? `Sweeps: ${jam.sweeps_done || 0}/${jam.sweeps_total}` : 'Sweeps: —';
+  renderJamChart(jam);
+
+  /* RTCM3 */
+  const rt = d.rtcm || {};
+  $('v-rtcm-f').textContent = String(rt.frames || 0);
+  $('v-rtcm-b').textContent = fmtBytes(rt.bytes || 0);
+  $('v-rtcm-bad').textContent = String(rt.bad_crc || 0);
+  $('v-cli-raw').textContent = String((d.port && d.port.raw_clients) || 0);
+  $('v-cli-nmea').textContent = String((d.port && d.port.nmea_clients) || 0);
+  const rp = $('rtcm-pill');
+  if (rt.frames > 0) {
+    rp.textContent = `RTCM3 ACTIVE (${rt.frames} frames)`;
+    rp.className = 'pill ok';
+  } else if (c.hw_rtcm_mode >= 0) {
+    rp.textContent = `RTCM3 Enabled (waiting for obs)`;
+    rp.className = 'pill warn';
+  } else {
+    rp.textContent = 'RTCM3: off (WAAS / NMEA mode)';
+    rp.className = 'pill dim';
+  }
+  const rtypes = (rt.types || []).slice().sort((a,b) => a.type - b.type);
+  $('rtcm-tbody').innerHTML = rtypes.length
+    ? rtypes.map(t => `<tr><td><b>${t.type}</b></td><td>${esc(t.name)}</td><td>${t.count}</td><td>${t.last_len} B</td></tr>`).join('')
+    : '<tr><td colspan="4" class="dim">No RTCM3 frames received yet — select an RTK mode above to enable raw MSM4/MSM7 observations.</td></tr>';
+
+  /* Full Satellite Table */
+  const sats = (d.sats || []).slice().sort((a,b) => (b.used - a.used) || (b.snr - a.snr) || a.c.localeCompare(b.c) || (a.prn - b.prn));
+  $('sat-tbody').innerHTML = sats.length ? sats.map(s => {
+    const col = CONST_COLOR[s.c] || '#8b949e';
+    const pct = s.snr > 0 ? Math.min(100, Math.round((s.snr / 55) * 100)) : 0;
+    const stBadge = s.used ? '<span class="pill ok">USED</span>' : s.snr > 0 ? '<span class="pill acc">TRACK</span>' : '<span class="pill dim">VIEW</span>';
+    return `<tr>
+      <td><span class="cbadge"><i class="cdot" style="background:${col}"></i>${esc(CONST_NAME[s.c] || s.c)}</span></td>
+      <td><b>${esc(s.c)}${s.prn}</b></td>
+      <td class="dim">${esc(s.sig || '—')}</td>
+      <td>${s.el >= 0 ? s.el + '°' : '—'}</td>
+      <td>${s.az >= 0 ? s.az + '°' : '—'}</td>
+      <td><div class="snr-cell"><span style="width:26px">${s.snr >= 0 ? s.snr : '—'}</span><div class="snr-track"><div class="snr-bar" style="width:${pct}%;background:${col}"></div></div></div></td>
+      <td>${stBadge}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="7" class="dim">No satellites reported yet…</td></tr>';
+
+  /* NMEA Counters & Raw Tail */
+  const nm = d.nmea || {};
+  const cnts = nm.counts || {};
+  const keys = [['Total', nm.total || 0], ['Bad CS', nm.bad || 0], ...Object.entries(cnts)];
+  $('cnt-grid').innerHTML = keys.map(([k,v]) => `<span class="cnt-pill">${esc(k)}<b>${v}</b></span>`).join('');
+  if (!logPaused && nm.tail) {
+    const el = $('raw-log');
+    const atBot = el.scrollHeight - el.scrollTop - el.clientHeight < 28;
+    el.textContent = nm.tail.join('\n') || 'Waiting for NMEA stream…';
+    if (atBot) el.scrollTop = el.scrollHeight;
+  }
+}
+
+async function pollOnce() {
+  try {
+    const r = await fetch('/api/status', {cache: 'no-store'});
+    if (r.ok) render(await r.json());
+  } catch (_) {}
+}
+
+function startStream() {
+  pollOnce();
+  if (typeof EventSource !== 'undefined') {
+    const es = new EventSource('/events');
+    es.onopen = () => { $('conn-pill').textContent = 'SSE: live'; $('conn-pill').className = 'pill ok'; };
+    es.onmessage = ev => { try { render(JSON.parse(ev.data)); } catch (_) {} };
+    es.onerror = () => { $('conn-pill').textContent = 'SSE: reconnecting'; $('conn-pill').className = 'pill warn'; };
+  } else {
+    $('conn-pill').textContent = 'Polling 1s';
+    setInterval(pollOnce, 1000);
+  }
+}
+startStream();
+</script>
+</body>
+</html>

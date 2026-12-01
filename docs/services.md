@@ -8,6 +8,7 @@ All on-unit user-space services live under [`services/`](../services/) and share
 | **Wideband SDR Stream** | [`services/hub/`](../services/hub/) | `w1700k-sdrd` | `w1700k-sdr` / `sdr.conf` | `UDP 10.77.0.10:7700` | On-demand |
 | **802.11 Wi-Fi Sniffer** | [`services/sniffer/`](../services/sniffer/) | `w1700k-sniffd` | `w1700k-sniffer` / `sniffer.conf` | `TCP@10.77.0.1:57012` | Enabled |
 | **Counter-Surveillance (SigWatch)** | [`services/sigwatch/`](../services/sigwatch/) | `w1700k-sigwatchd` | `w1700k-sigwatch` / `sigwatch.conf` | `http://10.77.0.1:57018/` | On-demand (companion to `sniffer`) |
+| **GNSS / GPS Viewer** | [`services/gps/`](../services/gps/) | `w1700k-gpsd` | `w1700k-gpsview` / `gpsview.conf` | `http://10.77.0.1:57019/`, `TCP :57020`, `127.0.0.1:57021` | On-demand (independent of MT7996) |
 
 ---
 
@@ -97,3 +98,15 @@ Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`,
 - **Detection Categories:** ALPR & acoustic sensors (`ALPR`), law enforcement/bodycam beacons (`LE_GOV`), smart glasses & covert cameras (`GLASSES_CAM`), personal trackers (`TRACKER`), ASTM F3411 Drone Remote ID (`DRONE_RID`), skimmers/RF attacks/custom watchlist & allowlist rules persisted to `/tmp/w1700k-sigwatch-rules.jsonl`.
 - **HTTP/SSE Endpoints:** `GET /`, `GET /api/status`, `GET /api/sightings`, `GET /api/alerts`, `GET /api/events` (SSE), `GET /api/rules`, `POST /api/rules`, `POST /api/clear`.
 - **Configuration (`/etc/w1700k/sigwatch.conf`):** `SIGWATCH_ENABLE=0`, `SIGWATCH_PORT=57018`, `SIGWATCH_BLE=1`, `SIGWATCH_BLE_DEV=/dev/ttyS1`, `SIGWATCH_BLE_BAUD=115200`, `SIGWATCH_RULES=/tmp/w1700k-sigwatch-rules.jsonl`.
+
+---
+
+## 5. GNSS / GPS Viewer — WAAS, RTK & RF Jamming (`services/gps/`)
+
+![GNSS / GPS Viewer dashboard](images/ui-gps.png)
+
+`w1700k-gpsd` (`w1700k-gpsview`, `GPSVIEW_ENABLE=0` at boot) connects to the onboard **Airoha AG3352Q** multi-constellation GNSS receiver (`/dev/ttyS2`, 921600 baud) without ever touching `/dev/w1700k-sdr`, so it can run alongside any radio service. It serves a live GNSS Web SPA on `http://10.77.0.1:57019/`, a raw TCP NMEA + binary RTCM3 stream on `TCP :57020`, and a clean local-only NMEA mirror on `127.0.0.1:57021` that `services/common/src/gps.c` automatically connects to.
+
+- **Volatile Operating Modes (never writes flash):** `waas`, `standard`, `rtk_msm4`, `rtk_msm7`, `rtk_base` (with `.rtcm3` capture download at `/api/rtcm/download`).
+- **RF Interference & L1 Jamming Monitor:** 1 Hz L1 AGC gain telemetry (`$PAIR357,1`), live 12-tone Active Interference Cancellation (`$PAIR074`/`$PAIR075`), and on-demand 10-sweep 200-bin L1 Jamming Spectrum Scanner (`$PAIR392`).
+- **Full hardware & `$PAIR` reference:** see [ag3352.md](ag3352.md) and [ble-zigbee-and-gps.md](ble-zigbee-and-gps.md).
