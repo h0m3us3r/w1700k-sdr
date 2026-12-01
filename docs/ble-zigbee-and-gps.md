@@ -31,7 +31,7 @@ one's serial port **does not exist** on a unit where it is off:
   loader lets that part run and enables its serial port in the device tree it hands to
   Linux; where it does not, the port stays disabled and no program can open it.
 
-So the first use of either takes two steps: keep it on, then restart the unit. The restart
+So the first use of either takes two steps: keep it on (via CLI `w1700k-efr32`/`w1700k-gps on --keep`, the Control Hub's GPS/BLE boot switches, or `init/install.py --enable-ble --enable-gps` at install time), then restart the unit. The restart
 is needed because Linux creates its serial devices from the tree it is handed at boot. `on`
 without `--keep` runs the part until the next start, with nobody able to reach it.
 
