@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>w1700k SigWatch — Counter-Surveillance Scope</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--card2:#1c222b;--bd:#30363d;--fg:#e6edf3;--dim:#8b949e;--acc:#58a6ff;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--purp:#bc8cff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--bd)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+h1{margin:0;font-size:15px;color:var(--acc)}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:12px;border:1px solid var(--bd);font-size:11.5px;white-space:nowrap}
+.ok{border-color:var(--ok);color:var(--ok)}.warn{border-color:var(--warn);color:var(--warn)}.bad{border-color:var(--bad);color:var(--bad)}.purp{border-color:var(--purp);color:var(--purp)}.dim{color:var(--dim)}
+.threat-CLEAR{background:rgba(63,185,80,.12);border-color:var(--ok);color:var(--ok);font-weight:700}
+.threat-CAUTION{background:rgba(210,153,34,.18);border-color:var(--warn);color:var(--warn);font-weight:700}
+.threat-ALERT{background:rgba(248,81,73,.22);border-color:var(--bad);color:var(--bad);font-weight:700;animation:pulse 1.2s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.65}}
+a.hub-link{color:var(--acc);text-decoration:none;border:1px solid var(--bd);border-radius:5px;padding:3px 8px;font-size:11.5px}
+a.hub-link:hover{border-color:var(--acc);background:#21262d}
+main{display:grid;gap:12px;padding:14px 16px;max-width:1460px;margin:0 auto}
+.stats-bar{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.stat{background:var(--card);border:1px solid var(--bd);border-radius:7px;padding:8px 10px}
+.stat b{display:block;font-size:15px;color:var(--fg)}
+.stat span{font-size:10.5px;color:var(--dim);text-transform:uppercase;letter-spacing:.04em}
+.cats{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.cat-btn{background:var(--card);color:var(--dim);border:1px solid var(--bd);border-radius:14px;padding:3px 10px;font:inherit;font-size:11px;cursor:pointer}
+.cat-btn.active{border-color:var(--acc);color:#fff;background:#1f3a5f}
+.cat-btn.has-hit{color:var(--fg)}
+.cat-btn b{margin-left:4px;color:var(--warn)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;background:var(--card);border:1px solid var(--bd);border-radius:7px;padding:8px 12px}
+input,select,button{background:#0d1117;color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:5px 8px;font:inherit;font-size:12px}
+button{background:#21262d;cursor:pointer}
+button:hover{border-color:var(--acc);color:#fff}
+button.primary{background:#1f6feb;border-color:#388bfd;color:#fff;font-weight:600}
+button.danger{border-color:#6e2d2c;color:var(--bad)}
+button.sm{padding:2px 6px;font-size:11px}
+.tabs{display:flex;gap:6px}
+.tab{padding:5px 12px;border-radius:6px;border:1px solid var(--bd);background:var(--card);color:var(--dim);cursor:pointer}
+.tab.active{background:#1f3a5f;border-color:var(--acc);color:#fff;font-weight:600}
+.panel{background:var(--card);border:1px solid var(--bd);border-radius:8px;overflow:hidden}
+.panel-head{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid var(--bd);background:var(--card2)}
+.panel-head h2{margin:0;font-size:13px}
+.split{display:grid;grid-template-columns:2fr 1fr;gap:12px}
+@media(max-width:1050px){.split{grid-template-columns:1fr}}
+table{width:100%;border-collapse:collapse;font-size:11.5px}
+th,td{padding:6px 8px;text-align:left;border-bottom:1px solid #21262d;vertical-align:top}
+th{color:var(--dim);font-weight:600;background:#11161d;position:sticky;top:0}
+.scroll{max-height:520px;overflow:auto}
+.tag{display:inline-block;padding:1px 6px;border-radius:4px;font-size:10.5px;font-weight:600}
+.tag-HIGH{background:rgba(248,81,73,.2);color:var(--bad);border:1px solid rgba(248,81,73,.45)}
+.tag-MEDIUM{background:rgba(210,153,34,.18);color:var(--warn);border:1px solid rgba(210,153,34,.45)}
+.tag-LOW{background:rgba(88,166,255,.15);color:var(--acc);border:1px solid rgba(88,166,255,.35)}
+.tag-AMBIENT{background:#21262d;color:var(--dim)}
+.rssi-bar{display:inline-block;width:44px;height:6px;background:#21262d;border-radius:3px;overflow:hidden;vertical-align:middle;margin-right:4px}
+.rssi-fill{display:block;height:100%;background:var(--ok)}
+.alert-item{padding:7px 10px;border-bottom:1px solid #21262d;font-size:11.5px}
+.alert-item .meta{color:var(--dim);font-size:10.5px;margin-top:2px}
+.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;padding:10px 12px;border-bottom:1px solid var(--bd);background:#11161d}
+.form-grid label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--dim)}
+.rid-box{margin-top:3px;padding:3px 6px;background:#0b1320;border:1px solid #1f3a5f;border-radius:4px;font-size:10.5px;color:#9ecbff}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <a id="hub-link" class="hub-link" href="/">&#8592; Hub</a>
+    <h1>w1700k-sigwatchd</h1>
+    <span id="p-threat" class="pill threat-CLEAR">CLEAR · Score 0</span>
+    <span id="p-wifi" class="pill dim">Wi-Fi: —</span>
+    <span id="p-ble" class="pill dim">BLE: —</span>
+    <span id="p-gps" class="pill dim">GPS: —</span>
+  </div>
+  <div class="row">
+    <div class="tabs">
+      <button class="tab active" id="tab-scope">Live Scope</button>
+      <button class="tab" id="tab-rules">Rules &amp; Allowlist</button>
+    </div>
+    <button id="btn-clear" class="danger">Clear Scope</button>
+  </div>
+</header>
+<main>
+  <div class="stats-bar">
+    <div class="stat"><b id="s-matched">0</b><span>Matched Devices</span></div>
+    <div class="stat"><b id="s-active">0</b><span>Total Sightings</span></div>
+    <div class="stat"><b id="s-wifi">0</b><span>Wi-Fi (2.4 / 5 / 6G)</span></div>
+    <div class="stat"><b id="s-ble">0</b><span>BLE Advs (Passive)</span></div>
+    <div class="stat"><b id="s-alerts">0</b><span>Alerts / RID</span></div>
+    <div class="stat"><b id="s-spam">0</b><span>Deauth / Spam Damped</span></div>
+  </div>
+
+  <section id="view-scope">
+    <div class="controls" style="margin-bottom:10px">
+      <div class="cats" id="cat-bar"></div>
+      <div class="row">
+        <select id="f-band">
+          <option value="ALL">All Bands</option>
+          <option value="2.4G">2.4 GHz Wi-Fi</option>
+          <option value="5G">5 GHz Wi-Fi</option>
+          <option value="6G">6 GHz Wi-Fi</option>
+          <option value="BLE">BLE (Passive)</option>
+        </select>
+        <label class="row" style="gap:4px;font-size:11.5px;color:var(--dim)">
+          <input type="checkbox" id="f-matches" checked> Matches only
+        </label>
+        <input id="f-q" type="text" placeholder="Filter MAC / SSID / rule..." style="width:190px">
+      </div>
+    </div>
+
+    <div class="split">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Active Sightings</h2>
+          <span id="scope-count" class="dim">0 shown</span>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr><th>Category / Tier</th><th>Device / Band</th><th>RSSI</th><th>Identity / Match</th><th>Hits / Age</th><th></th></tr>
+            </thead>
+            <tbody id="tbody-sightings"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Live Alert Feed (SSE)</h2>
+          <span id="alert-count" class="dim">0 alerts</span>
+        </div>
+        <div class="scroll" id="alert-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-rules" class="hidden">
+    <div class="split">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Watchlist &amp; Signature Rules</h2>
+          <span id="rules-count" class="dim">0 rules</span>
+        </div>
+        <div class="form-grid">
+          <label>Match Type
+            <select id="r-kind">
+              <option value="oui">OUI (xx:xx:xx)</option>
+              <option value="mac">Exact MAC</option>
+              <option value="ssid_prefix">SSID Prefix</option>
+              <option value="ssid_sub">SSID Substring</option>
+              <option value="ble_name">BLE Name Substring</option>
+              <option value="ble_uuid16">BLE UUID16 (hex)</option>
+              <option value="ble_company">BLE Company ID (hex)</option>
+              <option value="ble_uuid128">BLE UUID128</option>
+            </select>
+          </label>
+          <label>Pattern / Value<input id="r-val" placeholder="e.g. b4:1e:52 or 0xfd5f"></label>
+          <label>Name<input id="r-name" placeholder="Rule description"></label>
+          <label>Category
+            <select id="r-cat">
+              <option value="WATCHLIST">WATCHLIST</option>
+              <option value="ALPR">ALPR</option>
+              <option value="LE_GEAR">LE_GEAR</option>
+              <option value="GLASSES_CAM">GLASSES_CAM</option>
+              <option value="TRACKER">TRACKER</option>
+              <option value="DRONE_RID">DRONE_RID</option>
+              <option value="SKIMMER">SKIMMER</option>
+              <option value="RF_ATTACK">RF_ATTACK</option>
+            </select>
+          </label>
+          <label>Tier / Weight
+            <div class="row" style="gap:4px">
+              <select id="r-tier" style="flex:1"><option value="HIGH">HIGH</option><option value="MEDIUM" selected>MEDIUM</option><option value="LOW">LOW</option></select>
+              <input id="r-weight" type="number" min="0" max="10" value="4" style="width:54px">
+            </div>
+          </label>
+          <label style="justify-content:flex-end"><button id="btn-add-rule" class="primary">Add Rule</button></label>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Category</th><th>Tier</th><th>Type</th><th>Value</th><th>Name</th><th></th></tr></thead>
+            <tbody id="tbody-rules"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Allowlist (Suppress Alerts)</h2>
+          <span id="allow-count" class="dim">0 entries</span>
+        </div>
+        <div class="form-grid">
+          <label>MAC / OUI / Name<input id="a-val" placeholder="aa:bb:cc:dd:ee:ff or HomeWiFi"></label>
+          <label>Note<input id="a-note" placeholder="My device"></label>
+          <label style="justify-content:flex-end"><button id="btn-add-allow" class="primary">Add Allow</button></label>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Pattern</th><th>Note</th><th></th></tr></thead>
+            <tbody id="tbody-allow"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const CATS = ['ALL','ALPR','LE_GEAR','GLASSES_CAM','TRACKER','DRONE_RID','SKIMMER','RF_ATTACK','WATCHLIST'];
+let curCat = 'ALL';
+let lastStatus = null;
+let alertsBuf = [];
+
+$('hub-link').href = 'http://' + (window.location.hostname || '10.77.0.1') + '/';
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function rssiPct(r) {
+  if (r == null || r <= -120) return 0;
+  return Math.max(4, Math.min(100, Math.round((r + 100) * 1.6)));
+}
+
+function renderStatus(st) {
+  lastStatus = st;
+  const tp = $('p-threat');
+  tp.textContent = st.threat_level + ' · Score ' + st.threat_score;
+  tp.className = 'pill threat-' + st.threat_level;
+
+  const wp = $('p-wifi');
+  wp.textContent = 'Wi-Fi: ' + (st.wifi_connected ? 'Tri-Band Live' : 'Waiting :57012');
+  wp.className = 'pill ' + (st.wifi_connected ? 'ok' : 'warn');
+
+  const bp = $('p-ble');
+  bp.textContent = 'BLE: ' + (st.ble_connected ? (st.ble_version || 'Passive Live') : 'Off / Waiting');
+  bp.className = 'pill ' + (st.ble_connected ? 'ok' : 'dim');
+
+  const gp = $('p-gps');
+  if (st.gps && st.gps.valid) {
+    gp.textContent = 'GPS: ' + st.gps.lat.toFixed(4) + ', ' + st.gps.lon.toFixed(4);
+    gp.className = 'pill ok';
+  } else {
+    gp.textContent = 'GPS: No Fix';
+    gp.className = 'pill dim';
+  }
+
+  $('s-matched').textContent = st.matched_sightings ?? 0;
+  $('s-active').textContent = st.active_sightings ?? 0;
+  $('s-wifi').textContent = (st.wifi_2g ?? 0) + ' / ' + (st.wifi_5g ?? 0) + ' / ' + (st.wifi_6g ?? 0);
+  $('s-ble').textContent = st.ble_advs ?? 0;
+  $('s-alerts').textContent = (st.alerts ?? 0) + ' / ' + (st.rid_decoded ?? 0);
+  $('s-spam').textContent = (st.deauth_frames ?? 0) + ' / ' + (st.spam_suppressed ?? 0);
+
+  const cats = st.categories || {};
+  $('cat-bar').innerHTML = CATS.map(c => {
+    const cnt = c === 'ALL' ? (st.alerts ?? 0) : (cats[c] ?? 0);
+    return `<button class="cat-btn ${curCat===c?'active':''} ${cnt>0?'has-hit':''}" data-cat="${c}">${c}${cnt>0?`<b>${cnt}</b>`:''}</button>`;
+  }).join('');
+  $('cat-bar').querySelectorAll('button').forEach(b => b.onclick = () => { curCat = b.dataset.cat; refreshSightings(); });
+}
+
+async function refreshSightings() {
+  const only = $('f-matches').checked ? '1' : '0';
+  const r = await fetch('/api/sightings?matches=' + only, {cache:'no-store'});
+  if (!r.ok) return;
+  const d = await r.json();
+  const band = $('f-band').value;
+  const q = $('f-q').value.trim().toLowerCase();
+  let rows = (d.sightings || []).filter(s => {
+    if (curCat !== 'ALL' && s.category !== curCat) return false;
+    if (band !== 'ALL' && s.band !== band) return false;
+    if (q) {
+      const hay = (s.mac + ' ' + s.label + ' ' + s.rule_name + ' ' + s.category + ' ' + (s.rid ? s.rid.uas_id : '')).toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  rows.sort((a, b) => {
+    const am = a.category !== 'AMBIENT' && !a.allowlisted ? 1 : 0;
+    const bm = b.category !== 'AMBIENT' && !b.allowlisted ? 1 : 0;
+    if (am !== bm) return bm - am;
+    if (a.weight !== b.weight) return b.weight - a.weight;
+    return a.age_s - b.age_s;
+  });
+  $('scope-count').textContent = rows.length + ' shown';
+  $('tbody-sightings').innerHTML = rows.slice(0, 250).map(s => {
+    const tierCls = s.category === 'AMBIENT' ? 'tag-AMBIENT' : ('tag-' + s.tier);
+    let ridHtml = '';
+    if (s.rid) {
+      const parts = ['RID (' + s.rid.transport + ')'];
+      if (s.rid.uas_id) parts.push('UAS: ' + s.rid.uas_id);
+      if (s.rid.lat != null) parts.push(s.rid.lat.toFixed(5) + ',' + s.rid.lon.toFixed(5) + ' ' + s.rid.alt_m.toFixed(0) + 'm');
+      if (s.rid.pilot_lat != null) parts.push('Pilot: ' + s.rid.pilot_lat.toFixed(5) + ',' + s.rid.pilot_lon.toFixed(5));
+      ridHtml = `<div class="rid-box">${esc(parts.join(' · '))}</div>`;
+    }
+    const allowTag = s.allowlisted ? ' <span class="tag tag-AMBIENT">ALLOW</span>' : '';
+    const persTag = s.persistent ? ' <span class="tag tag-HIGH">PERSIST</span>' : '';
+    return `<tr>
+      <td><span class="tag ${tierCls}">${esc(s.category)}</span>${allowTag}${persTag}</td>
+      <td><b>${esc(s.mac)}</b><div class="dim">${esc(s.band)} · ch ${s.channel} · ${s.freq_mhz}M</div></td>
+      <td><span class="rssi-bar"><span class="rssi-fill" style="width:${rssiPct(s.rssi)}%"></span></span>${s.rssi > -128 ? s.rssi + ' dBm' : '—'}</td>
+      <td>${s.rule_name ? `<b>${esc(s.rule_name)}</b>` : '<span class="dim">ambient</span>'}${s.label ? `<div class="dim">${esc(s.label)}</div>` : ''}${ridHtml}</td>
+      <td>${s.hits} hits<div class="dim">${s.age_s.toFixed(0)}s ago (${s.duration_s.toFixed(0)}s)</div></td>
+      <td>${!s.allowlisted ? `<button class="sm" data-allow="${esc(s.mac)}">Allow</button>` : ''}</td>
+    </tr>`;
+  }).join('');
+  $('tbody-sightings').querySelectorAll('button[data-allow]').forEach(b => {
+    b.onclick = async () => {
+      await fetch('/api/rules', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'add_allow', value:b.dataset.allow, note:'Allowed from scope'})
+      });
+      refreshSightings();
+      refreshRules();
+    };
+  });
+}
+
+function renderAlerts() {
+  $('alert-count').textContent = alertsBuf.length + ' alerts';
+  $('alert-list').innerHTML = alertsBuf.slice().reverse().slice(0, 120).map(a => {
+    const t = new Date(a.ts_ms).toLocaleTimeString();
+    return `<div class="alert-item">
+      <span class="tag tag-${esc(a.tier)}">${esc(a.category)}</span>
+      <b>${esc(a.rule_name)}</b> <span class="dim">+${a.weight} (score ${a.score})</span>
+      <div class="meta">${esc(t)} · ${esc(a.mac)} · ${esc(a.band)} ${a.rssi > -128 ? a.rssi + ' dBm' : ''} · ${esc(a.detail)}</div>
+    </div>`;
+  }).join('') || '<div class="alert-item dim">No surveillance alerts yet — listening passively...</div>';
+}
+
+async function refreshAlerts() {
+  const r = await fetch('/api/alerts', {cache:'no-store'});
+  if (!r.ok) return;
+  const d = await r.json();
+  alertsBuf = d.alerts || [];
+  renderAlerts();
+}
+
+async function refreshRules() {
+  const r = await fetch('/api/rules', {cache:'no-store'});
+  if (!r.ok) return;
+  const d = await r.json();
+  const rules = d.rules || [];
+  const allow = d.allowlist || [];
+  $('rules-count').textContent = rules.length + ' rules';
+  $('allow-count').textContent = allow.length + ' entries';
+  $('tbody-rules').innerHTML = rules.map(x => `<tr>
+    <td><span class="tag tag-${esc(x.tier)}">${esc(x.category)}</span></td>
+    <td>${esc(x.tier)} (+${x.weight})</td>
+    <td class="dim">${esc(x.kind)}</td>
+    <td><code>${esc(x.value)}</code></td>
+    <td>${esc(x.name)}</td>
+    <td>${x.custom ? `<button class="sm danger" data-del-rule="${esc(x.id)}">Del</button>` : '<span class="dim">built-in</span>'}</td>
+  </tr>`).join('');
+  $('tbody-rules').querySelectorAll('button[data-del-rule]').forEach(b => {
+    b.onclick = async () => {
+      await fetch('/api/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'del_rule', id:b.dataset.delRule})});
+      refreshRules();
+    };
+  });
+  $('tbody-allow').innerHTML = allow.map(x => `<tr>
+    <td><code>${esc(x.value)}</code></td>
+    <td class="dim">${esc(x.note)}</td>
+    <td><button class="sm danger" data-del-allow="${x.idx}">Del</button></td>
+  </tr>`).join('') || '<tr><td colspan="3" class="dim">Allowlist empty</td></tr>';
+  $('tbody-allow').querySelectorAll('button[data-del-allow]').forEach(b => {
+    b.onclick = async () => {
+      await fetch('/api/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'del_allow', idx:Number(b.dataset.delAllow)})});
+      refreshRules();
+      refreshSightings();
+    };
+  });
+}
+
+$('tab-scope').onclick = () => {
+  $('tab-scope').classList.add('active'); $('tab-rules').classList.remove('active');
+  $('view-scope').classList.remove('hidden'); $('view-rules').classList.add('hidden');
+};
+$('tab-rules').onclick = () => {
+  $('tab-rules').classList.add('active'); $('tab-scope').classList.remove('active');
+  $('view-rules').classList.remove('hidden'); $('view-scope').classList.add('hidden');
+  refreshRules();
+};
+$('btn-clear').onclick = async () => {
+  await fetch('/api/clear', {method:'POST'});
+  alertsBuf = [];
+  renderAlerts();
+  refreshSightings();
+};
+$('btn-add-rule').onclick = async () => {
+  const payload = {
+    action:'add', kind:$('r-kind').value, value:$('r-val').value.trim(),
+    name:$('r-name').value.trim(), category:$('r-cat').value,
+    tier:$('r-tier').value, weight:Number($('r-weight').value || 3)
+  };
+  if (!payload.value) return;
+  const r = await fetch('/api/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+  if (r.ok) { $('r-val').value = ''; $('r-name').value = ''; refreshRules(); }
+};
+$('btn-add-allow').onclick = async () => {
+  const val = $('a-val').value.trim();
+  if (!val) return;
+  const r = await fetch('/api/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'add_allow', value:val, note:$('a-note').value.trim()})});
+  if (r.ok) { $('a-val').value = ''; $('a-note').value = ''; refreshRules(); refreshSightings(); }
+};
+$('f-band').onchange = refreshSightings;
+$('f-matches').onchange = refreshSightings;
+$('f-q').oninput = refreshSightings;
+
+(async () => {
+  const r = await fetch('/api/status', {cache:'no-store'});
+  if (r.ok) renderStatus(await r.json());
+  await refreshSightings();
+  await refreshAlerts();
+  const es = new EventSource('/api/events');
+  es.addEventListener('status', e => { renderStatus(JSON.parse(e.data)); });
+  es.addEventListener('alerts', e => {
+    const d = JSON.parse(e.data);
+    if (d.alerts && d.alerts.length) {
+      alertsBuf.push(...d.alerts);
+      if (alertsBuf.length > 256) alertsBuf = alertsBuf.slice(-256);
+      renderAlerts();
+      refreshSightings();
+    }
+  });
+  setInterval(refreshSightings, 2000);
+})();
+</script>
+</body>
+</html>
