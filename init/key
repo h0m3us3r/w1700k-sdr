@@ -24,7 +24,7 @@ minute without a press.
 The unit keeps one such key. Sending another replaces it. Holding the button five seconds (let go
 while the LED pulses red) switches the key off without forgetting it, and five seconds again
 (green) switches it back on. Fifteen seconds (let go while it blinks red, after the blue) erases
-it. A press while the unit waits for a key ends the wait. See init/README.md.
+it. A press while the unit waits for a key ends the wait. See docs/platform-and-firmware.md.
 """
 import argparse
 from pathlib import Path
