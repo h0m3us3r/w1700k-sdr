@@ -71,11 +71,13 @@ th{color:var(--dim);font-weight:600;background:#11161d;position:sticky;top:0}
     <span id="p-threat" class="pill threat-CLEAR">CLEAR · Score 0</span>
     <span id="p-wifi" class="pill dim">Wi-Fi: —</span>
     <span id="p-ble" class="pill dim">BLE: —</span>
+    <span id="p-dfs" class="pill dim">DFS: —</span>
     <span id="p-gps" class="pill dim">GPS: —</span>
   </div>
   <div class="row">
     <div class="tabs">
       <button class="tab active" id="tab-scope">Live Scope</button>
+      <button class="tab" id="tab-dfs">DFS / RDD</button>
       <button class="tab" id="tab-rules">Rules &amp; Allowlist</button>
     </div>
     <button id="btn-clear" class="danger">Clear Scope</button>
@@ -87,6 +89,7 @@ th{color:var(--dim);font-weight:600;background:#11161d;position:sticky;top:0}
     <div class="stat"><b id="s-active">0</b><span>Total Sightings</span></div>
     <div class="stat"><b id="s-wifi">0</b><span>Wi-Fi (2.4 / 5 / 6G)</span></div>
     <div class="stat"><b id="s-ble">0</b><span>BLE Advs (Passive)</span></div>
+    <div class="stat"><b id="s-dfs">0 / 0</b><span>DFS Pulses / Radar</span></div>
     <div class="stat"><b id="s-alerts">0</b><span>Alerts / RID</span></div>
     <div class="stat"><b id="s-spam">0</b><span>Deauth / Spam Damped</span></div>
   </div>
@@ -104,6 +107,7 @@ th{color:var(--dim);font-weight:600;background:#11161d;position:sticky;top:0}
           <option value="5G">5 GHz Wi-Fi</option>
           <option value="6G">6 GHz Wi-Fi</option>
           <option value="BLE">BLE (Passive)</option>
+          <option value="DFS">DFS / RDD (WF4)</option>
         </select>
         <label class="row" style="gap:4px;font-size:11.5px;color:var(--dim)">
           <input type="checkbox" id="f-matches" checked> Matches only
@@ -134,6 +138,44 @@ th{color:var(--dim);font-weight:600;background:#11161d;position:sticky;top:0}
           <span id="alert-count" class="dim">0 alerts</span>
         </div>
         <div class="scroll" id="alert-list"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-dfs" class="hidden">
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Band-0 WF4 Background DFS / RDD Radar Monitor</h2>
+        <span id="dfs-meta" class="dim">Waiting for WM RDD1 ring...</span>
+      </div>
+      <div class="form-grid">
+        <label>WF4 Frequency / Mode
+          <select id="dfs-freq">
+            <option value="0">Auto-Sweep 5 GHz DFS (UNII-2A / 2C)</option>
+            <option value="5260">5260 MHz (ch 52, UNII-2A)</option>
+            <option value="5280">5280 MHz (ch 56, UNII-2A)</option>
+            <option value="5300">5300 MHz (ch 60, UNII-2A)</option>
+            <option value="5320">5320 MHz (ch 64, UNII-2A)</option>
+            <option value="5500">5500 MHz (ch 100, UNII-2C)</option>
+            <option value="5540">5540 MHz (ch 108, UNII-2C)</option>
+            <option value="5580">5580 MHz (ch 116, UNII-2C)</option>
+            <option value="5620">5620 MHz (ch 124, UNII-2C)</option>
+            <option value="5660">5660 MHz (ch 132, UNII-2C)</option>
+            <option value="5700">5700 MHz (ch 140, UNII-2C)</option>
+            <option value="2442">2442 MHz (2.4 GHz ch 7, monitor test)</option>
+          </select>
+        </label>
+        <label style="justify-content:flex-end"><button id="btn-dfs-tune" class="primary">Apply WF4 Tune</button></label>
+        <label style="justify-content:flex-end"><button id="btn-dfs-test">Send HW Test Pulse</button></label>
+        <label style="justify-content:flex-end"><span id="dfs-msg" class="dim"></span></label>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr><th>Time</th><th>Type / Class</th><th>Channel / Freq</th><th>PRI / Burst</th><th>Width / Pwr</th><th>CSD RSSI</th><th>Raw (w0 / w1)</th></tr>
+          </thead>
+          <tbody id="tbody-dfs"></tbody>
+        </table>
       </div>
     </div>
   </section>
@@ -170,6 +212,7 @@ th{color:var(--dim);font-weight:600;background:#11161d;position:sticky;top:0}
               <option value="DRONE_RID">DRONE_RID</option>
               <option value="SKIMMER">SKIMMER</option>
               <option value="RF_ATTACK">RF_ATTACK</option>
+              <option value="DFS_RADAR">DFS_RADAR</option>
             </select>
           </label>
           <label>Tier / Weight
@@ -210,7 +253,7 @@ th{color:var(--dim);font-weight:600;background:#11161d;position:sticky;top:0}
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const CATS = ['ALL','ALPR','LE_GEAR','GLASSES_CAM','TRACKER','DRONE_RID','SKIMMER','RF_ATTACK','WATCHLIST'];
+const CATS = ['ALL','ALPR','LE_GEAR','GLASSES_CAM','TRACKER','DRONE_RID','SKIMMER','RF_ATTACK','DFS_RADAR','WATCHLIST'];
 let curCat = 'ALL';
 let lastStatus = null;
 let alertsBuf = [];
@@ -248,6 +291,16 @@ function renderStatus(st) {
     if (hl) hl.href = location.protocol + '//' + location.hostname + '/';
   }
 
+  const dp = $('p-dfs');
+  if (st.dfs_connected) {
+    const rssiTxt = (st.dfs_rssi_dbm != null && st.dfs_rssi_dbm > -128) ? (' (' + st.dfs_rssi_dbm + ' dBm)') : '';
+    dp.textContent = 'DFS: ' + (st.dfs_freq_mhz || 'WF4') + ' MHz' + rssiTxt;
+    dp.className = 'pill ' + ((st.dfs_radar_events ?? 0) > 0 ? 'warn' : 'ok');
+  } else {
+    dp.textContent = 'DFS: ' + (st.dfs_device === 'disabled' ? 'Off' : 'Waiting');
+    dp.className = 'pill dim';
+  }
+
   const gp = $('p-gps');
   if (st.gps && st.gps.valid) {
     gp.textContent = 'GPS: ' + st.gps.lat.toFixed(4) + ', ' + st.gps.lon.toFixed(4);
@@ -261,6 +314,7 @@ function renderStatus(st) {
   $('s-active').textContent = st.active_sightings ?? 0;
   $('s-wifi').textContent = (st.wifi_2g ?? 0) + ' / ' + (st.wifi_5g ?? 0) + ' / ' + (st.wifi_6g ?? 0);
   $('s-ble').textContent = st.ble_advs ?? 0;
+  $('s-dfs').textContent = (st.dfs_pulses ?? 0) + ' / ' + (st.dfs_radar_events ?? 0);
   $('s-alerts').textContent = (st.alerts ?? 0) + ' / ' + (st.rid_decoded ?? 0);
   $('s-spam').textContent = (st.deauth_frames ?? 0) + ' / ' + (st.spam_suppressed ?? 0);
 
@@ -386,20 +440,61 @@ async function refreshRules() {
   });
 }
 
-$('tab-scope').onclick = () => {
-  $('tab-scope').classList.add('active'); $('tab-rules').classList.remove('active');
-  $('view-scope').classList.remove('hidden'); $('view-rules').classList.add('hidden');
+async function refreshDfs() {
+  const r = await fetch('/api/dfs', {cache:'no-store'});
+  if (!r.ok) return;
+  const d = await r.json();
+  const mode = d.target_freq_mhz ? ('Pinned ' + d.target_freq_mhz + ' MHz') : 'Auto 5 GHz DFS sweep';
+  const rssi = d.rssi_dbm > -128 ? (d.rssi_dbm + ' dBm') : '—';
+  $('dfs-meta').textContent = (d.connected ? 'Live' : 'Offline') + ' · ' + mode +
+    ' · cur ' + (d.freq_mhz || 0) + ' MHz · RSSI ' + rssi +
+    ' · pulses ' + (d.pulses ?? 0) + ' · radar ' + (d.radar_events ?? 0) +
+    ' · test ' + (d.test_pulses ?? 0) + ' · hops ' + (d.hops ?? 0);
+  const evs = (d.events || []).slice().reverse();
+  $('tbody-dfs').innerHTML = evs.map(ev => {
+    const t = new Date(ev.ts_ms).toLocaleTimeString();
+    const cls = ev.is_radar ? 'tag-HIGH' : (ev.is_test ? 'tag-LOW' : 'tag-AMBIENT');
+    const pri = ev.pri_us ? (ev.pri_us + ' us (x' + ev.pulse_count + ')') : '—';
+    return `<tr>
+      <td class="dim">${esc(t)}</td>
+      <td><span class="tag ${cls}">${esc(ev.kind)}</span></td>
+      <td><b>${ev.freq_mhz} MHz</b> <span class="dim">ch ${ev.channel}</span></td>
+      <td>${esc(pri)}</td>
+      <td class="dim">w=${ev.width_raw} · pwr=${ev.power_raw}</td>
+      <td>${ev.rssi > -128 ? ev.rssi + ' dBm' : '—'}</td>
+      <td class="dim"><code>${esc(ev.w0)} ${esc(ev.w1)}</code></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="7" class="dim">No DFS / RDD pulses captured yet — monitoring Band-0 WF4 passively...</td></tr>';
+}
+
+function setTab(which) {
+  ['scope','dfs','rules'].forEach(k => {
+    $('tab-' + k).classList.toggle('active', k === which);
+    $('view-' + k).classList.toggle('hidden', k !== which);
+  });
+  if (which === 'dfs') refreshDfs();
+  if (which === 'rules') refreshRules();
+}
+$('tab-scope').onclick = () => setTab('scope');
+$('tab-dfs').onclick = () => setTab('dfs');
+$('tab-rules').onclick = () => setTab('rules');
+$('btn-dfs-tune').onclick = async () => {
+  const freq = Number($('dfs-freq').value || 0);
+  const r = await fetch('/api/dfs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'tune', freq_mhz:freq})});
+  $('dfs-msg').textContent = r.ok ? (freq ? ('Tuned WF4 to ' + freq + ' MHz') : 'Enabled 5 GHz DFS auto-sweep') : 'Tune failed';
+  setTimeout(refreshDfs, 300);
 };
-$('tab-rules').onclick = () => {
-  $('tab-rules').classList.add('active'); $('tab-scope').classList.remove('active');
-  $('view-rules').classList.remove('hidden'); $('view-scope').classList.add('hidden');
-  refreshRules();
+$('btn-dfs-test').onclick = async () => {
+  const r = await fetch('/api/dfs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({action:'test_pulse'})});
+  $('dfs-msg').textContent = r.ok ? 'HW test pulse requested (RDD1_TOP_5)' : 'Request failed';
+  setTimeout(() => { refreshDfs(); refreshAlerts(); }, 300);
 };
 $('btn-clear').onclick = async () => {
   await fetch('/api/clear', {method:'POST'});
   alertsBuf = [];
   renderAlerts();
   refreshSightings();
+  refreshDfs();
 };
 $('btn-add-rule').onclick = async () => {
   const payload = {
@@ -437,7 +532,10 @@ $('f-q').oninput = refreshSightings;
       refreshSightings();
     }
   });
-  setInterval(refreshSightings, 2000);
+  setInterval(() => {
+    refreshSightings();
+    if (!$('view-dfs').classList.contains('hidden')) refreshDfs();
+  }, 2000);
 })();
 </script>
 </body>

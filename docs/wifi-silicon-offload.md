@@ -82,6 +82,7 @@ The MT7996 has **three independent Wi-Fi 7 hardware MAC/PHY chains** (Band 0 = 2
 | **Band 0 (2.4 GHz)** | MT7976 (die 0) | **ICAP0 Wideband IQ** (160 Msps, LO 2442 MHz) -> `w1700k-sniffd` | Simultaneous all-13-channel DSSS/CCK/OFDM/HT management capture |
 | **Band 1 (5 GHz)** | MT7977 (die 1) | **Hardware LMAC1/RMAC1 Monitor Mode** -> PSE `HIF Q2` / `CPU Q0` -> WM SRAM ring (`0x0090b980..0x0090cfff`) -> `w1700k-sniffd` (`mac_mon.c`) | Sweeps all 25 5 GHz channels (`UNII-1/2A/2C/3`, ch 36–165) via 2.05 µs zero-PLL subband hops + LO steps at `0.4%` A53 CPU |
 | **Band 2 (6 GHz)** | MT7977 (die 2) | **Hardware LMAC2/RMAC2 Monitor Mode** -> PSE `HIF Q3` / `CPU Q0` -> WM SRAM ring -> `w1700k-sniffd` (`mac_mon.c`) | Sweeps all 15 6 GHz PSC channels (ch 5–229, 5975–7095 MHz) for 6 GHz HE/EHT management frames at `0.4%` A53 CPU |
+| **Band 0 WF4 (2.4 / 5 GHz DFS)** | MT7976 `k=4` (die 0, independent TTG PLL) | **Hardware `BGRX` / `RDD1` Radar Detector** -> PHY AHB bridge -> SYSRAM `0x0041f400..0x0041f600` -> WM CRAM [`rdd_mon.c`](../firmware/radio/rdd_mon.c) -> SRAM ring (`0x0090b5c0..0x0090b7bf`) -> `w1700k-sigwatchd` (`dfs_ingest.c`) | Independent 5 GHz UNII-2A/2C DFS radar pulse & PRI monitoring (plus CSD RSSI) alongside Band 0 ICAP0 + Band 1/2 HW-MAC |
 
 ### Implemented Receive-Only MT7996 Hardware MAC RX & PSE Recipe (`firmware/stream/mac_mon.h` & `services/sniffer/src/mac_mon.c`)
 

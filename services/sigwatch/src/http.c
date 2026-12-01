@@ -94,7 +94,7 @@ static void write_status_file(struct sw_engine *e, const struct sw_http_cfg *cfg
 
 	snprintf(listen_s, sizeof(listen_s), "%s:%d", cfg->listen, cfg->port);
 	sw_sb_init(&sb, buf, cap);
-	sw_json_status(e, &sb, listen_s, cfg->wifi_src, cfg->ble_dev, sse_clients);
+	sw_json_status(e, &sb, listen_s, cfg->wifi_src, cfg->ble_dev, cfg->dfs_dev, sse_clients);
 
 	char tmp[300];
 
@@ -313,8 +313,51 @@ static void handle_request(struct sw_engine *e, const struct sw_http_cfg *cfg,
 
 		snprintf(listen_s, sizeof(listen_s), "%s:%d", cfg->listen, cfg->port);
 		sw_sb_init(&sb, work_buf, work_cap);
-		sw_json_status(e, &sb, listen_s, cfg->wifi_src, cfg->ble_dev, sse_clients);
+		sw_json_status(e, &sb, listen_s, cfg->wifi_src, cfg->ble_dev, cfg->dfs_dev, sse_clients);
 		send_resp(c, 200, "OK", "application/json", sb.buf, sb.len, 1);
+		return;
+	}
+	if (!strcmp(method, "GET") && !strncmp(path, "/api/dfs", 8) &&
+	    (path[8] == '\0' || path[8] == '?')) {
+		uint64_t since = 0;
+		const char *sp = strstr(path, "since=");
+
+		if (sp)
+			since = strtoull(sp + 6, NULL, 10);
+		struct sw_sb sb;
+
+		sw_sb_init(&sb, work_buf, work_cap);
+		sw_json_dfs(e, &sb, since);
+		send_resp(c, 200, "OK", "application/json", sb.buf, sb.len, 1);
+		return;
+	}
+	if (!strcmp(method, "POST") && !strcmp(path, "/api/dfs")) {
+		char action[24] = "";
+
+		post_get_str(body, "action", action, sizeof(action));
+		if (!strcmp(action, "test_pulse")) {
+			atomic_store(&e->dfs_req_test_pulse, 1);
+			send_resp(c, 200, "OK", "application/json", "{\"ok\":true}", 11, 1);
+			return;
+		}
+		if (!strcmp(action, "tune")) {
+			int freq = post_get_int(body, "freq_mhz", -1);
+
+			if (freq != 0 && !(freq >= 5000 && freq <= 6000) && !(freq >= 2400 && freq <= 2484)) {
+				send_resp(c, 400, "Bad Request", "application/json",
+					  "{\"ok\":false,\"error\":\"freq_mhz must be 0, 2400..2484, or 5000..6000\"}",
+					  69, 1);
+				return;
+			}
+			atomic_store(&e->dfs_req_freq, freq);
+			char resp[64];
+			int rlen = snprintf(resp, sizeof(resp), "{\"ok\":true,\"freq_mhz\":%d}", freq);
+
+			send_resp(c, 200, "OK", "application/json", resp, rlen > 0 ? (size_t)rlen : 0, 1);
+			return;
+		}
+		send_resp(c, 400, "Bad Request", "application/json",
+			  "{\"ok\":false,\"error\":\"unknown dfs action\"}", 41, 1);
 		return;
 	}
 	if (!strcmp(method, "GET") && !strncmp(path, "/api/sightings", 14)) {
@@ -387,7 +430,7 @@ static void sse_push_updates(struct sw_engine *e, const struct sw_http_cfg *cfg,
 		snprintf(listen_s, sizeof(listen_s), "%s:%d", cfg->listen, cfg->port);
 		sw_sb_init(&sb, work_buf, work_cap);
 		sw_sb_puts(&sb, "event: status\ndata: ");
-		sw_json_status(e, &sb, listen_s, cfg->wifi_src, cfg->ble_dev, sse_clients);
+		sw_json_status(e, &sb, listen_s, cfg->wifi_src, cfg->ble_dev, cfg->dfs_dev, sse_clients);
 		sw_sb_puts(&sb, "\n\n");
 		for (int i = 0; i < HTTP_MAX_CLIENTS; i++) {
 			if (!clients[i].is_sse || clients[i].fd < 0)

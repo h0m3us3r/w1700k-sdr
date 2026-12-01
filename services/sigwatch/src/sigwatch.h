@@ -17,12 +17,15 @@
 #define SW_MAX_UUID128 4
 #define SW_MAX_PROBE_TRACK 128
 #define SW_MAX_SPAM_MACS 64
+#define SW_MAX_DFS_EVENTS 128
+#define SW_DFS_PRI_WIN 32
 
 enum sw_band {
 	SW_BAND_2G = 0,
 	SW_BAND_5G = 1,
 	SW_BAND_6G = 2,
 	SW_BAND_BLE = 3,
+	SW_BAND_DFS = 4,
 };
 
 enum sw_tier {
@@ -41,7 +44,8 @@ enum sw_cat {
 	SW_CAT_SKIMMER = 6,
 	SW_CAT_RF_ATTACK = 7,
 	SW_CAT_WATCHLIST = 8,
-	SW_CAT_COUNT = 9,
+	SW_CAT_DFS_RADAR = 9,
+	SW_CAT_COUNT = 10,
 };
 
 enum sw_threat_level {
@@ -149,6 +153,48 @@ struct sw_ble_adv {
 	struct sw_remote_id rid;
 };
 
+/* Decoded Band-0 WF4 DFS / RDD pulse descriptor passed from dfs_ingest -> engine */
+struct sw_dfs_pulse {
+	uint64_t ts_ms;			/* monotonic ms */
+	uint64_t wall_ms;		/* wall-clock ms */
+	uint32_t seq;			/* hardware/WM sequence */
+	uint32_t w0;			/* raw RDD word 0 */
+	uint32_t w1;			/* raw RDD word 1 */
+	uint32_t ts_ticks;		/* 26-bit 2.5 MHz (0.4 us/tick) hardware timestamp */
+	uint16_t freq_mhz;		/* WF4 centre frequency MHz */
+	uint8_t channel;		/* derived 5 GHz / 2.4 GHz channel */
+	uint8_t width_raw;		/* w1[5:0] width/extension field */
+	uint8_t power_raw;		/* w0[31:24] pulse power field */
+	int8_t rssi_dbm;		/* B0_C4 CSD RSSI dBm */
+	uint8_t is_test_pulse;		/* 1 if 0xccccdddd / 0xaaaabbbb */
+	uint8_t is_5g;			/* 1 if >= 4000 MHz */
+};
+
+/* Stored DFS / RDD event in engine ring buffer (for GET /api/dfs) */
+struct sw_dfs_event {
+	uint64_t seq;
+	uint64_t ts_ms;			/* wall-clock ms */
+	uint16_t freq_mhz;
+	uint8_t channel;
+	int8_t rssi_dbm;
+	uint32_t w0;
+	uint32_t w1;
+	uint32_t pri_us;		/* detected PRI in us (0 if single pulse) */
+	uint8_t width_raw;
+	uint8_t power_raw;
+	uint8_t pulse_count;		/* matched pulses in radar burst (1 for raw pulse) */
+	uint8_t is_radar;		/* 1 = classified radar burst */
+	uint8_t is_test;		/* 1 = hardware self-test pulse */
+	char kind[32];			/* "PULSE", "HW_TEST_PULSE", "FCC Type 0 (1428 us)", ... */
+};
+
+struct sw_dfs_hist_entry {
+	uint64_t ts_ms;
+	uint32_t ts_ticks;
+	uint16_t freq_mhz;
+	uint8_t width_raw;
+};
+
 struct sw_sighting {
 	int used;
 	uint8_t mac[6];
@@ -217,6 +263,9 @@ struct sw_engine_stats {
 	uint64_t spam_suppressed;
 	uint64_t deauth_frames;
 	uint64_t rid_decoded;
+	uint64_t dfs_pulses;
+	uint64_t dfs_radar_events;
+	uint64_t dfs_test_pulses;
 	uint64_t cat_hits[SW_CAT_COUNT];
 	int threat_score;
 	enum sw_threat_level threat_level;
@@ -292,6 +341,24 @@ struct sw_engine {
 	atomic_int wifi_connected;
 	atomic_int ble_connected;
 	char ble_version[48];
+
+	/* Band-0 WF4 DFS / RDD background radar monitor state */
+	atomic_int dfs_connected;
+	atomic_int dfs_freq_mhz;
+	atomic_int dfs_target_freq_mhz;		/* 0=auto 5G DFS sweep, else fixed MHz */
+	atomic_int dfs_rssi_dbm;
+	atomic_uint dfs_hops;
+	atomic_int dfs_req_freq;		/* >=0 pending tune request, -1 none */
+	atomic_int dfs_req_test_pulse;		/* 1 = pending one-shot HW test pulse */
+	struct sw_dfs_event dfs_events[SW_MAX_DFS_EVENTS];
+	uint64_t dfs_event_seq;
+	int dfs_head;
+	int dfs_count;
+	struct sw_dfs_hist_entry dfs_hist[SW_DFS_PRI_WIN];
+	int dfs_hist_head;
+	int dfs_hist_count;
+	uint64_t dfs_last_radar_ms;
+	uint16_t dfs_last_radar_freq;
 };
 
 /* Helpers */
@@ -317,6 +384,7 @@ void sw_engine_destroy(struct sw_engine *e);
 void sw_engine_tick(struct sw_engine *e, uint64_t now_ms);
 void sw_engine_on_wifi(struct sw_engine *e, const struct sw_wifi_frame *f);
 void sw_engine_on_ble(struct sw_engine *e, const struct sw_ble_adv *a);
+void sw_engine_on_dfs(struct sw_engine *e, const struct sw_dfs_pulse *p);
 void sw_engine_clear(struct sw_engine *e);
 int sw_engine_load_rules_file(struct sw_engine *e, const char *path);
 int sw_engine_save_custom_rules(struct sw_engine *e);
@@ -327,10 +395,11 @@ int sw_engine_del_allow(struct sw_engine *e, int idx);
 
 /* JSON serialization (engine.c) */
 void sw_json_status(struct sw_engine *e, struct sw_sb *sb, const char *listen_str,
-		    const char *wifi_src, const char *ble_dev, int sse_clients);
+		    const char *wifi_src, const char *ble_dev, const char *dfs_dev, int sse_clients);
 void sw_json_sightings(struct sw_engine *e, struct sw_sb *sb, int matches_only);
 void sw_json_alerts(struct sw_engine *e, struct sw_sb *sb, uint64_t since_seq);
 void sw_json_rules(struct sw_engine *e, struct sw_sb *sb);
+void sw_json_dfs(struct sw_engine *e, struct sw_sb *sb, uint64_t since_seq);
 
 /* ASTM F3411 / OpenDroneID decoder (rid.c) */
 int sw_rid_parse_msg(const uint8_t *msg, size_t len, struct sw_remote_id *out, const char *transport);
@@ -380,6 +449,24 @@ struct sw_ble_thread {
 int sw_ble_start(struct sw_ble_thread *bt, struct sw_engine *e, const char *dev, int baud, atomic_int *stopping);
 void sw_ble_stop(struct sw_ble_thread *bt);
 
+/* Band-0 WF4 DFS / RDD background radar ingest (dfs_ingest.c) */
+int sw_dfs_decode_raw(uint32_t w0, uint32_t w1, uint32_t meta, uint32_t seq,
+		      uint64_t ts_ms, uint64_t wall_ms, struct sw_dfs_pulse *out);
+
+struct sw_dfs_thread {
+	struct sw_engine *engine;
+	char dev[128];
+	int freq_mhz;			/* 0=auto 5G DFS sweep, else fixed MHz */
+	int dwell_ms;
+	atomic_int *stopping;
+	pthread_t tid;
+	int started;
+};
+
+int sw_dfs_start(struct sw_dfs_thread *dt, struct sw_engine *e, const char *dev,
+		 int freq_mhz, int dwell_ms, atomic_int *stopping);
+void sw_dfs_stop(struct sw_dfs_thread *dt);
+
 /* HTTP/SSE server (http.c) */
 struct sw_http_cfg {
 	const char *listen;
@@ -387,6 +474,7 @@ struct sw_http_cfg {
 	const char *status_path;
 	const char *wifi_src;
 	const char *ble_dev;
+	const char *dfs_dev;
 };
 
 int sw_http_run(struct sw_engine *e, const struct sw_http_cfg *cfg, atomic_int *stopping);

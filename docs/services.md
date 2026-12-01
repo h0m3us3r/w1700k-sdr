@@ -113,7 +113,7 @@ Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`,
 
 ## 4. Counter-Surveillance — SigWatch (`services/sigwatch/`)
 
-`w1700k-sigwatchd` is a lightweight companion service (`SIGWATCH_ENABLE=0` at boot, toggled from the Control Hub or `w1700k-sigwatch start`) that fuses live tri-band 802.11 management frames from `w1700k-sniffd` (`TCP :57012`, including embedded PPI/Kismet GPS coordinates) with strictly passive BLE advertisement scanning on the onboard **EFR32MG21** (`/dev/ttyS1`, Silicon Labs BGAPI at 115200 baud, zero `SCAN_REQ` / zero RF transmit) and serves a live counter-surveillance SPA on `http://10.77.0.1:57018/`.
+`w1700k-sigwatchd` is a lightweight companion service (`SIGWATCH_ENABLE=0` at boot, toggled from the Control Hub or `w1700k-sigwatch start`) that fuses live tri-band 802.11 management frames from `w1700k-sniffd` (`TCP :57012`, including embedded PPI/Kismet GPS coordinates), strictly passive BLE advertisement scanning on the onboard **EFR32MG21** (`/dev/ttyS1`, Silicon Labs BGAPI at 115200 baud, zero `SCAN_REQ` / zero RF transmit), and **Band-0 WF4 background DFS / RDD radar pulse monitoring** (Die 0 MT7976GN `k=4` independent TTG PLL -> `CONN_AFE0` 5th ADC -> Band-0 `BGRX`/`RDD1` -> PHY AHB bridge -> SYSRAM `0x0041F400` -> lock-free WM patch-SRAM ring at `0x0090EC00`, polled via `W1700K_SDR_CTL` without disturbing Band 0 ICAP0 streaming or Band 1/2 MAC monitoring). It serves a live counter-surveillance SPA on `http://10.77.0.1:57018/`.
 
 ### Detection Categories & Scoring
 
@@ -122,14 +122,15 @@ Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`,
 - **Smart Glasses & Covert Cameras (`GLASSES_CAM`):** Ray-Ban Meta / EssilorLuxottica, Snap Spectacles, and covert Wi-Fi/BLE camera OUIs & manufacturer IDs.
 - **Personal Trackers (`TRACKER`):** Apple AirTag / FindMy, Google FMDN / DULT (`0xFCB2`), Samsung SmartTag, Tile, and Chipolo.
 - **Drone Remote ID (`DRONE_RID`):** ASTM F3411 Wi-Fi NAN / Beacon and BLE Legacy/Extended Remote ID broadcasts.
+- **DFS / Radar Pulses (`DFS_RADAR`):** Independent Band-0 WF4 hardware radar pulse descriptors (`0.4 µs` timestamps, width, power, CSD RSSI) with automatic 5 GHz UNII-2A/2C channel sweep (`5260–5700 MHz`, or pinned frequency), constant-PRI radar burst classification (FCC Types 0–4 / ETSI Types 1–3, `150–5000 µs`, `≥ 4` pulses), and on-demand hardware self-test pulse injection (`RDD1_TOP_5`).
 - **Skimmers, RF Attacks & Custom Rules (`SKIMMER`, `RF_ATTACK`, `WATCHLIST`):** HC-05/06 BLE skimmer patterns, deauth/disassoc floods, Pwnagotchi/Flipper/Marauder anomalies, plus live user-defined watchlist and allowlist rules persisted to `/tmp/w1700k-sigwatch-rules.jsonl`.
 - **Decaying Threat Score:** Composite Eye Spy threat level with automatic decay (`-1/60 s`) and per-target alert cooldown (`120 s`) to keep the live SSE feed signal-focused.
 
 ### HTTP/SSE Endpoints & Configuration (`/etc/w1700k/sigwatch.conf`)
 
-- `GET /` — Embedded Live Scope, Active Sightings, Live Alert Feed, and Rules/Allowlist SPA.
-- `GET /api/status`, `GET /api/sightings`, `GET /api/alerts`, `GET /api/events` (SSE), `GET /api/rules`, `POST /api/rules`, `POST /api/clear`.
-- Config keys (`sigwatch.conf`): `SIGWATCH_ENABLE=0`, `SIGWATCH_LISTEN=""`, `SIGWATCH_PORT=57018`, `SIGWATCH_WIFI_HOST=""`, `SIGWATCH_WIFI_PORT=""`, `SIGWATCH_BLE=1`, `SIGWATCH_BLE_DEV=/dev/ttyS1`, `SIGWATCH_BLE_BAUD=115200`, `SIGWATCH_RULES=/tmp/w1700k-sigwatch-rules.jsonl`, `SIGWATCH_EXTRA=""`.
+- `GET /` — Embedded Live Scope, Active Sightings, DFS/RDD Monitor tab, Live Alert Feed, and Rules/Allowlist SPA.
+- `GET /api/status`, `GET /api/sightings`, `GET /api/alerts`, `GET /api/dfs[?since=SEQ]`, `POST /api/dfs` (`{"action":"tune","freq_mhz":0|5260..}` / `{"action":"test_pulse"}`), `GET /api/events` (SSE), `GET /api/rules`, `POST /api/rules`, `POST /api/clear`.
+- Config keys (`sigwatch.conf`): `SIGWATCH_ENABLE=0`, `SIGWATCH_LISTEN=""`, `SIGWATCH_PORT=57018`, `SIGWATCH_WIFI_HOST=""`, `SIGWATCH_WIFI_PORT=""`, `SIGWATCH_BLE=1`, `SIGWATCH_BLE_DEV=/dev/ttyS1`, `SIGWATCH_BLE_BAUD=115200`, `SIGWATCH_DFS=1`, `SIGWATCH_DFS_DEV=/dev/w1700k-sdr`, `SIGWATCH_DFS_FREQ=0` (`0` = auto-sweep 5 GHz UNII-2A/2C DFS channels), `SIGWATCH_DFS_DWELL=500`, `SIGWATCH_RULES=/tmp/w1700k-sigwatch-rules.jsonl`, `SIGWATCH_EXTRA=""`.
 
 ---
 

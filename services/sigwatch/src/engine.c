@@ -49,6 +49,7 @@ const char *sw_cat_name(enum sw_cat c)
 	case SW_CAT_SKIMMER: return "SKIMMER";
 	case SW_CAT_RF_ATTACK: return "RF_ATTACK";
 	case SW_CAT_WATCHLIST: return "WATCHLIST";
+	case SW_CAT_DFS_RADAR: return "DFS_RADAR";
 	default: return "AMBIENT";
 	}
 }
@@ -64,6 +65,7 @@ enum sw_cat sw_cat_parse(const char *s)
 	if (!strcmp(s, "DRONE_RID")) return SW_CAT_DRONE_RID;
 	if (!strcmp(s, "SKIMMER")) return SW_CAT_SKIMMER;
 	if (!strcmp(s, "RF_ATTACK")) return SW_CAT_RF_ATTACK;
+	if (!strcmp(s, "DFS_RADAR")) return SW_CAT_DFS_RADAR;
 	return SW_CAT_WATCHLIST;
 }
 
@@ -92,6 +94,7 @@ const char *sw_band_name(enum sw_band b)
 	case SW_BAND_5G: return "5G";
 	case SW_BAND_6G: return "6G";
 	case SW_BAND_BLE: return "BLE";
+	case SW_BAND_DFS: return "DFS";
 	default: return "?";
 	}
 }
@@ -1075,6 +1078,204 @@ void sw_engine_on_ble(struct sw_engine *e, const struct sw_ble_adv *a)
 	pthread_mutex_unlock(&e->lock);
 }
 
+/* ---- Band-0 WF4 DFS / RDD Radar Pulse Classifier ---------------------------------------------- */
+
+static const char *dfs_classify_pri(uint32_t pri_us)
+{
+	if (pri_us >= 1400u && pri_us <= 1456u)
+		return "FCC Type 0 (1428 us)";
+	if (pri_us >= 150u && pri_us <= 230u)
+		return "FCC Type 2 / Short PRI";
+	if (pri_us >= 231u && pri_us <= 500u)
+		return "FCC Type 3 / ETSI T1";
+	if (pri_us >= 501u && pri_us <= 1000u)
+		return "FCC Type 1 / ETSI T1";
+	if (pri_us >= 1001u && pri_us <= 3100u)
+		return "FCC Type 1 / ETSI T2";
+	return "ETSI Type 2/3 Long PRI";
+}
+
+static void dfs_push_event_locked(struct sw_engine *e, const struct sw_dfs_pulse *p,
+				  uint32_t pri_us, uint8_t pulse_cnt, uint8_t is_radar,
+				  const char *kind)
+{
+	struct sw_dfs_event *ev = &e->dfs_events[e->dfs_head];
+
+	memset(ev, 0, sizeof(*ev));
+	ev->seq = ++e->dfs_event_seq;
+	ev->ts_ms = p->wall_ms ? p->wall_ms : sw_wall_ms();
+	ev->freq_mhz = p->freq_mhz;
+	ev->channel = p->channel;
+	ev->rssi_dbm = p->rssi_dbm;
+	ev->w0 = p->w0;
+	ev->w1 = p->w1;
+	ev->pri_us = pri_us;
+	ev->width_raw = p->width_raw;
+	ev->power_raw = p->power_raw;
+	ev->pulse_count = pulse_cnt;
+	ev->is_radar = is_radar;
+	ev->is_test = p->is_test_pulse;
+	snprintf(ev->kind, sizeof(ev->kind), "%s", kind ? kind : "PULSE");
+	e->dfs_head = (e->dfs_head + 1) % SW_MAX_DFS_EVENTS;
+	if (e->dfs_count < SW_MAX_DFS_EVENTS)
+		e->dfs_count++;
+}
+
+/* Detect constant-PRI radar pulse trains (FCC Types 0-4 / ETSI Types 1-3: 150..5000 us, >=4 pulses). */
+static int dfs_detect_pri_locked(struct sw_engine *e, const struct sw_dfs_pulse *p,
+				 uint32_t *out_pri_us, uint8_t *out_cnt)
+{
+	uint32_t ticks[SW_DFS_PRI_WIN];
+	int n = 0;
+
+	/* Collect recent pulses on the same frequency within the last 500 ms. */
+	for (int k = 0; k < e->dfs_hist_count; k++) {
+		int idx = (e->dfs_hist_head - 1 - k + SW_DFS_PRI_WIN) % SW_DFS_PRI_WIN;
+		const struct sw_dfs_hist_entry *h = &e->dfs_hist[idx];
+
+		if (p->ts_ms > h->ts_ms && p->ts_ms - h->ts_ms > 500u)
+			break;
+		if (h->freq_mhz != p->freq_mhz)
+			continue;
+		ticks[n++] = h->ts_ticks;
+	}
+	if (n < 3)
+		return 0;
+
+	uint32_t best_pri = 0;
+	int best_cnt = 0;
+
+	/* Try candidate PRIs from current pulse to recent predecessors. */
+	int cand_max = n < 8 ? n : 8;
+
+	for (int i = 0; i < cand_max; i++) {
+		uint32_t dt = (p->ts_ticks - ticks[i]) & 0x03ffffffu;
+		uint32_t pri = (uint32_t)(((uint64_t)dt * 2u + 2u) / 5u);	/* 0.4 us / tick */
+
+		if (pri < 150u || pri > 5000u)
+			continue;
+		uint32_t tol = pri * 3u / 100u;
+
+		if (tol < 15u)
+			tol = 15u;
+
+		/* Walk backward from current pulse matching multiples of pri (allow 1 missed pulse). */
+		uint32_t anchor = p->ts_ticks;
+		int matched = 1;
+
+		for (int j = i; j < n; j++) {
+			uint32_t step_ticks = (anchor - ticks[j]) & 0x03ffffffu;
+			uint32_t step_us = (uint32_t)(((uint64_t)step_ticks * 2u + 2u) / 5u);
+
+			if (step_us + tol < pri)
+				continue;
+			if (step_us <= pri + tol) {
+				matched++;
+				anchor = ticks[j];
+			} else if (step_us >= 2u * pri - tol && step_us <= 2u * pri + tol) {
+				matched++;
+				anchor = ticks[j];
+			} else if (step_us > 2u * pri + tol) {
+				break;
+			}
+		}
+		if (matched >= 4 && matched > best_cnt) {
+			best_cnt = matched;
+			best_pri = pri;
+		}
+	}
+
+	if (best_cnt >= 4) {
+		*out_pri_us = best_pri;
+		*out_cnt = (uint8_t)(best_cnt > 255 ? 255 : best_cnt);
+		return 1;
+	}
+	return 0;
+}
+
+void sw_engine_on_dfs(struct sw_engine *e, const struct sw_dfs_pulse *p)
+{
+	if (!e || !p)
+		return;
+	pthread_mutex_lock(&e->lock);
+	apply_decay_locked(e, p->ts_ms);
+
+	uint8_t synth_mac[6] = {
+		0xdfu, 0x50u,
+		(uint8_t)((p->freq_mhz >> 8) & 0xffu),
+		(uint8_t)(p->freq_mhz & 0xffu),
+		0x00u, p->channel,
+	};
+
+	if (p->is_test_pulse) {
+		e->st.dfs_test_pulses++;
+		dfs_push_event_locked(e, p, 0u, 1u, 0u, "HW_TEST_PULSE");
+		char det[128];
+
+		snprintf(det, sizeof(det), "WF4 RDD1->AHB->SYSRAM self-test pulse at %u MHz (ch %u) RSSI=%d dBm",
+			 p->freq_mhz, p->channel, p->rssi_dbm);
+		record_alert_locked(e, p->ts_ms, synth_mac, 0, SW_BAND_DFS, p->freq_mhz, p->rssi_dbm,
+				    SW_CAT_DFS_RADAR, SW_TIER_LOW, 0, 0,
+				    "dfs-hw-test", "DFS/RDD Hardware Self-Test Pulse", det, &e->last_gps);
+		pthread_mutex_unlock(&e->lock);
+		return;
+	}
+
+	e->st.dfs_pulses++;
+
+	uint32_t pri_us = 0;
+	uint8_t burst_cnt = 1;
+	int is_radar = dfs_detect_pri_locked(e, p, &pri_us, &burst_cnt);
+
+	/* Record pulse in sliding PRI window. */
+	struct sw_dfs_hist_entry *h = &e->dfs_hist[e->dfs_hist_head];
+
+	h->ts_ms = p->ts_ms;
+	h->ts_ticks = p->ts_ticks;
+	h->freq_mhz = p->freq_mhz;
+	h->width_raw = p->width_raw;
+	e->dfs_hist_head = (e->dfs_hist_head + 1) % SW_DFS_PRI_WIN;
+	if (e->dfs_hist_count < SW_DFS_PRI_WIN)
+		e->dfs_hist_count++;
+
+	if (is_radar) {
+		const char *rtype = dfs_classify_pri(pri_us);
+
+		dfs_push_event_locked(e, p, pri_us, burst_cnt, 1u, rtype);
+		if (p->ts_ms - e->dfs_last_radar_ms >= 5000u || e->dfs_last_radar_freq != p->freq_mhz) {
+			e->st.dfs_radar_events++;
+			e->dfs_last_radar_ms = p->ts_ms;
+			e->dfs_last_radar_freq = p->freq_mhz;
+
+			struct sw_sighting *s = find_or_alloc_sighting(e, synth_mac, 0, p->ts_ms);
+
+			if (s) {
+				s->band = SW_BAND_DFS;
+				s->freq_mhz = p->freq_mhz;
+				s->channel = p->channel;
+				s->rssi_dbm = p->rssi_dbm;
+				if (p->rssi_dbm > s->rssi_max)
+					s->rssi_max = p->rssi_dbm;
+				s->hits++;
+				s->last_seen_ms = p->ts_ms;
+				if (e->last_gps.valid)
+					s->gps = e->last_gps;
+				snprintf(s->label, sizeof(s->label), "%s (%uus)", rtype, pri_us);
+				char det[128];
+
+				snprintf(det, sizeof(det), "%u MHz (ch %u) %s PRI=%uus x%u RSSI=%d dBm",
+					 p->freq_mhz, p->channel, rtype, pri_us, burst_cnt, p->rssi_dbm);
+				apply_match_locked(e, s, p->ts_ms, SW_CAT_DFS_RADAR, SW_TIER_HIGH, 4,
+						   "dfs-radar-pri", "DFS Radar Burst (WF4 RDD)", det);
+			}
+		}
+	} else {
+		dfs_push_event_locked(e, p, 0u, 1u, 0u, "PULSE");
+	}
+
+	pthread_mutex_unlock(&e->lock);
+}
+
 void sw_engine_tick(struct sw_engine *e, uint64_t now_ms)
 {
 	pthread_mutex_lock(&e->lock);
@@ -1099,7 +1300,18 @@ void sw_engine_clear(struct sw_engine *e)
 	e->st.threat_level = SW_THREAT_CLEAR;
 	e->st.total_matches = 0;
 	e->st.total_alerts = 0;
+	e->st.dfs_pulses = 0;
+	e->st.dfs_radar_events = 0;
+	e->st.dfs_test_pulses = 0;
 	memset(e->st.cat_hits, 0, sizeof(e->st.cat_hits));
+	memset(e->dfs_events, 0, sizeof(e->dfs_events));
+	memset(e->dfs_hist, 0, sizeof(e->dfs_hist));
+	e->dfs_head = 0;
+	e->dfs_count = 0;
+	e->dfs_hist_head = 0;
+	e->dfs_hist_count = 0;
+	e->dfs_last_radar_ms = 0;
+	e->dfs_last_radar_freq = 0;
 	pthread_mutex_unlock(&e->lock);
 }
 
@@ -1445,6 +1657,8 @@ void sw_engine_init(struct sw_engine *e, const char *rules_path)
 {
 	memset(e, 0, sizeof(*e));
 	pthread_mutex_init(&e->lock, NULL);
+	atomic_store(&e->dfs_rssi_dbm, -128);
+	atomic_store(&e->dfs_req_freq, -1);
 	e->last_decay_ms = sw_now_ms();
 	if (rules_path && rules_path[0])
 		snprintf(e->rules_path, sizeof(e->rules_path), "%s", rules_path);
@@ -1463,7 +1677,7 @@ void sw_engine_destroy(struct sw_engine *e)
 /* ---- JSON Serializers ------------------------------------------------------------------------- */
 
 void sw_json_status(struct sw_engine *e, struct sw_sb *sb, const char *listen_str,
-		    const char *wifi_src, const char *ble_dev, int sse_clients)
+		    const char *wifi_src, const char *ble_dev, const char *dfs_dev, int sse_clients)
 {
 	pthread_mutex_lock(&e->lock);
 	apply_decay_locked(e, sw_now_ms());
@@ -1479,6 +1693,11 @@ void sw_json_status(struct sw_engine *e, struct sw_sb *sb, const char *listen_st
 	}
 	int wc = atomic_load(&e->wifi_connected);
 	int bc = atomic_load(&e->ble_connected);
+	int dc = atomic_load(&e->dfs_connected);
+	int dfreq = atomic_load(&e->dfs_freq_mhz);
+	int dtfreq = atomic_load(&e->dfs_target_freq_mhz);
+	int drssi = atomic_load(&e->dfs_rssi_dbm);
+	unsigned int dhops = atomic_load(&e->dfs_hops);
 
 	sw_sb_puts(sb, "{\"state\":\"running\",\"listen\":");
 	sw_sb_put_json_str(sb, listen_str ? listen_str : "");
@@ -1488,15 +1707,23 @@ void sw_json_status(struct sw_engine *e, struct sw_sb *sb, const char *listen_st
 	sw_sb_put_json_str(sb, ble_dev ? ble_dev : "");
 	sw_sb_puts(sb, ",\"ble_version\":");
 	sw_sb_put_json_str(sb, e->ble_version);
+	sw_sb_puts(sb, ",\"dfs_device\":");
+	sw_sb_put_json_str(sb, dfs_dev ? dfs_dev : "");
 	sw_sb_printf(sb,
-		     ",\"wifi_connected\":%s,\"ble_connected\":%s,\"sse_clients\":%d,"
+		     ",\"wifi_connected\":%s,\"ble_connected\":%s,\"dfs_connected\":%s,\"sse_clients\":%d,"
+		     "\"dfs_freq_mhz\":%d,\"dfs_target_freq_mhz\":%d,\"dfs_rssi_dbm\":%d,\"dfs_hops\":%u,"
+		     "\"dfs_pulses\":%llu,\"dfs_radar_events\":%llu,\"dfs_test_pulses\":%llu,"
 		     "\"threat_score\":%d,\"threat_level\":\"%s\","
 		     "\"wifi_frames\":%llu,\"wifi_2g\":%llu,\"wifi_5g\":%llu,\"wifi_6g\":%llu,"
 		     "\"ble_advs\":%llu,\"matches\":%llu,\"alerts\":%llu,"
 		     "\"spam_suppressed\":%llu,\"deauth_frames\":%llu,\"rid_decoded\":%llu,"
 		     "\"active_sightings\":%d,\"matched_sightings\":%d,\"rules_count\":%d,\"allow_count\":%d,"
 		     "\"categories\":{",
-		     wc ? "true" : "false", bc ? "true" : "false", sse_clients,
+		     wc ? "true" : "false", bc ? "true" : "false", dc ? "true" : "false", sse_clients,
+		     dfreq, dtfreq, drssi, dhops,
+		     (unsigned long long)e->st.dfs_pulses,
+		     (unsigned long long)e->st.dfs_radar_events,
+		     (unsigned long long)e->st.dfs_test_pulses,
 		     e->threat_score, sw_threat_name(score_to_level(e->threat_score)),
 		     (unsigned long long)e->st.wifi_frames,
 		     (unsigned long long)e->st.wifi_2g,
@@ -1557,7 +1784,8 @@ void sw_json_sightings(struct sw_engine *e, struct sw_sb *sb, int matches_only)
 			     "\"hits\":%u,\"age_s\":%.1f,\"duration_s\":%.1f,"
 			     "\"category\":\"%s\",\"tier\":\"%s\",\"weight\":%d,"
 			     "\"allowlisted\":%s,\"persistent\":%s,\"label\":",
-			     mac, s->is_ble ? "BLE" : "Wi-Fi", sw_band_name(s->band),
+			     mac, s->band == SW_BAND_DFS ? "DFS" : (s->is_ble ? "BLE" : "Wi-Fi"),
+			     sw_band_name(s->band),
 			     s->freq_mhz, s->channel, s->rssi_dbm, s->rssi_max,
 			     s->hits, age_s, dur_s,
 			     sw_cat_name(s->cat), sw_tier_name(s->tier), s->weight,
@@ -1614,7 +1842,8 @@ void sw_json_alerts(struct sw_engine *e, struct sw_sb *sb, uint64_t since_seq)
 			     "\"category\":\"%s\",\"tier\":\"%s\",\"weight\":%d,\"score\":%d,"
 			     "\"rule_id\":",
 			     (unsigned long long)a->seq, (unsigned long long)a->ts_ms,
-			     mac, a->is_ble ? "BLE" : "Wi-Fi", sw_band_name(a->band),
+			     mac, a->band == SW_BAND_DFS ? "DFS" : (a->is_ble ? "BLE" : "Wi-Fi"),
+			     sw_band_name(a->band),
 			     a->freq_mhz, a->rssi_dbm,
 			     sw_cat_name(a->cat), sw_tier_name(a->tier), a->weight, a->score_after);
 		sw_sb_put_json_str(sb, a->rule_id);
@@ -1668,6 +1897,53 @@ void sw_json_rules(struct sw_engine *e, struct sw_sb *sb)
 		sw_sb_put_json_str(sb, val);
 		sw_sb_puts(sb, ",\"note\":");
 		sw_sb_put_json_str(sb, a->note);
+		sw_sb_puts(sb, "}");
+	}
+	sw_sb_puts(sb, "]}");
+	pthread_mutex_unlock(&e->lock);
+}
+
+void sw_json_dfs(struct sw_engine *e, struct sw_sb *sb, uint64_t since_seq)
+{
+	pthread_mutex_lock(&e->lock);
+	int dc = atomic_load(&e->dfs_connected);
+	int dfreq = atomic_load(&e->dfs_freq_mhz);
+	int dtfreq = atomic_load(&e->dfs_target_freq_mhz);
+	int drssi = atomic_load(&e->dfs_rssi_dbm);
+	unsigned int dhops = atomic_load(&e->dfs_hops);
+
+	sw_sb_printf(sb,
+		     "{\"connected\":%s,\"freq_mhz\":%d,\"target_freq_mhz\":%d,"
+		     "\"rssi_dbm\":%d,\"hops\":%u,"
+		     "\"pulses\":%llu,\"radar_events\":%llu,\"test_pulses\":%llu,\"events\":[",
+		     dc ? "true" : "false", dfreq, dtfreq, drssi, dhops,
+		     (unsigned long long)e->st.dfs_pulses,
+		     (unsigned long long)e->st.dfs_radar_events,
+		     (unsigned long long)e->st.dfs_test_pulses);
+
+	int start = (e->dfs_head - e->dfs_count + SW_MAX_DFS_EVENTS) % SW_MAX_DFS_EVENTS;
+	int first = 1;
+
+	for (int k = 0; k < e->dfs_count; k++) {
+		const struct sw_dfs_event *ev = &e->dfs_events[(start + k) % SW_MAX_DFS_EVENTS];
+
+		if (ev->seq <= since_seq)
+			continue;
+		if (!first)
+			sw_sb_puts(sb, ",");
+		first = 0;
+		sw_sb_printf(sb,
+			     "{\"seq\":%llu,\"ts_ms\":%llu,\"freq_mhz\":%u,\"channel\":%u,"
+			     "\"rssi\":%d,\"w0\":\"0x%08x\",\"w1\":\"0x%08x\","
+			     "\"pri_us\":%u,\"width_raw\":%u,\"power_raw\":%u,"
+			     "\"pulse_count\":%u,\"is_radar\":%s,\"is_test\":%s,\"kind\":",
+			     (unsigned long long)ev->seq, (unsigned long long)ev->ts_ms,
+			     ev->freq_mhz, ev->channel, ev->rssi_dbm,
+			     ev->w0, ev->w1, ev->pri_us, ev->width_raw, ev->power_raw,
+			     ev->pulse_count,
+			     ev->is_radar ? "true" : "false",
+			     ev->is_test ? "true" : "false");
+		sw_sb_put_json_str(sb, ev->kind);
 		sw_sb_puts(sb, "}");
 	}
 	sw_sb_puts(sb, "]}");
