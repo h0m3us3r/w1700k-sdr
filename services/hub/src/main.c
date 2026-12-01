@@ -1984,7 +1984,7 @@ static int usage(void)
 		"usage: w1700k-hubd [--listen ADDRESS] [--port N] [--state FILE] [--status FILE] [--port-file FILE]\n"
 		"       [--sniffer-script PATH] [--sniffer-run DIR] [--sniffer-port N]\n"
 		"       [--sigwatch-script PATH] [--sigwatch-run DIR] [--sigwatch-port N]\n"
-		"       [--gpsview-script PATH] [--gpsview-run DIR] [--gpsview-port N] [--gpsview-raw-port N]\n"
+		"       [--gps-script PATH] [--gpsview-script PATH] [--gpsview-run DIR] [--gpsview-port N] [--gpsview-raw-port N]\n"
 		"       [--elrs-script PATH] [--elrs-run DIR] [--elrs-port N]\n"
 		"       [--esb-script PATH] [--esb-run DIR] [--esb-pcap-port N] [--esb-http-port N]\n"
 		"       [--esb-video-script PATH] [--esb-video-run DIR] [--esb-video-port N]\n"
