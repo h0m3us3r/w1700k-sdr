@@ -27,6 +27,7 @@ struct sw_client {
 	int fd;
 	int is_sse;
 	uint64_t last_seq;
+	uint64_t last_ms;
 	char req[REQ_BUF_SZ];
 	size_t req_len;
 	uint8_t *resp_heap;
@@ -63,8 +64,10 @@ static void send_resp(struct sw_client *c, int code, const char *status, const c
 			    "Connection: close\r\n\r\n",
 			    code, status, ctype, blen);
 
-	if (hlen < 0)
+	if (hlen < 0 || (size_t)hlen >= sizeof(hdr)) {
+		client_close(c);
 		return;
+	}
 	uint8_t *buf = malloc((size_t)hlen + blen);
 
 	if (!buf) {
@@ -355,7 +358,11 @@ static void handle_request(struct sw_engine *e, const struct sw_http_cfg *cfg,
 			"Cache-Control: no-cache\r\n"
 			"Connection: keep-alive\r\n\r\n";
 
-		(void)send(c->fd, sse_hdr, sizeof(sse_hdr) - 1, MSG_NOSIGNAL);
+		ssize_t sw = send(c->fd, sse_hdr, sizeof(sse_hdr) - 1, MSG_NOSIGNAL);
+		if (sw != (ssize_t)(sizeof(sse_hdr) - 1)) {
+			client_close(c);
+			return;
+		}
 		c->is_sse = 1;
 		pthread_mutex_lock(&e->lock);
 		c->last_seq = e->alert_seq;
@@ -387,7 +394,8 @@ static void sse_push_updates(struct sw_engine *e, const struct sw_http_cfg *cfg,
 				continue;
 			ssize_t w = send(clients[i].fd, sb.buf, sb.len, MSG_NOSIGNAL);
 
-			if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+			if ((w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) ||
+			    (w >= 0 && (size_t)w != sb.len))
 				client_close(&clients[i]);
 		}
 	}
@@ -408,9 +416,10 @@ static void sse_push_updates(struct sw_engine *e, const struct sw_http_cfg *cfg,
 		sw_sb_puts(&sb, "\n\n");
 		ssize_t w = send(clients[i].fd, sb.buf, sb.len, MSG_NOSIGNAL);
 
-		if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+		if ((w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) ||
+		    (w >= 0 && (size_t)w != sb.len))
 			client_close(&clients[i]);
-		else
+		else if (w > 0)
 			clients[i].last_seq = cur_seq;
 	}
 }
@@ -488,6 +497,7 @@ int sw_http_run(struct sw_engine *e, const struct sw_http_cfg *cfg, atomic_int *
 					for (int i = 0; i < HTTP_MAX_CLIENTS; i++) {
 						if (clients[i].fd < 0) {
 							clients[i].fd = cfd;
+							clients[i].last_ms = sw_now_ms();
 							placed = 1;
 							break;
 						}
@@ -532,8 +542,15 @@ int sw_http_run(struct sw_engine *e, const struct sw_http_cfg *cfg, atomic_int *
 
 						if (!cl)
 							cl = strstr(c->req, "content-length:");
-						if (cl && cl < hdr_end)
-							clen = (size_t)strtoul(cl + 15, NULL, 10);
+						if (cl && cl < hdr_end) {
+							errno = 0;
+							unsigned long v = strtoul(cl + 15, NULL, 10);
+							if (errno == ERANGE || v > sizeof(c->req) - 1 - hdr_sz) {
+								send_resp(c, 413, "Payload Too Large", "text/plain", "too large\n", 10, 1);
+								continue;
+							}
+							clen = (size_t)v;
+						}
 						if (c->req_len >= hdr_sz + clen)
 							handle_request(e, cfg, c, work_buf, RESP_BUF_SZ, sse_cnt);
 					} else if (c->req_len >= sizeof(c->req) - 1) {
@@ -558,6 +575,11 @@ int sw_http_run(struct sw_engine *e, const struct sw_http_cfg *cfg, atomic_int *
 		}
 
 		uint64_t now = sw_now_ms();
+		for (int i = 0; i < HTTP_MAX_CLIENTS; i++) {
+			if (clients[i].fd >= 0 && !clients[i].is_sse &&
+			    now - clients[i].last_ms > 5000u)
+				client_close(&clients[i]);
+		}
 		int do_status = (now - last_tick_ms >= (sse_cnt > 0 ? 1000u : 2000u));
 
 		if (do_status) {
