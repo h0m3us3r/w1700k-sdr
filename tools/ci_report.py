@@ -1,13 +1,17 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
-"""Put what `make check` did on a GitHub run's own page, where it is read without opening a log.
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
+"""Put what `uv run build.py check` did on a GitHub run's own page, where it is read without opening a log.
 
     tools/ci_report.py LOG [REPORT]
 
-Run by the workflow after `make check`, whether that passed or failed. LOG is what it printed;
+Run by the workflow after `uv run build.py check`, whether that passed or failed. LOG is what it printed;
 REPORT is the record tools/test_report.py leaves (default tests/build/report.json).
 
-GitHub lists a run by its jobs and their steps, and `make check` is one step: it shows no tests.
+GitHub lists a run by its jobs and their steps, and `uv run build.py check` is one step: it shows no tests.
 This says what they did, in three places. Its own output, which is the step's log on the job's
 page: the count, a line for each test module, every skipped test with its reason (they are the
 tests that did not run there) and every failed test with the end of what it said. The run's
@@ -68,7 +72,7 @@ def annotations(report, log):
     """The lines that make the annotations."""
     if report is None:
         tail = '\n'.join(log.splitlines()[-LOG_LINES:]) or 'the run printed nothing'
-        return [f'::error title={value("make check left no record of its tests")}::{data(tail)}']
+        return [f'::error title={value("build.py check left no record of its tests")}::{data(tail)}']
     tests = named(report, BAD)
     lines = [f'::{"error" if tests else "notice"} title={value(report.get("host", "tests"))}::{data(counted(report))}']
     lines += [f'::error title={value(name)}::{data(name + chr(10) + (detail[-DETAIL_MOST:] or "failed"))}'
@@ -82,7 +86,7 @@ def annotations(report, log):
 def plain(report, log):
     """The step's own log: the same as the summary, as text."""
     if report is None:
-        return ['make check left no record of its tests; the end of what it printed:', '',
+        return ['build.py check left no record of its tests; the end of what it printed:', '',
                 *log.splitlines()[-LOG_LINES:]]
     lines = [f'{counted(report)}   ({report.get("host", "")})', '']
     modules = report.get('modules', [])
@@ -108,7 +112,7 @@ def summary(report, log):
     """The run's summary page, in Markdown."""
     if report is None:
         tail = '\n'.join(log.splitlines()[-LOG_LINES:])
-        return f'### make check left no record of its tests\n\n```\n{tail}\n```\n'
+        return f'### build.py check left no record of its tests\n\n```\n{tail}\n```\n'
     parts = [f'### {counted(report)}\n', f'{report.get("host", "")}\n']
     for name, detail in named(report, BAD):
         parts.append(f'<details open><summary>failed: <code>{name}</code></summary>\n\n'

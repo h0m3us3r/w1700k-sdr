@@ -1,0 +1,178 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Wideband SDR UDP IQ stream control on the unit (launchable from the Control Hub or CLI).
+#
+#   w1700k-sdr run       what init runs (inittab): w1700k-sdrd in the foreground, or a wait
+#   w1700k-sdr start     stop all on-unit sniffers and start wideband SDR IQ streaming
+#   w1700k-sdr stop      stop w1700k-sdrd and any running mt7996-stream, freeing the radio
+#   w1700k-sdr status    what it is doing, as JSON; exit status 0 when streaming
+#   w1700k-sdr args      print the command line `run` would use
+set -u
+CONF=${W1700K_SDR_CONF:-/etc/w1700k/sdr.conf}
+NETWORK=${W1700K_NETWORK_CONF:-/etc/w1700k/network.conf}
+RUN=${W1700K_SDR_RUN:-/run/w1700k-sdr}
+DEV=${W1700K_DEVICE:-/dev/w1700k-sdr}
+STATE=${W1700K_STATE:-/tmp/w1700k-state.json}
+SNIFFER=${W1700K_SNIFFER:-/usr/sbin/w1700k-sniffer}
+SNIFFER_RUN=${W1700K_SNIFFER_RUN:-/run/w1700k-sniffer}
+ELRS=${W1700K_ELRS:-/usr/sbin/w1700k-elrs}
+ESB=${W1700K_ESB:-/usr/sbin/w1700k-esb}
+DRONEID=${W1700K_DRONEID:-/usr/sbin/w1700k-droneid}
+SPECTRUM=${W1700K_SPECTRUM:-/usr/sbin/w1700k-spectrum}
+TX=${W1700K_TX:-/usr/sbin/w1700k-tx}
+STREAM_BIN=${W1700K_STREAM_BIN:-/usr/sbin/mt7996-stream}
+HOLD=$RUN/hold
+OVERRIDE=$RUN/override.conf
+DAEMON=w1700k-sdrd
+
+say() { echo "w1700k-sdr: $*" >&2; }
+die() { say "$*"; exit 1; }
+
+settings() {
+	[ -r "$CONF" ] && . "$CONF"
+	[ -r "$NETWORK" ] && . "$NETWORK"
+	[ -r "$OVERRIDE" ] && . "$OVERRIDE"
+	src_ip=${EXPORT_ADDRESS:-10.77.0.1/24}
+	src_ip=${src_ip%/*}
+	iface=${EXPORT_IF:-eth1}
+}
+
+arguments() {
+	settings
+	printf '%s\n' --device "$DEV" --load "$SNIFFER" --eeprom "$SNIFFER_RUN/eeprom.bin" \
+		--stream-bin "$STREAM_BIN" --iface "$iface" --src-ip "$src_ip" \
+		--dst-ip "${SDR_DST_IP:-10.77.0.10}" --port "${SDR_PORT:-7700}" \
+		--ports "${SDR_PORTS:-8}" --band "${SDR_BAND:-1}" --rate "${SDR_RATE:-160}" \
+		--packing "${SDR_PACKING:-auto}" --gain "${SDR_GAIN:-auto}" \
+		--status "$RUN/status.json" --state "$STATE" --hold "$HOLD"
+	[ -z "${SDR_LO:-}" ] || printf '%s\n' --lo "$SDR_LO"
+	[ -z "${SDR_FILTER:-}" ] || printf '%s\n' --filter "$SDR_FILTER"
+	[ -z "${SDR_DST_MAC:-}" ] || printf '%s\n' --dst-mac "$SDR_DST_MAC"
+	[ -z "${SDR_PIECE:-}" ] || printf '%s\n' --piece "$SDR_PIECE"
+	if [ -n "${SDR_EXTRA:-}" ]; then
+		set -f
+		# shellcheck disable=SC2086  # SDR_EXTRA is words
+		printf '%s\n' $SDR_EXTRA
+		set +f
+	fi
+}
+
+running() { pidof "$DAEMON" > /dev/null 2>&1 || pidof mt7996-stream > /dev/null 2>&1; }
+
+radio_busy_other() {
+	pidof w1700k-sniffd w1700k-elrsd w1700k-esbd w1700k-droneidd w1700k-specd w1700k-txd mt7996-download mt7996-stream > /dev/null 2>&1 && return 0
+	if [ -r "$STATE" ]; then
+		grep -q '"session"[[:space:]]*:[[:space:]]*"tx"' "$STATE" 2>/dev/null && return 0
+	fi
+	return 1
+}
+
+run() {
+	settings
+	mkdir -p "$RUN"
+	if [ -e "$HOLD" ] || { [ "${SDR_ENABLE:-0}" != 1 ] && [ ! -e "$RUN/wanted" ]; }; then
+		exec sleep 5
+	fi
+	if radio_busy_other; then
+		say "radio is held by an on-unit sniffer; waiting"
+		exec sleep 5
+	fi
+	[ -c "$DEV" ] || { say "no $DEV: the radio driver is not loaded"; exec sleep 30; }
+	set --
+	while IFS= read -r argument; do
+		set -- "$@" "$argument"
+	done <<LIST
+$(arguments)
+LIST
+	exec "$DAEMON" "$@"
+}
+
+stop() {
+	mkdir -p "$RUN"
+	: > "$HOLD"
+	rm -f "$RUN/wanted"
+	n=0
+	while pids=$(pidof "$DAEMON"); do
+		if [ "$n" -eq 0 ] || [ "$n" -eq 30 ] || [ "$n" -eq 60 ]; then
+			kill -TERM $pids 2>/dev/null || true
+		elif [ "$n" -ge 100 ]; then
+			kill -KILL $pids 2>/dev/null || true
+		fi
+		[ "$n" -lt 140 ] || die "$DAEMON does not end"
+		sleep 0.1
+		n=$((n + 1))
+	done
+	n=0
+	while pids=$(pidof mt7996-stream); do
+		if [ "$n" -eq 0 ] || [ "$n" -eq 20 ] || [ "$n" -eq 40 ]; then
+			kill -INT $pids 2>/dev/null || true
+		elif [ "$n" -ge 80 ]; then
+			kill -KILL $pids 2>/dev/null || true
+		fi
+		[ "$n" -lt 100 ] || die "mt7996-stream does not end"
+		sleep 0.1
+		n=$((n + 1))
+	done
+	rm -f "$RUN/status.json"
+	if grep -q '"session"[[:space:]]*:[[:space:]]*"sdr"' "$STATE" 2>/dev/null || \
+	   grep -q '"packing"[[:space:]]*:[[:space:]]*"' "$STATE" 2>/dev/null; then
+		rm -f "$STATE"
+	fi
+	return 0
+}
+
+start() {
+	if [ -x "$SNIFFER" ]; then
+		"$SNIFFER" stop || die "could not stop $SNIFFER"
+	fi
+	if [ -x "$ELRS" ]; then
+		"$ELRS" stop || die "could not stop $ELRS"
+	fi
+	if [ -x "$ESB" ]; then
+		"$ESB" stop || die "could not stop $ESB"
+	fi
+	if [ -x "$DRONEID" ]; then
+		"$DRONEID" stop || die "could not stop $DRONEID"
+	fi
+	if [ -x "$SPECTRUM" ]; then
+		"$SPECTRUM" stop || die "could not stop $SPECTRUM"
+	fi
+	if [ -x "$TX" ]; then
+		"$TX" stop || die "could not stop $TX"
+	fi
+	# Stop any previous SDR stream before starting with (possibly updated) settings.
+	if running; then
+		stop || die "could not restart previous SDR stream"
+	fi
+	mkdir -p "$RUN"
+	: > "$RUN/wanted"
+	rm -f "$HOLD"
+}
+
+status() {
+	if running && [ -r "$RUN/status.json" ]; then
+		cat "$RUN/status.json"
+		grep -q '"state":"streaming"' "$RUN/status.json"
+	elif pidof mt7996-stream > /dev/null 2>&1; then
+		echo '{"state":"streaming","external":true}'
+		return 0
+	elif [ -e "$HOLD" ]; then
+		echo '{"state":"stopped"}'
+		return 1
+	else
+		echo '{"state":"not running"}'
+		return 1
+	fi
+}
+
+case ${1:-} in
+run) run ;;
+start) start ;;
+stop) stop ;;
+status) status ;;
+args) arguments ;;
+*)
+	echo "usage: w1700k-sdr run|start|stop|status|args" >&2
+	exit 2
+	;;
+esac

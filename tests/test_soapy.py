@@ -3,6 +3,7 @@
 fed by a fake export over loopback, and the fake controller of the spectrum server's tests standing
 in for `w1700k serve`. What the device says of the receiver, which requests its setters make, and
 that the samples come in order, bit for bit, with times that account for every one lost."""
+import host_build
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -53,10 +55,7 @@ class SoapyTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        for directory in (STREAM, SOAPY):
-            result = subprocess.run(["make", "-C", directory], capture_output=True, text=True)
-            if result.returncode:
-                raise AssertionError("build failed:\n" + result.stdout + result.stderr)
+        host_build.build("stream", "soapy")
         cls.tmp = tempfile.mkdtemp()
         cls.tool = os.path.join(cls.tmp, "soapy_check")
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
@@ -362,6 +361,91 @@ class SoapyTest(unittest.TestCase):
                 self.assertIn(says, line["error"])
                 self.assertFalse(os.path.exists(mark), "nothing of it ran")
                 self.assertFalse(os.path.exists(self.log), "and nothing else was started for it")
+
+    def test_full_duplex_tx_streams_over_tcp_with_loopback_default(self):
+        """With tx_host=, channel 0 TX exposes CS8/CS16/CF32, defaults strictly to loopback
+        (ePA OFF), sends JSON config/stop to :7702 and raw IQ bytes to :7701."""
+        ctl_cmds = []
+        iq_bytes = bytearray()
+        stop_ev = threading.Event()
+
+        ctl_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        ctl_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        ctl_srv.bind(("127.0.0.1", 0))
+        ctl_port = ctl_srv.getsockname()[1]
+        ctl_srv.listen(4)
+        ctl_srv.settimeout(0.1)
+
+        iq_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        iq_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        iq_srv.bind(("127.0.0.1", 0))
+        iq_port = iq_srv.getsockname()[1]
+        iq_srv.listen(4)
+        iq_srv.settimeout(0.1)
+
+        def run_ctl():
+            while not stop_ev.is_set():
+                try:
+                    c, _ = ctl_srv.accept()
+                except socket.timeout:
+                    continue
+                with c:
+                    data = c.recv(4096).decode("utf-8", "replace")
+                    for ln in data.splitlines():
+                        if ln.strip():
+                            ctl_cmds.append(json.loads(ln))
+                            c.sendall(b'{"ok":true}\n')
+
+        def run_iq():
+            while not stop_ev.is_set():
+                try:
+                    c, _ = iq_srv.accept()
+                except socket.timeout:
+                    continue
+                with c:
+                    while True:
+                        chunk = c.recv(8192)
+                        if not chunk:
+                            break
+                        iq_bytes.extend(chunk)
+
+        t1 = threading.Thread(target=run_ctl, daemon=True)
+        t2 = threading.Thread(target=run_iq, daemon=True)
+        t1.start()
+        t2.start()
+        try:
+            more = ",tx_host=127.0.0.1,tx_port=%d,tx_ctl_port=%d" % (iq_port, ctl_port)
+            lines, err = self.run_tool(
+                self.args(more=more),
+                "tx_state",
+                "tx_freq=5180000000",
+                "tx_rate=5000000",
+                "tx_gain=-3.5",
+                "tx_state",
+                "write:CS16:1024",
+            )
+            self.assertEqual(err, "")
+            self.assertEqual(lines[0]["tx_channels"], 1)
+            self.assertTrue(lines[0]["full_duplex"])
+            self.assertEqual(lines[0]["formats"], ["CS8", "CS16", "CF32"])
+            self.assertEqual(lines[4]["antenna"], "5G")
+            self.assertEqual(lines[4]["freq"], 5180e6)
+            self.assertEqual(lines[4]["rate"], 5e6)
+            self.assertAlmostEqual(lines[4]["gain"], -3.5)
+            self.assertEqual((lines[5]["activated"], lines[5]["written"]), (True, 1024))
+            self.assertEqual(len(iq_bytes), 1024 * 4)
+            self.assertGreaterEqual(len(ctl_cmds), 2)
+            self.assertEqual(ctl_cmds[0]["cmd"], "config")
+            self.assertEqual(ctl_cmds[0]["mode"], "loopback")
+            self.assertEqual(ctl_cmds[0]["band"], 1)
+            self.assertEqual(ctl_cmds[0]["format"], "cs16")
+            self.assertEqual(ctl_cmds[-1]["cmd"], "stop")
+        finally:
+            stop_ev.set()
+            t1.join(timeout=2)
+            t2.join(timeout=2)
+            ctl_srv.close()
+            iq_srv.close()
 
 
 if __name__ == "__main__":

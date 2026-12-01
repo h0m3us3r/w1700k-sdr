@@ -1,0 +1,117 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The W1700K GNSS / GPS Viewer & RTCM3 control service lifecycle script, on the unit.
+#
+#   w1700k-gpsview run       what init runs (inittab): w1700k-gpsd in the foreground, or a wait
+#   w1700k-gpsview start     launch w1700k-gpsd (does not stop radio services)
+#   w1700k-gpsview stop      stop w1700k-gpsd cleanly (restoring WAAS ON & RTCM3 OFF on AG3352)
+#   w1700k-gpsview status    what it is doing, as JSON; exit status 0 when running
+#   w1700k-gpsview args      print the command line `run` would use
+set -u
+CONF=${W1700K_GPSVIEW_CONF:-/etc/w1700k/gpsview.conf}
+NETWORK=${W1700K_NETWORK_CONF:-/etc/w1700k/network.conf}
+RUN=${W1700K_GPSVIEW_RUN:-/run/w1700k-gpsview}
+HOLD=$RUN/hold
+DAEMON=w1700k-gpsd
+
+say() { echo "w1700k-gpsview: $*" >&2; }
+die() { say "$*"; exit 1; }
+
+settings() {
+	[ -r "$CONF" ] && . "$CONF"
+	[ -r "$NETWORK" ] && . "$NETWORK"
+	listen=${GPSVIEW_LISTEN:-}
+	[ -n "$listen" ] || listen=${EXPORT_ADDRESS:-10.77.0.1/24}
+	listen=${listen%/*}
+	port=${GPSVIEW_PORT:-57019}
+	raw_port=${GPSVIEW_RAW_PORT:-57020}
+	nmea_port=${GPSVIEW_NMEA_PORT:-57021}
+	dev=${GPSVIEW_DEV:-/dev/ttyS2}
+	baud=${GPSVIEW_BAUD:-921600}
+	mode=${GPSVIEW_MODE:-waas}
+	rate_ms=${GPSVIEW_RATE_MS:-1000}
+}
+
+arguments() {
+	settings
+	printf '%s\n' \
+		--listen "$listen" \
+		--port "$port" \
+		--raw-port "$raw_port" \
+		--nmea-port "$nmea_port" \
+		--device "$dev" \
+		--baud "$baud" \
+		--mode "$mode" \
+		--rate-ms "$rate_ms" \
+		--status "$RUN/status.json"
+	if [ -n "${GPSVIEW_EXTRA:-}" ]; then
+		set -f
+		# shellcheck disable=SC2086
+		printf '%s\n' $GPSVIEW_EXTRA
+		set +f
+	fi
+}
+
+running() { pidof "$DAEMON" > /dev/null 2>&1; }
+
+run() {
+	settings
+	mkdir -p "$RUN"
+	if [ -e "$HOLD" ] || { [ "${GPSVIEW_ENABLE:-0}" != 1 ] && [ ! -e "$RUN/wanted" ]; }; then
+		exec sleep 5
+	fi
+	set --
+	while IFS= read -r argument; do
+		set -- "$@" "$argument"
+	done <<LIST
+$(arguments)
+LIST
+	exec "$DAEMON" "$@"
+}
+
+stop() {
+	mkdir -p "$RUN"
+	: > "$HOLD"
+	rm -f "$RUN/wanted"
+	n=0
+	while pids=$(pidof "$DAEMON"); do
+		if [ "$n" -eq 0 ] || [ "$n" -eq 25 ]; then
+			kill -TERM $pids 2>/dev/null || true
+		elif [ "$n" -ge 50 ]; then
+			kill -KILL $pids 2>/dev/null || true
+		fi
+		[ "$n" -lt 80 ] || die "$DAEMON does not end"
+		sleep 0.1
+		n=$((n + 1))
+	done
+	rm -f "$RUN/status.json"
+	return 0
+}
+
+start() {
+	mkdir -p "$RUN"
+	: > "$RUN/wanted"
+	rm -f "$HOLD"
+}
+
+status() {
+	if running && [ -r "$RUN/status.json" ]; then
+		cat "$RUN/status.json"
+		return 0
+	elif [ -e "$HOLD" ]; then
+		echo '{"state":"stopped"}'
+		return 1
+	else
+		echo '{"state":"not running"}'
+		return 1
+	fi
+}
+
+case ${1:-} in
+	run)    run ;;
+	start)  start ;;
+	stop)   stop ;;
+	status) status ;;
+	args)   arguments ;;
+	*)      die "usage: w1700k-gpsview run|start|stop|status|args" ;;
+esac

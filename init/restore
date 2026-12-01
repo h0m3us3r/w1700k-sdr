@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "pyserial>=3.5",
+# ]
+# ///
 """Return an installed unit to its stock operating state from its backup.
 
     init/restore                       # the backup init/install took of the connected unit
@@ -13,7 +19,7 @@ The restorer receives the backup, compares it with the NAND block by block, and
 rewrites only the blocks that differ, through the vendor bad-block tables; the
 unit then boots its stock firmware. The unit must be the backup's, and the
 vendor boot stages and calibration (never written) must still match it. Run
-`make` first. See init/README.md.
+`make` first. See docs/quickstart.md.
 """
 import argparse
 from pathlib import Path

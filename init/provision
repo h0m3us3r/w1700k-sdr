@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "pyserial>=3.5",
+# ]
+# ///
 """Build a unit's own root filesystem: the built root plus its SSH keys.
 
 init/install and init/flash do this themselves. Run it directly to set up a

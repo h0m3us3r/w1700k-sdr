@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Our firmware set built by `make -C firmware`, described by its firmware.json: the ROM patch, the
+"""Our firmware set built by `uv run build.py firmware`, described by its firmware.json: the ROM patch, the
 WM, the DSP image and the WA, in download order, and the ROM they are written for."""
 import hashlib
 import json
@@ -25,7 +25,7 @@ class Image:
     def data(self):
         data = self.path.read_bytes()
         if len(data) != self.size or hashlib.sha256(data).hexdigest() != self.sha256:
-            raise FirmwareError(f'{self.path} does not match firmware.json; rebuild with make -C firmware')
+            raise FirmwareError(f'{self.path} does not match firmware.json; rebuild with uv run build.py firmware')
         return data
 
 
@@ -57,7 +57,7 @@ def _image(entry, directory):
 def parse(manifest, directory):
     """A Firmware from a decoded firmware.json whose files live in `directory`."""
     if not isinstance(manifest, dict) or manifest.get('schema') != SCHEMA:
-        raise FirmwareError(f'firmware.json: expected schema {SCHEMA}; rebuild with make -C firmware')
+        raise FirmwareError(f'firmware.json: expected schema {SCHEMA}; rebuild with uv run build.py firmware')
     directory = Path(directory)
     try:
         containers = tuple(_image(e, directory) for e in manifest['containers'])
@@ -82,7 +82,7 @@ def _rom(entry):
 def load(directory):
     path = Path(directory) / 'firmware.json'
     if not path.is_file():
-        raise FirmwareError(f'{path} not found; build the firmware with make -C firmware')
+        raise FirmwareError(f'{path} not found; build the firmware with uv run build.py firmware')
     try:
         manifest = json.loads(path.read_text())
     except ValueError as exc:

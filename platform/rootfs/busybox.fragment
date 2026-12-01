@@ -3,7 +3,16 @@
 # CONFIG_HTTPD is not set
 # CONFIG_FTPD is not set
 # CONFIG_TFTPD is not set
-# CONFIG_UDHCPD is not set
+# DHCP for the IQ export port (w1700k-dhcp): leases only, served in the foreground under init.
+CONFIG_UDHCPD=y
+CONFIG_FEATURE_UDHCPD_WRITE_LEASES_EARLY=y
+# CONFIG_FEATURE_UDHCPD_BASE_IP_ON_MAC is not set
+# CONFIG_DHCPRELAY is not set
+# CONFIG_DUMPLEASES is not set
+CONFIG_DHCPD_LEASES_FILE="/run/w1700k-dhcp/leases"
+# What w1700k-sniffer and w1700k-dhcp use beyond the defaults.
+CONFIG_SHA256SUM=y
+CONFIG_PIDOF=y
 # CONFIG_UDHCPC is not set
 # CONFIG_CROND is not set
 # CONFIG_INETD is not set

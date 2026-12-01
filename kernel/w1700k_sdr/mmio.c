@@ -207,3 +207,49 @@ int sdr_mmio_read32_held(const struct sdr_mmio *io, u32 address, u32 *out)
 	*out = io->ops->read32(io->ctx, map.bar);
 	return 0;
 }
+
+static void sdr_select_cached(const struct sdr_mmio *io, struct sdr_mmio_cache *cache,
+			      const struct sdr_mapping *map)
+{
+	if (!map->remap_reg)
+		return;
+	if (cache && cache->valid &&
+	    cache->remap_reg == map->remap_reg &&
+	    cache->remap_value == map->remap_value)
+		return;
+	sdr_select(io, map);
+	if (cache) {
+		cache->remap_reg = map->remap_reg;
+		cache->remap_value = map->remap_value;
+		cache->valid = true;
+	}
+}
+
+int sdr_mmio_write32_cached(const struct sdr_mmio *io, struct sdr_mmio_cache *cache,
+			    u32 address, u32 value)
+{
+	struct sdr_mapping map;
+	int ret = sdr_map_word(io, address, &map);
+
+	if (ret)
+		return ret;
+	sdr_select_cached(io, cache, &map);
+	io->ops->write32(io->ctx, map.bar, value);
+	return 0;
+}
+
+int sdr_mmio_read32_cached(const struct sdr_mmio *io, struct sdr_mmio_cache *cache,
+			   u32 address, u32 *out)
+{
+	struct sdr_mapping map;
+	int ret;
+
+	if (!out)
+		return -EINVAL;
+	ret = sdr_map_word(io, address, &map);
+	if (ret)
+		return ret;
+	sdr_select_cached(io, cache, &map);
+	*out = io->ops->read32(io->ctx, map.bar);
+	return 0;
+}

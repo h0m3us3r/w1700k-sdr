@@ -1,12 +1,56 @@
-# Build outputs, downloads and prepared sources (platform/build/, firmware/build/, ...).
+# Build outputs, cross-toolchain, downloads and prepared sources
+# (platform/build/, firmware/build/, kernel/w1700k_sdr/build/, host/*/build/, ...).
 **/build/
+**/out/
+build.py.lock
+**/node_modules/
+**/.angular/
+services/esb-video/web/dist/
+services/esb-video/bin/
+*.test
+
+# Python / uv tooling and test caches.
 __pycache__/
 *.py[cod]
 **/.venv*/
-/.vscode/
+.uv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.coverage
 
-# Per-unit data never belongs in the repository: NAND backups, calibration,
-# keys and captures live under ~/.local/share/w1700k/ (see init/README.md).
+# C/C++, Kbuild, compiler/clangd caches, and crash dumps outside build/.
+*.o
+*.d
+*.cmd
+.*.cmd
+*.ko
+*.mod
+!go.mod
+*.mod.c
+*.a
+*.so
+*.elf
+Module.symvers
+modules.order
+.tmp_versions/
+compile_commands.json
+.cache/
+core
+core.*
+vgcore.*
+
+# Editors and OS metadata.
+/.vscode/
+.idea/
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Per-unit data, captures, and logs never belong in the repository: NAND backups,
+# calibration, keys and captures live under ~/.local/share/w1700k/.
 *.pem
 *.key
 nand.bin
@@ -14,3 +58,14 @@ nand-raw.bin
 nand-raw.json
 eeprom.bin
 /captures/
+*.pcap
+*.pcapng
+*.cf32
+*.cs16
+*.cu8
+*.iq
+*.jsonl
+*.log
+/.ssh/
+id_ed25519
+id_ed25519*

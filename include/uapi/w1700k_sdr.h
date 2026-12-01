@@ -22,6 +22,7 @@
 #define W1700K_SDR_CAP_STREAM_RX (1U << 6)
 #define W1700K_SDR_CAP_CTL (1U << 7)
 #define W1700K_SDR_CAP_LED (1U << 8)
+#define W1700K_SDR_CAP_STREAM_TX (1U << 9)
 
 /* Static identity, served without touching the device. */
 struct w1700k_sdr_info {
@@ -276,4 +277,27 @@ struct w1700k_sdr_led {
 	__u8 red, green, blue, white;
 };
 #define W1700K_SDR_LED _IOW('Q', 0x21, struct w1700k_sdr_led)
+
+/*
+ * STREAM_TX (W1700K_SDR_CAP_STREAM_TX): submit a host->MT7996 DMA payload over
+ * the bound WFDMA0 TX17 (SDR_DMA_WM_TX) ring in chunks of up to 4096 bytes.
+ * Requires an active download session (rings bound and WFDMA enabled). The
+ * firmware's WM TX bridge drains incoming MCU_DMA0 RX0 frames into the target
+ * DSP core's DTCM ring via MEM_DMA.
+ */
+#define W1700K_SDR_STREAM_TX_MAX (1024U * 1024U)
+#define W1700K_SDR_STREAM_TX_CHUNK_MAX 4096U
+#define W1700K_SDR_STREAM_TX_FLAGS 0x0U
+struct w1700k_sdr_stream_tx {
+	__aligned_u64 data;	/* in: user pointer to payload bytes */
+	__u32 bytes;		/* in: total bytes (1..W1700K_SDR_STREAM_TX_MAX) */
+	__u32 chunk_bytes;	/* in: bytes per descriptor (0 = 4096, 1..4096) */
+	__u32 timeout_ms;	/* in: 1..10000 */
+	__u32 flags;		/* in: 0 (no flags defined) */
+	__u32 submitted;	/* out: descriptors submitted to WFDMA0 TX17 */
+	__u32 completed;	/* out: descriptors reaped */
+	__u32 bytes_sent;	/* out: payload bytes transferred */
+	__s32 result;		/* out: 0 or negative errno */
+};
+#define W1700K_SDR_STREAM_TX _IOWR('Q', 0x22, struct w1700k_sdr_stream_tx)
 #endif

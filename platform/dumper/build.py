@@ -1,5 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Build the write-free NAND dumper that backs up a unit before installation.
 
     platform/dumper/build.py      -> platform/build/images/w1700k-dumper.itb

@@ -47,6 +47,10 @@ for _ in range(50):
 SILENT = "import sys\nsys.stdin.buffer.read()\n"
 OTHER = "import sys, time\nfor _ in range(40):\n    sys.stdout.buffer.write(bytes(range(128, 200)) + b'\\n'); sys.stdout.buffer.flush(); time.sleep(0.05)\n"
 REFUSED = "import sys\nsys.stderr.write('w1700k-gps: the receiver is switched off: nothing would be heard (w1700k-gps on)\\n'); sys.exit(1)\n"
+# what the unit's link says when the 802.11 sniffer is reading the receiver (kernel/w1700k_sdr/port_link.c)
+TAKEN = ("import sys\nsys.stderr.write('w1700k-port-link: /dev/ttyS2 is being read by another program on the unit, and a port "
+         "has one reader (the 802.11 sniffer reads the GPS receiver\\'s unless SNIFFER_GPS=0 in /etc/w1700k/sniffer.conf)\\n')\n"
+         "sys.exit(1)\n")
 ECHO = "import os\nwhile True:\n    data = os.read(0, 4096)\n    if not data:\n        break\n    os.write(1, data.upper())\n"
 
 
@@ -121,6 +125,10 @@ class Receiver(unittest.TestCase):
             gps.check(self.link(OTHER), seconds=0.4)
         with self.assertRaisesRegex(gps.GpsError, 'the receiver is switched off'):
             gps.check(self.link(REFUSED), seconds=2)
+        # the port is the sniffer's: the unit's link says so and what to change (its own words
+        # are held to these in tests/test_sniffer_gps.py)
+        with self.assertRaisesRegex(gps.GpsError, r'is being read by another program on the unit.*SNIFFER_GPS=0'):
+            gps.check(self.link(TAKEN), seconds=2)
 
     def test_a_reason_that_comes_a_moment_after_the_output_closes_is_still_the_reason(self):
         """A command that is refusing closes its output before it has ended (seen on a slower

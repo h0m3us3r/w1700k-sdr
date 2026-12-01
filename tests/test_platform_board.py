@@ -51,7 +51,7 @@ class Reader(unittest.TestCase):
             fdt.nodes(bytes(data))
 
 
-@unittest.skipUnless(DTB.is_file(), 'the device tree is not built (run make)')
+@unittest.skipUnless(DTB.is_file(), 'the device tree is not built (uv run build.py)')
 class CompiledBoard(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

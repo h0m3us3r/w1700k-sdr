@@ -115,7 +115,7 @@ class Line(unittest.TestCase):
         self.assertIn('long line = 24;', text)
 
     def test_it_is_built_for_the_unit_and_put_in_its_root(self):
-        self.assertIn('efr32:w1700k-efr32-line', (ROOT / 'platform/linux/Makefile').read_text())
+        self.assertIn("'efr32': 'w1700k-efr32-line'", (ROOT / 'platform/linux/sdr.py').read_text())
         self.assertIn("'w1700k-efr32-line'", (ROOT / 'platform/rootfs/build.py').read_text())
         self.assertTrue(os.access(COMMAND, os.X_OK))
 
@@ -131,8 +131,9 @@ class Line(unittest.TestCase):
         self.assertNotIn('status', block, 'as built the port keeps the status the SoC include gives it: disabled')
         self.assertIn("DISABLED = ('pcie1', 'npu', 'uart2', ", (ROOT / 'platform/linux/board_check.py').read_text(),
                       'and the build refuses a tree in which it is not')
-        named = [path.name for path in overlay.rglob('*') if path.is_file() and b'ttyS1' in path.read_bytes()]
-        self.assertEqual(named, ['w1700k-efr32'], 'the owner\'s command is all that names the port')
+        named = sorted(path.name for path in overlay.rglob('*') if path.is_file() and b'ttyS1' in path.read_bytes())
+        self.assertEqual(named, ['sigwatch.conf', 'w1700k-efr32', 'w1700k-sigwatch'],
+                         'only the owner\'s command and opt-in passive SigWatch name the port')
 
 
 LINK_SOURCE = ROOT / 'kernel/w1700k_sdr/port_link.c'
@@ -235,7 +236,7 @@ class LinkTool(unittest.TestCase):
         self.assertIn('usage: w1700k-port-link', result.stderr)
 
     def test_it_is_built_for_the_unit_and_knows_nothing_of_what_is_on_a_port(self):
-        self.assertIn('port_link:w1700k-port-link', (ROOT / 'platform/linux/Makefile').read_text())
+        self.assertIn("'port_link': 'w1700k-port-link'", (ROOT / 'platform/linux/sdr.py').read_text())
         self.assertIn("'w1700k-port-link'", (ROOT / 'platform/rootfs/build.py').read_text())
         text = LINK_SOURCE.read_text()
         self.assertNotIn('/dev/ttyS', text.split('*/', 1)[1])

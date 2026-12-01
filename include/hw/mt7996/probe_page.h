@@ -128,6 +128,94 @@
 #define MT7996_PROBE_OCC_END              (MT7996_PROBE_OCC_BASE + 0x900u)
 
 /* ------------------------------------------------------------------------
+ * 0x0090b900: Hardware MAC monitor ring for bands 1 (5 GHz) and 2 (6 GHz)
+ *             (firmware/stream/mac_mon.h)
+ *
+ * Runs alongside Band 0 wideband ICAP0 streaming: receives 802.11 management
+ * frames on bands 1 and 2 via MT7996 hardware RMAC/MDP/PSE (receive-only,
+ * TX_DIS set), sweeps primary-20 subbands via 2.05 us digital switching, and
+ * writes compact 4-byte-aligned records into a lock-free SPSC byte ring in
+ * non-cacheable ULM1 patch SRAM, readable by the host through W1700K_SDR_CTL.
+ * ------------------------------------------------------------------------ */
+#define MT7996_PROBE_MACMON_BASE          0x0090b900u
+#define MT7996_PROBE_MACMON_ENABLE        (MT7996_PROBE_MACMON_BASE + 0x00u)	/* host: bit0=band1, bit1=band2 */
+#define   MT7996_PROBE_MACMON_EN_B1       HW_BIT(0)
+#define   MT7996_PROBE_MACMON_EN_B2       HW_BIT(1)
+#define MT7996_PROBE_MACMON_DWELL_MS      (MT7996_PROBE_MACMON_BASE + 0x04u)	/* host: subband dwell (ms) */
+#define MT7996_PROBE_MACMON_RD_IDX        (MT7996_PROBE_MACMON_BASE + 0x08u)	/* host: consumer byte offset */
+#define MT7996_PROBE_MACMON_WR_IDX        (MT7996_PROBE_MACMON_BASE + 0x0cu)	/* WM: producer byte offset */
+#define MT7996_PROBE_MACMON_STATE         (MT7996_PROBE_MACMON_BASE + 0x10u)	/* WM: 0=off, 1=running */
+#define MT7996_PROBE_MACMON_B1_LO_MHZ     (MT7996_PROBE_MACMON_BASE + 0x14u)	/* host: band 1 160 MHz LO (MHz) */
+#define MT7996_PROBE_MACMON_B2_LO_MHZ     (MT7996_PROBE_MACMON_BASE + 0x18u)	/* host: band 2 160 MHz LO (MHz) */
+#define MT7996_PROBE_MACMON_B1_PRI_MASK   (MT7996_PROBE_MACMON_BASE + 0x1cu)	/* host: band 1 primary-20 bitmask */
+#define MT7996_PROBE_MACMON_B2_PRI_MASK   (MT7996_PROBE_MACMON_BASE + 0x20u)	/* host: band 2 primary-20 bitmask */
+#define MT7996_PROBE_MACMON_B1_CUR_FREQ   (MT7996_PROBE_MACMON_BASE + 0x24u)	/* WM: band 1 current primary MHz */
+#define MT7996_PROBE_MACMON_B2_CUR_FREQ   (MT7996_PROBE_MACMON_BASE + 0x28u)	/* WM: band 2 current primary MHz */
+#define MT7996_PROBE_MACMON_RX_5G         (MT7996_PROBE_MACMON_BASE + 0x2cu)	/* WM: 5 GHz mgmt frames pushed */
+#define MT7996_PROBE_MACMON_RX_6G         (MT7996_PROBE_MACMON_BASE + 0x30u)	/* WM: 6 GHz mgmt frames pushed */
+#define MT7996_PROBE_MACMON_RING_DROPS    (MT7996_PROBE_MACMON_BASE + 0x34u)	/* WM: mgmt dropped (ring full) */
+#define MT7996_PROBE_MACMON_DATA_DROPS    (MT7996_PROBE_MACMON_BASE + 0x38u)	/* WM: non-mgmt released to RLS */
+#define MT7996_PROBE_MACMON_PSE_FREE      (MT7996_PROBE_MACMON_BASE + 0x3cu)	/* WM: live PSE free page count */
+#define MT7996_PROBE_MACMON_HOPS_5G       (MT7996_PROBE_MACMON_BASE + 0x40u)	/* WM: band 1 subband hops */
+#define MT7996_PROBE_MACMON_HOPS_6G       (MT7996_PROBE_MACMON_BASE + 0x44u)	/* WM: band 2 subband hops */
+#define MT7996_PROBE_MACMON_B1_PAUSE      (MT7996_PROBE_MACMON_BASE + 0x48u)	/* host: 1 while RF TUNE on band 1 */
+#define MT7996_PROBE_MACMON_B2_PAUSE      (MT7996_PROBE_MACMON_BASE + 0x4cu)	/* host: 1 while RF TUNE on band 2 */
+#define MT7996_PROBE_MACMON_HDR_WORDS     20u
+#define MT7996_PROBE_MACMON_RING_BASE     (MT7996_PROBE_MACMON_BASE + 0x80u)	/* 0x0090b980 */
+#define MT7996_PROBE_MACMON_RING_SIZE     0x1680u				/* 5760 bytes, to 0x0090d000 */
+#define MT7996_PROBE_MACMON_END           (MT7996_PROBE_MACMON_RING_BASE + MT7996_PROBE_MACMON_RING_SIZE)
+#define MT7996_PROBE_MACMON_REC_MAGIC     0xa5000000u				/* w0: magic[31:24] | band[23:16] | len[15:0] */
+#define MT7996_PROBE_MACMON_WRAP_MAGIC    0xa5ff0000u				/* sentinel: skip to byte 0 */
+#define MT7996_PROBE_MACMON_REC_HDR_BYTES 12u
+#define MT7996_PROBE_MACMON_MAX_FRAME     768u
+
+/* ------------------------------------------------------------------------
+ * 0x0090b580: Band-0 WF4 DFS / RDD background radar pulse monitor ring
+ *             (firmware/radio/rdd_mon.c)
+ *
+ * Uses Die 0 MT7976GN WF4 (k=4, dedicated TTG PLL LO) -> CONN_AFE0 5th ADC ->
+ * Band-0 BGRX / RDD1 -> AHB bridge -> SYSRAM 0x0041f400..0x0041f600. Runs
+ * alongside Band 0 ICAP0 streaming and Band 1/2 MAC monitoring with zero
+ * interference; the WM copies 64-bit hardware pulse descriptors into this
+ * lock-free SPSC ring in non-cacheable ULM1 patch SRAM (576 B in the unused
+ * gap between OCC_REPORT end 0x0090b560 and OCC_TX_RING 0x0090b800), readable
+ * via W1700K_SDR_CTL.
+ * ------------------------------------------------------------------------ */
+#define MT7996_PROBE_RDD_BASE             0x0090b580u
+#define MT7996_PROBE_RDD_MAGIC            (MT7996_PROBE_RDD_BASE + 0x00u)	/* WM: 'RDD1' */
+#define   MT7996_PROBE_RDD_MAGIC_VAL      0x52444431u
+#define MT7996_PROBE_RDD_ENABLE           (MT7996_PROBE_RDD_BASE + 0x04u)	/* host: bit0=en, bit1=test_pulse */
+#define   MT7996_PROBE_RDD_EN_ON          HW_BIT(0)
+#define   MT7996_PROBE_RDD_EN_TEST_PULSE  HW_BIT(1)
+#define MT7996_PROBE_RDD_FREQ_MHZ         (MT7996_PROBE_RDD_BASE + 0x08u)	/* host: 0=auto 5G DFS sweep, else MHz */
+#define MT7996_PROBE_RDD_DWELL_MS         (MT7996_PROBE_RDD_BASE + 0x0cu)	/* host: sweep dwell ms (default 500) */
+#define MT7996_PROBE_RDD_RD_IDX           (MT7996_PROBE_RDD_BASE + 0x10u)	/* host: consumer slot (0..31) */
+#define MT7996_PROBE_RDD_WR_IDX           (MT7996_PROBE_RDD_BASE + 0x14u)	/* WM: producer slot (0..31) */
+#define MT7996_PROBE_RDD_STATE            (MT7996_PROBE_RDD_BASE + 0x18u)	/* WM: 0=off, 1=starting, 2=running, 3=err */
+#define   MT7996_PROBE_RDD_ST_OFF         0u
+#define   MT7996_PROBE_RDD_ST_STARTING    1u
+#define   MT7996_PROBE_RDD_ST_RUNNING     2u
+#define   MT7996_PROBE_RDD_ST_ERROR       3u
+#define MT7996_PROBE_RDD_CUR_FREQ         (MT7996_PROBE_RDD_BASE + 0x1cu)	/* WM: active WF4 centre MHz */
+#define MT7996_PROBE_RDD_CSD_AGC          (MT7996_PROBE_RDD_BASE + 0x20u)	/* WM: live B0_C4 CSD 0x830403e0 */
+#define MT7996_PROBE_RDD_PULSES           (MT7996_PROBE_RDD_BASE + 0x24u)	/* WM: total pulses pushed */
+#define MT7996_PROBE_RDD_DROPS            (MT7996_PROBE_RDD_BASE + 0x28u)	/* WM: pulses dropped (ring full) */
+#define MT7996_PROBE_RDD_HOPS             (MT7996_PROBE_RDD_BASE + 0x2cu)	/* WM: WF4 channel hops */
+#define MT7996_PROBE_RDD_AHB_DONE         (MT7996_PROBE_RDD_BASE + 0x30u)	/* WM: last read AHB ptr in 0x41f400 */
+#define MT7996_PROBE_RDD_STEP_FN          (MT7996_PROBE_RDD_BASE + 0x34u)	/* WM: CRAM rdd_mon_step(int ctl_busy) */
+#define MT7996_PROBE_RDD_SETTLE_FN        (MT7996_PROBE_RDD_BASE + 0x38u)	/* WM: CRAM rdd_mon_settle(void) */
+#define MT7996_PROBE_RDD_HDR_WORDS        16u
+#define MT7996_PROBE_RDD_RING_BASE        (MT7996_PROBE_RDD_BASE + 0x40u)	/* 0x0090b5c0 */
+#define MT7996_PROBE_RDD_RING_SLOTS       32u
+#define MT7996_PROBE_RDD_REC_BYTES        16u					/* 4 words: w0, w1, meta, seq */
+#define MT7996_PROBE_RDD_RING_BYTES       (MT7996_PROBE_RDD_RING_SLOTS * MT7996_PROBE_RDD_REC_BYTES)
+#define MT7996_PROBE_RDD_END              (MT7996_PROBE_RDD_RING_BASE + MT7996_PROBE_RDD_RING_BYTES) /* 0x0090b7c0 */
+#define   MT7996_PROBE_RDD_META_FREQ      HW_GENMASK(15, 0)
+#define   MT7996_PROBE_RDD_META_RSSI      HW_GENMASK(23, 16)			/* int8_t dBm from CSD[31:24] */
+#define   MT7996_PROBE_RDD_META_TEST      HW_BIT(24)				/* HW test pulse 0xccccdddd/0xaaaabbbb */
+#define   MT7996_PROBE_RDD_META_5G        HW_BIT(25)				/* 1=5 GHz, 0=2.4 GHz */
+
+/* ------------------------------------------------------------------------
  * 0x0090f000: the stream producer's done word and results
  * ------------------------------------------------------------------------ */
 /* Done word, 16 bytes below the results: {magic, count or status}. */
@@ -250,6 +338,7 @@
  * refused; a refused op is its program's status (MT7996_PROBE_CTL_DENIED). */
 #define MT7996_PROBE_OWN_WM_UNLOCK        (MT7996_PROBE_OWN_WM_STATUS + 0x9cu)
 #define   MT7996_PROBE_OWN_WM_UNLOCK_MAGIC 0x4b4c4e55u	/* 'UNLK' */
+#define   MT7996_PROBE_OWN_WM_LOOPBACK_MAGIC 0x4b42504cu	/* 'LPBK': guarded on-die loopback only */
 #define MT7996_PROBE_OWN_WM_DENIED        (MT7996_PROBE_OWN_WM_STATUS + 0xa0u)
 /* Our WA's status block (firmware/wa/wa.h), after the WM's and up to the CTL mailbox: 8 words.
  * (It was at +0x80, on top of the WM's radio words.) */
@@ -440,7 +529,31 @@
 #define MT7996_PROBE_CTL_RF_OUT(i)        (MT7996_PROBE_CTL_RF_BASE + 0x10u + 4u * (i))
 #define MT7996_PROBE_CTL_RF_OUT_MAX       16u	/* the RF block ends at 0x0090fe90 */
 
-/* Free in the probe page: 0x0090fe90..0x0090ffff (nothing of ours uses it). */
+/* ------------------------------------------------------------------------
+ * 0x0090ff00: WM TX DMA bridge mailbox (WM_WITH_TX builds; 16 words to 0x0090ff40)
+ * ------------------------------------------------------------------------ */
+#define MT7996_PROBE_TXBR_BASE            0x0090ff00u
+#define MT7996_PROBE_TXBR_MAGIC           (MT7996_PROBE_TXBR_BASE + 0x00u)
+#define   MT7996_PROBE_TXBR_MAGIC_VAL     0x54584252u	/* "TXBR" */
+#define MT7996_PROBE_TXBR_CTRL            (MT7996_PROBE_TXBR_BASE + 0x04u)
+#define   MT7996_PROBE_TXBR_CTRL_IDLE     0u
+#define   MT7996_PROBE_TXBR_CTRL_COPY     1u	/* one-shot MEM_DMA SRC -> DST (LEN bytes) */
+#define   MT7996_PROBE_TXBR_CTRL_BRIDGE   2u	/* continuous MCU_DMA0 RX0 -> MEM_DMA -> DSP DTCM ring */
+#define MT7996_PROBE_TXBR_SRC             (MT7996_PROBE_TXBR_BASE + 0x08u)
+#define MT7996_PROBE_TXBR_DST             (MT7996_PROBE_TXBR_BASE + 0x0cu)
+#define MT7996_PROBE_TXBR_LEN             (MT7996_PROBE_TXBR_BASE + 0x10u)
+#define MT7996_PROBE_TXBR_RING_BASE       (MT7996_PROBE_TXBR_BASE + 0x14u)	/* MCU-view DSP DTCM ring base */
+#define MT7996_PROBE_TXBR_RING_MASK       (MT7996_PROBE_TXBR_BASE + 0x18u)	/* ring_words - 1 (power of 2) */
+#define MT7996_PROBE_TXBR_HEAD_ADDR       (MT7996_PROBE_TXBR_BASE + 0x1cu)	/* MCU-view DSP ring_head addr */
+#define MT7996_PROBE_TXBR_TAIL_ADDR       (MT7996_PROBE_TXBR_BASE + 0x20u)	/* MCU-view DSP ring_tail addr */
+#define MT7996_PROBE_TXBR_FRAMES          (MT7996_PROBE_TXBR_BASE + 0x24u)	/* WM: RX0 frames bridged */
+#define MT7996_PROBE_TXBR_BYTES           (MT7996_PROBE_TXBR_BASE + 0x28u)	/* WM: payload bytes transferred */
+#define MT7996_PROBE_TXBR_CYCLES          (MT7996_PROBE_TXBR_BASE + 0x2cu)	/* WM: last MEM_DMA duration */
+#define MT7996_PROBE_TXBR_STATUS          (MT7996_PROBE_TXBR_BASE + 0x30u)	/* 0 = ok, nonzero = error */
+#define MT7996_PROBE_TXBR_DROPS           (MT7996_PROBE_TXBR_BASE + 0x34u)	/* WM: malformed/oversized frames */
+#define MT7996_PROBE_TXBR_WORDS           16u
+
+/* Free in the probe page: 0x0090fe90..0x0090feff and 0x0090ff40..0x0090ffff. */
 
 /* ------------------------------------------------------------------------
  * WA blob slots (WA ILM tail; MCU and WA see the same addresses)

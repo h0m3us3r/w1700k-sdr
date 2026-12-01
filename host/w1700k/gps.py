@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """The W1700K's GPS receiver from the host: an Airoha AG3352 on the unit's high-speed serial
-port, which the unit hands to the host over ssh (`w1700k-gps link` there: platform/README.md,
+port, which the unit hands to the host over ssh (`w1700k-gps link` there: docs/ble-zigbee-and-gps.md,
 "The GPS receiver").
 
     w1700k gps status          whether it runs, what start-up does with it, whether its port is there
@@ -13,6 +13,11 @@ port, which the unit hands to the host over ssh (`w1700k-gps link` there: platfo
 The receiver is off unless its owner turns it on, and its port is there only at a boot where it
 is kept on: `on --keep`, restart the unit, then `check` or `pty`.
 
+The port has one reader. On a unit whose 802.11 sniffer is left to read the receiver (as
+shipped: SNIFFER_GPS=1 in its sniffer.conf, sniffer/README.md) the sniffer is that reader, and
+`check` and `pty` are refused with the unit's own words for it; SNIFFER_GPS=0 there, or the
+sniffer stopped, gives the port to the host.
+
 `pty` is the port itself: what the receiver sends (NMEA 0183, a position every second) comes out
 of the device it names, and what is written there goes to the receiver. gpsd, pygpsclient or
 anything else that reads a serial GPS opens it as one; `--name` gives it a path that stays the
@@ -20,8 +25,8 @@ same from run to run.
 
 Where the unit is, is its owner's to know. `check` reads what the receiver sends and says only
 what kinds of sentence came, whether there is a fix and from how many satellites: never the
-position. Nothing here stores what the receiver says, and nothing of the receiver's is used by
-the unit or by this package for anything else.
+position. Nothing here stores what the receiver says, and this package uses nothing of the
+receiver's for anything else.
 """
 import time
 from functools import reduce

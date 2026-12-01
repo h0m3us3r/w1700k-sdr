@@ -8,9 +8,12 @@ barely used, each on a serial port of the SoC:
 | Bluetooth LE, Zigbee, Thread | Silicon Labs EFR32MG21 (2.4 GHz, 10 dBm, its own printed antenna) | second UART, `/dev/ttyS1` | 115200 (factory firmware); the port reaches 230400 and 460800 | held in reset |
 | GPS | Airoha AG3352 (GPS, GLONASS, Galileo, BeiDou) | high-speed UART, `/dev/ttyS2` | 921600 | power switched off |
 
-Nothing on the unit uses either. What this project gives you is each one's serial port on
-your host, carried over ssh, where it looks like a serial device: point a Bluetooth host
-stack or a flasher at the radio, gpsd or pygpsclient at the receiver.
+What this project gives you is each one's serial port on your host, carried over ssh, where
+it looks like a serial device: point a Bluetooth host stack or a flasher at the radio, gpsd
+or pygpsclient at the receiver. On the unit itself:
+
+- **EFR32MG21 (`/dev/ttyS1`):** By default nothing opens it, unless you start [Counter-Surveillance (`w1700k-sigwatch`)](services.md#4-counter-surveillance--sigwatch-servicessigwatch), which speaks Silicon Labs BGAPI to run a strictly passive BLE advertisement scanner (zero `SCAN_REQ` / zero transmit).
+- **AG3352Q (`/dev/ttyS2`):** [The on-unit sniffers](services.md#1-shared-foundation-servicescommon) read it (unless `SNIFFER_GPS=0`) for where and when each frame was received and to set the unit's clock, and the optional [GNSS / GPS Viewer (`w1700k-gpsview`)](services.md#5-gnss--gps-viewer--waas-rtk--rf-jamming-servicesgps) provides a live WAAS/RTK/L1-Jamming Web SPA (`:57019`), a raw NMEA+RTCM3 TCP feed (`:57020`), and a local clean NMEA mirror (`127.0.0.1:57021`) so on-unit sniffers and live viewing run side by side ([below](#the-sniffer-and-the-receiver)). For the full AG3352Q datasheet pinout, 1PPS hardware findings, `$PAIR` command set, RTK RTCM3 streaming, and RF AGC / L1 Jamming scanner, see [ag3352.md](ag3352.md).
 
 Both are the W1700K's (and the W1700K2's). The XR1710G has neither, and the commands say so
 there.
@@ -28,7 +31,7 @@ one's serial port **does not exist** on a unit where it is off:
   loader lets that part run and enables its serial port in the device tree it hands to
   Linux; where it does not, the port stays disabled and no program can open it.
 
-So the first use of either takes two steps: keep it on, then restart the unit. The restart
+So the first use of either takes two steps: keep it on (via CLI `w1700k-efr32`/`w1700k-gps on --keep`, the Control Hub's GPS/BLE boot switches, or `init/install.py --enable-ble --enable-gps` at install time), then restart the unit. The restart
 is needed because Linux creates its serial devices from the tree it is handed at boot. `on`
 without `--keep` runs the part until the next start, with nobody able to reach it.
 
@@ -36,7 +39,7 @@ without `--keep` runs the part until the next start, with nobody able to reach i
 
 The command is `host/bin/w1700k` in a checkout (it is not installed on your `PATH`). It
 finds the unit from `~/.config/w1700k/config.json`, or from the file `$W1700K_CONFIG` names
-([host/w1700k](../host/w1700k/README.md#configuration)). None of these commands touches the
+([host-tools.md](host-tools.md#configuration-configw1700kconfigjson)). None of these commands touches the
 receiver of ours or starts its controller.
 
 ### The GPS receiver
@@ -165,7 +168,7 @@ The radio is the same with `efr32` for `gps`, `/dev/ttyS1`, and line 24 (its res
   `efr32.py`.
 
 The reasons behind each choice are in
-[platform/README.md](../platform/README.md#the-gps-receiver).
+[platform-and-firmware.md](platform-and-firmware.md#board-detection-phys--peripherals).
 
 ## The speed of the two ports
 
@@ -206,23 +209,55 @@ at no other.
 | `this board (xr1710g) has no GPS receiver` | That board has neither part. |
 | `this unit's loader does not read the switch yet` | The unit's loader is older than this. Update it (`init/flash --loader --ssh`). |
 
+## The sniffer and the receiver
+
+A unit's 802.11 sniffer runs from start-up, and where the receiver is kept on it reads the
+receiver: every frame it serves says where the unit was, the capture's times are UTC, and
+the unit's clock is set by the receiver ([services.md](services.md#capture-format-gps--levels)).
+That is `SNIFFER_GPS=1` in the unit's `sniffer.conf`, as shipped.
+
+A serial port has one reader, and both sides hold a lock on it. So with the sniffer reading:
+
+```
+$ host/bin/w1700k gps check
+w1700k gps check: w1700k-port-link: /dev/ttyS2 is being read by another program on the unit, and a port has one reader (the 802.11 sniffer reads the GPS receiver's unless SNIFFER_GPS=0 in /etc/w1700k/sniffer.conf)
+```
+
+To have the receiver on the host instead (gpsd, pygpsclient, `check`), set `SNIFFER_GPS=0`
+in the unit's `sniffer.conf` and restart the sniffer (`w1700k-sniffer stop; w1700k-sniffer
+start` on the unit), or stop the sniffer for the while. Alternatively, start
+**GNSS / GPS Viewer** (`w1700k-gpsview start` or via the Control Hub): `w1700k-gpsd` holds
+`/dev/ttyS2`, serves the live SPA on `http://10.77.0.1:57019/` and a raw NMEA+RTCM3 TCP stream
+on `10.77.0.1:57020`, and mirrors clean NMEA on `127.0.0.1:57021` so `w1700k-sniffd` (and
+every other on-unit sniffer using `services/common/src/gps.c`) automatically receives live
+fixes and UTC time simultaneously without serial lock contention. What the receiver is doing
+can also be seen without the port via `w1700k-sniffer status` under `gps` (whether there is a
+fix, from how many satellites, how often the clock was set; never the position).
+
 ## Privacy and trust
 
-- **Where a unit is stays with its owner.** Nothing on the unit reads, stores or uses what
-  the receiver says, and it leaves the unit only through the owner's own ssh session.
-  Nothing in the host package stores it either.
+- **Where a unit is stays with its owner.** Nothing on the unit stores what the receiver
+  says, and nothing in the host package does. It leaves the unit two ways, both the owner's
+  doing: through the owner's own ssh session, and, where the sniffer reads the receiver, in
+  the capture the sniffer serves on the export port, to whoever connects there (that port
+  has no authentication: it is a cable to the owner's host). With the receiver off, or with
+  `SNIFFER_GPS=0`, nothing on the unit reads it.
 - **GPS is not a trust input.** Nothing a unit accepts (an update, a key, a login) is judged
-  by GPS time or place, which anyone nearby can transmit.
+  by GPS time or place, which anyone nearby can transmit. The clock the sniffer sets by the
+  receiver is used for the times in captures and logs and for nothing else, so a false
+  signal can make those wrong and nothing more.
 
 ## What has not been done
 
-- gpsd has not been run against the pseudo-terminal. PyGPSClient has, with the name given
+- `gpsd` has not been run against the pseudo-terminal. PyGPSClient has, with the name given
   to `--name` as its user-defined port at 921600: it showed a 3D fix and every kind of
   sentence above. A program reading it through pyserial got every line as a sentence whose
-  checksum holds.
-- No Bluetooth host stack has been run through the radio's port; only `identify`.
+  checksum holds. Live on-unit reception (WAAS/SBAS, RTCM3 MSM4/MSM7/Base, 1 Hz `$PAIRAGC`,
+  and 10-sweep `$PAIRJAM` L1 spectrum scanning) has been verified directly on hardware via
+  `w1700k-gpsd` and `services/common/src/gps.c` ([ag3352.md](ag3352.md)).
+- On-unit strictly passive BLE advertisement scanning over BGAPI (`w1700k-sigwatchd`) has been
+  verified against the factory EFR32MG21 BGAPI 6.2.0 firmware; no full active Bluetooth host,
+  Zigbee, or Thread stack runs on the unit itself ([the roadmap](roadmap.md)).
 - 230400 and 460800 on the radio's port were measured by timing, not against a device that
   talks at them: the factory firmware talks only 115200.
-- All of this was measured on one unit (hardware 2.1).
-- Nothing runs on the unit itself: no GPS reader there, and no Bluetooth, Zigbee or Thread
-  stack ([the roadmap](roadmap.md)).
+- Serial port baud accuracy was measured on one unit (hardware 2.1).

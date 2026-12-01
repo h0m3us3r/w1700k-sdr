@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>w1700k DJI DroneID Tracker</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--bd:#30363d;--fg:#e6edf3;--dim:#8b949e;--acc:#58a6ff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--bd)}
+h1{margin:0;font-size:15px;color:var(--acc)}
+.pill{padding:2px 8px;border-radius:12px;border:1px solid var(--bd);font-size:12px}
+.ok{border-color:var(--ok);color:var(--ok)}.warn{border-color:var(--warn);color:var(--warn)}.bad{border-color:var(--bad);color:var(--bad)}
+main{display:grid;gap:12px;padding:12px 16px;max-width:1500px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:10px 12px}
+.card h2{margin:0 0 8px;font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select{background:#21262d;color:var(--fg);border:1px solid var(--bd);border-radius:4px;padding:4px 9px;font:inherit;cursor:pointer}
+button:hover{border-color:var(--acc)}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{padding:4px 8px;text-align:left;border-bottom:1px solid #21262d;white-space:nowrap}
+th{color:var(--dim);font-weight:600}
+.feed{max-height:280px;overflow-y:auto}
+.dim{color:var(--dim)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:900px){.grid2{grid-template-columns:1fr}}
+canvas{width:100%;height:260px;background:#090c10;border:1px solid var(--bd);border-radius:4px;display:block}
+</style>
+</head>
+<body>
+<header>
+  <a id="hub-link" href="/" style="color:var(--dim);text-decoration:none;border:1px solid var(--bd);border-radius:4px;padding:2px 7px;font-size:12px">&#8592; Hub</a>
+  <script>document.getElementById('hub-link').href=location.protocol+'//'+location.hostname+'/';</script>
+  <h1>w1700k-droneidd</h1>
+  <span id="st-state" class="pill">connecting</span>
+  <span id="st-rfstate" class="pill">ambient</span>
+  <span id="st-rf" class="dim">160 Msps · 2442.0 MHz</span>
+  <span id="st-cnt" class="dim">drones: 0 · pkts: 0</span>
+  <span id="st-gps" class="dim">GPS: off</span>
+</header>
+<main>
+  <section class="card">
+    <h2>Controls &amp; Passive RF Link Classification</h2>
+    <div class="controls">
+      <label>Band
+        <select id="c-band">
+          <option value="auto">Auto (2.4 + 5.8 GHz)</option>
+          <option value="0">2.4 GHz (Band 0)</option>
+          <option value="1">5.8 GHz (Band 1)</option>
+        </select>
+      </label>
+      <label>Gain
+        <select id="c-gain">
+          <option value="auto">auto</option>
+          <option value="agc">agc</option>
+          <option value="4,9">4,9 (max)</option>
+          <option value="3,9">3,9 (-5.6 dB)</option>
+          <option value="2,9">2,9 (-11.4 dB)</option>
+          <option value="1,9">1,9 (-17.5 dB)</option>
+          <option value="0,5">0,5 (low)</option>
+        </select>
+      </label>
+      <label>Filter
+        <select id="c-filt">
+          <option value="160">160 MHz</option>
+          <option value="320">320 MHz (wide)</option>
+          <option value="80">80 MHz</option>
+        </select>
+      </label>
+      <button id="b-clear">Clear Drones</button>
+      <button id="b-pause">Pause Feed</button>
+      <span id="st-link-detail" class="dim">C2 NB: 0 · OFDM WB: 0 · Fast/Turbo: 0/0</span>
+    </div>
+  </section>
+
+  <div class="grid2">
+    <section class="card">
+      <h2>Relative Position Plot (Aircraft / Home / Pilot)</h2>
+      <canvas id="radar" width="600" height="260"></canvas>
+    </section>
+    <section class="card">
+      <h2>Decoder Telemetry</h2>
+      <table>
+        <tbody id="stats-body"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Tracked Aircraft</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr><th>Serial</th><th>Model</th><th>Drone Lat/Lon</th><th>Alt / Hgt</th><th>Speed (N/E/U)</th><th>Yaw</th><th>Pilot App Lat/Lon</th><th>Home Lat/Lon</th><th>Freq</th><th>RSSI</th><th>FEC</th><th>Hits</th></tr>
+        </thead>
+        <tbody id="drone-body"><tr><td colspan="12" class="dim">No DroneID broadcasts decoded yet.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Live DroneID Stream (/events)</h2>
+    <div class="feed">
+      <table>
+        <thead>
+          <tr><th>Seq</th><th>Serial</th><th>Model</th><th>Lat</th><th>Lon</th><th>Alt</th><th>Hgt</th><th>Freq MHz</th><th>Sym</th><th>FEC</th><th>ZC SNR</th><th>RSSI</th></tr>
+        </thead>
+        <tbody id="pkt-body"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let paused = false, syncing = false, polling = false;
+
+function fmtRssi(o){ return o.rssi_dbm !== undefined ? `${o.rssi_dbm.toFixed(1)} dBm` : `${o.rssi_dbfs.toFixed(1)} dBFS`; }
+
+function drawRadar(drones){
+  const cv = $('radar'), ctx = cv.getContext('2d');
+  const w = cv.width, h = cv.height;
+  ctx.clearRect(0,0,w,h);
+  ctx.strokeStyle = '#21262d';
+  for(let r=40;r<=120;r+=40){ ctx.beginPath(); ctx.arc(w/2,h/2,r,0,Math.PI*2); ctx.stroke(); }
+  ctx.beginPath(); ctx.moveTo(w/2,0); ctx.lineTo(w/2,h); ctx.moveTo(0,h/2); ctx.lineTo(w,h/2); ctx.stroke();
+  if(!drones.length){
+    ctx.fillStyle='#8b949e'; ctx.font='12px monospace'; ctx.fillText('Waiting for DroneID GPS coordinates...', 16, 24);
+    return;
+  }
+  const ref = drones[0];
+  const refLat = ref.home_lat || ref.lat, refLon = ref.home_lon || ref.lon;
+  const cosLat = Math.cos(refLat * Math.PI / 180);
+  const toXY = (lat, lon) => [w/2 + (lon - refLon) * 111320 * cosLat * 0.15, h/2 - (lat - refLat) * 111320 * 0.15];
+  drones.forEach(d => {
+    const [dx,dy] = toXY(d.lat, d.lon);
+    if(d.home_lat || d.home_lon){
+      const [hx,hy] = toXY(d.home_lat, d.home_lon);
+      ctx.fillStyle = '#3fb950'; ctx.fillRect(hx-4,hy-4,8,8);
+      ctx.fillText('H', hx+6, hy+4);
+    }
+    if(d.app_lat || d.app_lon){
+      const [px,py] = toXY(d.app_lat, d.app_lon);
+      ctx.fillStyle = '#d29922'; ctx.beginPath(); ctx.arc(px,py,5,0,Math.PI*2); ctx.fill();
+      ctx.fillText('PILOT', px+7, py+4);
+    }
+    ctx.fillStyle = '#58a6ff'; ctx.beginPath(); ctx.arc(dx,dy,6,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#e6edf3'; ctx.fillText(d.serial || d.product, dx+8, dy+4);
+  });
+}
+
+function renderStatus(s){
+  const st = $('st-state');
+  st.textContent = s.state || 'unknown';
+  st.className = 'pill ' + (s.state === 'sniffing' ? 'ok' : s.state === 'waiting' ? 'warn' : 'bad');
+  const rfs = $('st-rfstate');
+  rfs.textContent = `RF: ${s.rf_state || 'ambient'}`;
+  rfs.className = 'pill ' + (s.rf_state === 'linked' ? 'ok' : s.rf_state === 'controller_only' ? 'warn' : '');
+  const bm = s.band_mode === 'auto' ? 'Auto' : `Band ${s.band||0}`;
+  const lnaTxt = (s.lna != null && s.lna >= 0) ? ` · LNA ${s.lna}/${s.lpf}` : (s.gain === 'agc' ? ' · AGC' : '');
+  $('st-rf').textContent = `${bm} (active B${s.band||0}) · ${(s.rate_msps||160).toFixed(0)} Msps · ${((s.lo_hz||2442e6)/1e6).toFixed(1)} MHz · ${s.filter_mhz||160} MHz LPF${lnaTxt}`;
+  $('st-cnt').textContent = `drones: ${s.drones_active||0} · pkts: ${s.packets||0}`;
+  $('st-gps').textContent = s.gps ? `GPS: ${s.gps.receiver} (${s.gps.satellites||0} sat)` : 'GPS: off';
+  $('st-link-detail').textContent = `C2 NB: ${s.nb_c2_bursts||0} · OFDM WB: ${s.wb_ofdm_bursts||0} · Fast/Turbo: ${s.fast_decodes||0}/${s.turbo_decodes||0}`;
+
+  syncing = true;
+  if(['auto','0','1'].includes(String(s.band_mode))) $('c-band').value = String(s.band_mode);
+  if(['auto','agc'].includes(s.gain)) $('c-gain').value = s.gain;
+  else if(s.gain === 'fixed' && s.lna != null && s.lpf != null) {
+    const k = `${s.lna},${s.lpf}`;
+    if(['4,9','3,9','2,9','1,9','0,5'].includes(k)) $('c-gain').value = k;
+  }
+  if([80,160,320].includes(s.filter_mhz)) $('c-filt').value = String(s.filter_mhz);
+  syncing = false;
+
+  const rows = [
+    ['Bursts / Dropped / Lapped', `${s.bursts||0} / ${s.bursts_dropped||0} / ${s.bursts_lapped||0}`],
+    ['BW Rej / ZC Miss / CRC Fail', `${s.bw_rejected||0} / ${s.zc_missed||0} / ${s.crc_failed||0}`],
+    ['IQ Images Suppressed', `${s.images||0}`],
+    ['Packets (Fast / Turbo)', `${s.packets||0} (${s.fast_decodes||0} / ${s.turbo_decodes||0})`],
+    ['Slices / Lost', `${s.slices||0} / ${s.slices_lost||0}`],
+    ['SSE Clients / Queue', `${s.sse_clients||0} / ${s.queued||0}`],
+  ];
+  $('stats-body').innerHTML = rows.map(([k,v]) => `<tr><th style="width:55%">${k}</th><td>${v}</td></tr>`).join('');
+  renderDrones(s.drones || []);
+  drawRadar(s.drones || []);
+}
+
+function renderDrones(drones){
+  const tb = $('drone-body');
+  if(!drones.length){
+    tb.innerHTML = '<tr><td colspan="12" class="dim">No DroneID broadcasts decoded yet.</td></tr>';
+    return;
+  }
+  tb.innerHTML = '';
+  drones.forEach(d => {
+    const tr = document.createElement('tr');
+    [
+      d.serial, d.product,
+      `${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}`,
+      `${d.alt_m.toFixed(0)}m / ${d.height_m.toFixed(1)}m`,
+      `${d.v_north_mps.toFixed(1)} / ${d.v_east_mps.toFixed(1)} / ${d.v_up_mps.toFixed(1)}`,
+      `${d.yaw_deg.toFixed(1)}°`,
+      `${d.app_lat.toFixed(5)}, ${d.app_lon.toFixed(5)}`,
+      `${d.home_lat.toFixed(5)}, ${d.home_lon.toFixed(5)}`,
+      `${d.freq_mhz.toFixed(1)} MHz`,
+      fmtRssi(d),
+      `${d.fec}${d.turbo_iters ? '('+d.turbo_iters+')' : ''}`,
+      d.hits
+    ].forEach(v => { const td = document.createElement('td'); td.textContent = v; tr.appendChild(td); });
+    tb.appendChild(tr);
+  });
+}
+
+async function postControl(obj){
+  if(syncing) return;
+  await fetch('/api/control', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(obj)});
+  pollStatus();
+}
+$('c-band').onchange = e => postControl({band: e.target.value});
+$('c-gain').onchange = e => postControl({gain: e.target.value});
+$('c-filt').onchange = e => postControl({filter_mhz: Number(e.target.value)});
+$('b-clear').onclick = () => postControl({clear_drones: true});
+$('b-pause').onclick = e => { paused = !paused; e.target.textContent = paused ? 'Resume Feed' : 'Pause Feed'; };
+
+async function pollStatus(){
+  if(polling) return;
+  polling = true;
+  try{ const r = await fetch('/api/status'); if(r.ok) renderStatus(await r.json()); }catch(_){}finally{ polling = false; }
+}
+pollStatus();
+setInterval(pollStatus, 1000);
+
+const es = new EventSource('/events');
+es.onmessage = ev => {
+  if(paused) return;
+  try{
+    const p = JSON.parse(ev.data);
+    const tb = $('pkt-body'), tr = document.createElement('tr');
+    [p.seq, p.serial, p.product, p.lat.toFixed(5), p.lon.toFixed(5), p.alt_m.toFixed(0), p.height_m.toFixed(1),
+     p.freq_mhz.toFixed(2), p.symbols, p.fec, `${p.zc_snr_db.toFixed(1)} dB`, fmtRssi(p)].forEach(v => {
+      const td = document.createElement('td'); td.textContent = v; tr.appendChild(td);
+    });
+    tb.insertBefore(tr, tb.firstChild);
+    while(tb.rows.length > 200) tb.deleteRow(tb.rows.length - 1);
+  }catch(_){}
+};
+</script>
+</body>
+</html>

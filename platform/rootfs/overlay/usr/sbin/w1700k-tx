@@ -1,0 +1,140 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Full-duplex 3-band arbitrary-IQ TX SDR service & CLI wrapper (w1700k-tx).
+#
+#   w1700k-tx run       what init runs (inittab): waits unless started via `start`
+#   w1700k-tx start     stop other radio services and start w1700k-txd serve (loopback, ePA OFF)
+#   w1700k-tx stop      stop w1700k-txd and disarm all 3 bands cleanly
+#   w1700k-tx status    JSON service status
+#   w1700k-tx args      print the serve command line `run` would use
+#   w1700k-tx bench|autocal|vna|radar|relay|tx|bringup|serve [...]   run w1700k-txd directly
+set -u
+CONF=${W1700K_TX_CONF:-/etc/w1700k/tx.conf}
+RUN=${W1700K_TX_RUN:-/run/w1700k-tx}
+DEV=${W1700K_DEVICE:-/dev/w1700k-sdr}
+STATE=${W1700K_STATE:-/tmp/w1700k-state.json}
+SNIFFER=${W1700K_SNIFFER:-/usr/sbin/w1700k-sniffer}
+ELRS=${W1700K_ELRS:-/usr/sbin/w1700k-elrs}
+ESB=${W1700K_ESB:-/usr/sbin/w1700k-esb}
+ESB_VIDEO=${W1700K_ESB_VIDEO:-/usr/sbin/w1700k-esb-video}
+DRONEID=${W1700K_DRONEID:-/usr/sbin/w1700k-droneid}
+SPECTRUM=${W1700K_SPECTRUM:-/usr/sbin/w1700k-spectrum}
+SDR=${W1700K_SDR:-/usr/sbin/w1700k-sdr}
+HOLD=$RUN/hold
+OVERRIDE=$RUN/override.conf
+DAEMON=w1700k-txd
+
+say() { echo "w1700k-tx: $*" >&2; }
+die() { say "$*"; exit 1; }
+
+NETWORK=${W1700K_NETWORK_CONF:-/etc/w1700k/network.conf}
+
+settings() {
+	[ -r "$CONF" ] && . "$CONF"
+	[ -r "$NETWORK" ] && . "$NETWORK"
+	[ -r "$OVERRIDE" ] && . "$OVERRIDE"
+	listen=${TX_LISTEN:-${EXPORT_ADDRESS:-10.77.0.1/24}}
+	listen=${listen%/*}
+}
+
+arguments() {
+	settings
+	printf '%s\n' serve --listen "$listen" --port "${TX_IQ_PORT:-7701}" --ctl-port "${TX_CTL_PORT:-7702}" \
+		-b "${TX_BAND:-0}" -m "${TX_MODE:-loopback}" --status "$RUN/status.json"
+	if [ "${TX_MODE:-loopback}" = "antenna" ]; then
+		printf '%s\n' --allow-antenna
+	fi
+}
+
+running() { pidof "$DAEMON" > /dev/null 2>&1; }
+
+radio_busy_other() {
+	pidof w1700k-sniffd w1700k-elrsd w1700k-esbd w1700k-droneidd w1700k-specd w1700k-sdrd mt7996-stream mt7996-download > /dev/null 2>&1 && return 0
+	return 1
+}
+
+run() {
+	settings
+	mkdir -p "$RUN"
+	if [ -e "$HOLD" ] || { [ "${TX_ENABLE:-0}" != 1 ] && [ ! -e "$RUN/wanted" ]; }; then
+		exec sleep 5
+	fi
+	if radio_busy_other; then
+		say "radio is held by another service; waiting"
+		exec sleep 5
+	fi
+	[ -c "$DEV" ] || { say "no $DEV: the radio driver is not loaded"; exec sleep 30; }
+	set --
+	while IFS= read -r argument; do
+		set -- "$@" "$argument"
+	done <<LIST
+$(arguments)
+LIST
+	exec "$DAEMON" "$@"
+}
+
+stop() {
+	mkdir -p "$RUN"
+	: > "$HOLD"
+	rm -f "$RUN/wanted"
+	n=0
+	while pids=$(pidof "$DAEMON"); do
+		if [ "$n" -eq 0 ] || [ "$n" -eq 30 ] || [ "$n" -eq 60 ]; then
+			kill -TERM $pids 2>/dev/null || true
+		elif [ "$n" -ge 100 ]; then
+			kill -KILL $pids 2>/dev/null || true
+		fi
+		[ "$n" -lt 150 ] || die "$DAEMON does not end"
+		sleep 0.1
+		n=$((n + 1))
+	done
+	if ! radio_busy_other && [ -c "$DEV" ] && command -v "$DAEMON" >/dev/null 2>&1; then
+		"$DAEMON" stop >/dev/null 2>&1 || true
+	fi
+	rm -f "$RUN/status.json"
+	if grep -q '"session"[[:space:]]*:[[:space:]]*"tx"' "$STATE" 2>/dev/null; then rm -f "$STATE"; fi
+	return 0
+}
+
+start() {
+	for svc in "$SNIFFER" "$ELRS" "$ESB" "$ESB_VIDEO" "$DRONEID" "$SPECTRUM" "$SDR"; do
+		if [ -x "$svc" ]; then
+			"$svc" stop || die "could not stop $svc"
+		fi
+	done
+	# If already running, stop via hold first so init does not respawn during restart.
+	if running; then
+		stop || die "could not restart $DAEMON"
+	fi
+	mkdir -p "$RUN"
+	: > "$RUN/wanted"
+	rm -f "$HOLD"
+}
+
+status() {
+	if running && [ -r "$RUN/status.json" ]; then
+		cat "$RUN/status.json"
+		return 0
+	elif [ -e "$HOLD" ]; then
+		echo '{"state":"stopped"}'
+		return 1
+	else
+		echo '{"state":"not running"}'
+		return 1
+	fi
+}
+
+case ${1:-} in
+run) run ;;
+start) start ;;
+stop) stop ;;
+status) status ;;
+args) arguments ;;
+bench|autocal|vna|radar|relay|tx|bringup|serve)
+	exec "$DAEMON" "$@"
+	;;
+*)
+	echo "usage: w1700k-tx run|start|stop|status|args|bench|autocal|vna|radar|relay|tx|bringup|serve ..." >&2
+	exit 2
+	;;
+esac

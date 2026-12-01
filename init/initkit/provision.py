@@ -4,21 +4,25 @@
 The built rootfs.squashfs is the same for every unit and lets nobody log in.
 This adds, for one unit, the public key allowed to log in as root, the unit's
 SSH host key (made once and kept in the unit directory, so the host key does
-not change between updates) and, if present, the unit's own network.conf. The
+not change between updates) and, if present, the unit's own network.conf and
+sniffer.conf. The
 result is written to UBI volume `rootfs` in place of the generic image.
 
     unit directory (see config.py)
       dropbear_ed25519_host_key   generated on first use, or imported
       network.conf                optional; replaces /etc/w1700k/network.conf
+      sniffer.conf                optional; replaces /etc/w1700k/sniffer.conf
       rootfs.squashfs             the unit's root, rebuilt by every install/update
 """
 import base64
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 
 from . import config, paperclip
@@ -28,13 +32,17 @@ HOST_KEY = 'dropbear_ed25519_host_key'
 LOGIN_KEY = 'login-key'         # in the unit directory: the fingerprint of the key in its root, or `none'
 KNOWN_HOSTS = 'known_hosts'
 NETWORK = 'network.conf'
+SNIFFER = 'sniffer.conf'
 IMAGE = 'rootfs.squashfs'
 # The options Buildroot uses for the generic image (128 KiB blocks, zstd).
 MKSQUASHFS_OPTIONS = ['-noappend', '-processors', '1', '-b', '128K', '-comp', 'zstd',
                       '-Xcompression-level', '22', '-all-root', '-repro-time', '0',
                       '-no-progress', '-exit-on-error']
+DOCKERFILE = config.ROOT / 'platform/docker/Dockerfile'
+CONTAINER_IMAGE = 'w1700k-sdr-build'
 KEY_TYPES = (b'ssh-ed25519', b'ecdsa-sha2-nistp256', b'ecdsa-sha2-nistp384',
              b'ecdsa-sha2-nistp521', b'ssh-rsa')
+_MKSQUASHFS_HELP = {}
 
 
 class ProvisionError(ValueError):
@@ -99,15 +107,56 @@ def fingerprint(public_line):
     return 'SHA256:' + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip('=')
 
 
+def _container_engine():
+    """Container runtime (W1700K_CONTAINER_ENGINE, docker, or podman), or None."""
+    for name in filter(None, (os.environ.get('W1700K_CONTAINER_ENGINE'), 'docker', 'podman')):
+        if shutil.which(name):
+            return name
+    return None
+
+
+def _container_tag():
+    return f'{CONTAINER_IMAGE}:{hashlib.sha256(DOCKERFILE.read_bytes()).hexdigest()[:12]}'
+
+
+def _ensure_container_image(tool):
+    tag = _container_tag()
+    if subprocess.run([tool, 'image', 'inspect', tag], capture_output=True).returncode:
+        print(f'provision: making the build image {tag} (once per Dockerfile)', flush=True)
+        result = subprocess.run([tool, 'build', '-t', tag, '-f', str(DOCKERFILE),
+                                 str(DOCKERFILE.parent)])
+        if result.returncode:
+            raise ProvisionError('could not build the container image for rootfs provisioning')
+    return tag
+
+
+def _container_user_args():
+    if hasattr(os, 'getuid') and sys.platform == 'linux':
+        return ['--user', f'{os.getuid()}:{os.getgid()}']
+    return []
+
+
 def generate_host_key():
     """A new Ed25519 host key, made with ssh-keygen and converted for Dropbear."""
-    if not shutil.which('ssh-keygen'):
-        raise ProvisionError('ssh-keygen (OpenSSH) is needed to make the unit host key')
-    with tempfile.TemporaryDirectory(prefix='w1700k-key-') as temporary:
-        path = Path(temporary) / 'key'
-        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'w1700k',
-                        '-f', str(path)], check=True)
-        return dropbear_from_openssh(path.read_text())
+    if shutil.which('ssh-keygen'):
+        with tempfile.TemporaryDirectory(prefix='w1700k-key-') as temporary:
+            path = Path(temporary) / 'key'
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'w1700k',
+                            '-f', str(path)], check=True)
+            return dropbear_from_openssh(path.read_text())
+    tool = _container_engine()
+    if tool and DOCKERFILE.is_file():
+        tag = _ensure_container_image(tool)
+        with tempfile.TemporaryDirectory(prefix='w1700k-key-') as temporary:
+            result = subprocess.run(
+                [tool, 'run', '--rm', '-v', f'{temporary}:/work/key', *_container_user_args(),
+                 tag, 'ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'w1700k',
+                 '-f', '/work/key/id_ed25519'],
+                capture_output=True, text=True)
+            if result.returncode:
+                raise ProvisionError(f'ssh-keygen in {tool} failed: {result.stderr.strip()}')
+            return dropbear_from_openssh((Path(temporary) / 'id_ed25519').read_text())
+    raise ProvisionError('ssh-keygen (OpenSSH) is needed to make the unit host key')
 
 
 def host_key(unit_directory, import_from=None):
@@ -152,6 +201,9 @@ def private_files(unit_directory, public_key, dropbear_key):
     network = Path(unit_directory) / NETWORK
     if network.is_file():
         files['etc/w1700k/network.conf'] = (network.read_bytes(), 0o644)
+    sniffer = Path(unit_directory) / SNIFFER
+    if sniffer.is_file():
+        files['etc/w1700k/sniffer.conf'] = (sniffer.read_bytes(), 0o644)
     return files
 
 
@@ -174,15 +226,149 @@ def _write(tree, name, data, mode):
         parent.chmod(saved)
 
 
+def _mksquashfs_args(binary):
+    """Options and env for `mksquashfs` (handles 4.6+ -repro-time and 4.5.x SOURCE_DATE_EPOCH)."""
+    key = str(binary)
+    if key not in _MKSQUASHFS_HELP:
+        probe = subprocess.run([key, '-help'], capture_output=True, text=True)
+        _MKSQUASHFS_HELP[key] = (probe.stdout or '') + (probe.stderr or '')
+    help_text = _MKSQUASHFS_HELP[key]
+    options = ['-noappend', '-processors', '1', '-b', '128K', '-comp', 'zstd',
+               '-Xcompression-level', '22', '-all-root', '-no-progress']
+    env = dict(os.environ, TZ='UTC', LC_ALL='C')
+    if '-repro-time' in help_text:
+        options += ['-repro-time', '0']
+        env.pop('SOURCE_DATE_EPOCH', None)
+    elif '-mkfs-time' in help_text and '-all-time' in help_text:
+        options += ['-mkfs-time', '0', '-all-time', '0']
+        env.pop('SOURCE_DATE_EPOCH', None)
+    else:
+        env['SOURCE_DATE_EPOCH'] = '0'
+    if '-exit-on-error' in help_text:
+        options.append('-exit-on-error')
+    return options, env
+
+
+def _find_native_tools(tools):
+    """(unsquashfs, mksquashfs) on a POSIX host: Buildroot's first, then PATH; else None."""
+    if os.name != 'posix':
+        # Windows NTFS cannot preserve Linux SquashFS symlinks and POSIX modes.
+        return None
+    br_un, br_mk = Path(tools) / 'unsquashfs', Path(tools) / 'mksquashfs'
+    if br_un.is_file() and br_mk.is_file():
+        return br_un, br_mk
+    sys_un, sys_mk = shutil.which('unsquashfs'), shutil.which('mksquashfs')
+    if sys_un and sys_mk:
+        return Path(sys_un), Path(sys_mk)
+    return None
+
+
+CONTAINER_REPACK_SCRIPT = """\
+import json, os, shutil, subprocess, tempfile
+from pathlib import Path
+
+work = Path('/work/prov')
+manifest = json.loads((work / 'manifest.json').read_text())
+with tempfile.TemporaryDirectory(prefix='w1700k-root-') as tmp:
+    tree = Path(tmp) / 'root'
+    subprocess.run(['unsquashfs', '-no-xattrs', '-quiet', '-no-progress', '-d',
+                    str(tree), str(work / 'generic.squashfs')],
+                   check=True, stdout=subprocess.DEVNULL)
+    dropbear = tree / 'etc/dropbear'
+    if dropbear.is_symlink():
+        etc_mode = dropbear.parent.stat().st_mode & 0o7777
+        dropbear.parent.chmod(etc_mode | 0o700)
+        dropbear.unlink()
+        dropbear.mkdir(mode=0o700)
+        dropbear.parent.chmod(etc_mode)
+    for rel, index, mode in manifest:
+        path = tree / rel
+        missing = [p for p in reversed(path.relative_to(tree).parents) if not (tree / p).exists()]
+        for p in missing:
+            (tree / p).mkdir(mode=0o700 if p.name in ('.ssh', 'dropbear') else 0o755)
+        parent = path.parent
+        saved = parent.stat().st_mode & 0o7777
+        parent.chmod(saved | 0o700)
+        try:
+            if path.is_symlink() or path.exists():
+                path.unlink()
+            shutil.copyfile(work / 'files' / str(index), path)
+            path.chmod(mode)
+        finally:
+            parent.chmod(saved)
+    probe = subprocess.run(['mksquashfs', '-help'], capture_output=True, text=True)
+    help_text = (probe.stdout or '') + (probe.stderr or '')
+    opts = ['-noappend', '-processors', '1', '-b', '128K', '-comp', 'zstd',
+            '-Xcompression-level', '22', '-all-root', '-no-progress']
+    env = dict(os.environ, TZ='UTC', LC_ALL='C')
+    if '-repro-time' in help_text:
+        opts += ['-repro-time', '0']
+        env.pop('SOURCE_DATE_EPOCH', None)
+    elif '-mkfs-time' in help_text and '-all-time' in help_text:
+        opts += ['-mkfs-time', '0', '-all-time', '0']
+        env.pop('SOURCE_DATE_EPOCH', None)
+    else:
+        env['SOURCE_DATE_EPOCH'] = '0'
+    if '-exit-on-error' in help_text:
+        opts.append('-exit-on-error')
+    out = Path(tmp) / 'rootfs.squashfs'
+    subprocess.run(['mksquashfs', str(tree), str(out), *opts],
+                   env=env, check=True, stdout=subprocess.DEVNULL)
+    shutil.copyfile(out, work / 'rootfs.squashfs')
+"""
+
+
+def _build_in_container(unit_directory, files, generic, output, tool):
+    """Repack the unit rootfs inside the Linux build container (macOS / Windows / minimal hosts)."""
+    tag = _ensure_container_image(tool)
+    with tempfile.TemporaryDirectory(prefix='w1700k-root-', dir=unit_directory) as temporary:
+        work = Path(temporary)
+        shutil.copyfile(generic, work / 'generic.squashfs')
+        staged = work / 'files'
+        staged.mkdir()
+        manifest = []
+        for index, (name, (data, mode)) in enumerate(files.items()):
+            (staged / str(index)).write_bytes(data)
+            manifest.append([name, index, mode])
+        (work / 'manifest.json').write_text(json.dumps(manifest))
+        (work / 'repack.py').write_text(CONTAINER_REPACK_SCRIPT)
+        result = subprocess.run(
+            [tool, 'run', '--rm', '-v', f'{work}:/work/prov', *_container_user_args(),
+             tag, 'python3', '/work/prov/repack.py'],
+            capture_output=True, text=True)
+        if result.returncode:
+            raise ProvisionError(f'rootfs provisioning in {tool} failed: '
+                                 f'{(result.stderr or result.stdout).strip()}')
+        partial = work / IMAGE
+        if not partial.is_file() or partial.read_bytes()[:4] != b'hsqs':
+            raise ProvisionError('mksquashfs did not produce a SquashFS image')
+        if partial.stat().st_size > config.partitions.ROOTFS_VOLUME_BYTES:
+            raise ProvisionError('the unit root does not fit its volume')
+        partial.chmod(0o600)
+        partial.replace(output)
+    return output
+
+
 def build(unit_directory, public_key, dropbear_key, generic=config.ROOTFS,
           tools=config.SQUASHFS_TOOLS):
     """Write the unit's rootfs.squashfs into its directory and return the path."""
-    unsquashfs, mksquashfs = tools / 'unsquashfs', tools / 'mksquashfs'
-    for path in (generic, unsquashfs, mksquashfs):
-        if not Path(path).exists():
-            raise ProvisionError(f'{path} is missing; run `make`')
+    generic = Path(generic)
+    if not generic.exists():
+        raise ProvisionError(f'{generic} is missing; run `uv run build.py`')
     unit_directory = Path(unit_directory)
     output = unit_directory / IMAGE
+    files = private_files(unit_directory, public_key, dropbear_key)
+    native = _find_native_tools(tools)
+    if native is None:
+        tool = _container_engine()
+        if tool and DOCKERFILE.is_file():
+            return _build_in_container(unit_directory, files, generic, output, tool)
+        hint = ('install Docker Desktop or Podman (same as `uv run build.py`)'
+                if os.name == 'nt' else
+                'install squashfs-tools (e.g. `brew install squashfs` on macOS, '
+                '`apt install squashfs-tools` on Linux) or Docker/Podman')
+        raise ProvisionError(f'unsquashfs/mksquashfs not found and no container runtime available; {hint}')
+    unsquashfs, mksquashfs = native
     with tempfile.TemporaryDirectory(prefix='w1700k-root-', dir=unit_directory) as temporary:
         tree = Path(temporary) / 'root'
         subprocess.run([str(unsquashfs), '-no-xattrs', '-quiet', '-no-progress', '-d',
@@ -195,13 +381,11 @@ def build(unit_directory, public_key, dropbear_key, generic=config.ROOTFS,
             dropbear.unlink()
             dropbear.mkdir(mode=0o700)
             dropbear.parent.chmod(etc_mode)
-        for name, (data, mode) in private_files(unit_directory, public_key,
-                                                 dropbear_key).items():
+        for name, (data, mode) in files.items():
             _write(tree, name, data, mode)
-        env = dict(os.environ, TZ='UTC', LC_ALL='C')
-        env.pop('SOURCE_DATE_EPOCH', None)
+        options, env = _mksquashfs_args(mksquashfs)
         partial = Path(temporary) / IMAGE
-        subprocess.run([str(mksquashfs), str(tree), str(partial), *MKSQUASHFS_OPTIONS],
+        subprocess.run([str(mksquashfs), str(tree), str(partial), *options],
                        env=env, check=True, stdout=subprocess.DEVNULL)
         if partial.read_bytes()[:4] != b'hsqs':
             raise ProvisionError('mksquashfs did not produce a SquashFS image')
@@ -210,6 +394,28 @@ def build(unit_directory, public_key, dropbear_key, generic=config.ROOTFS,
         partial.chmod(0o600)
         partial.replace(output)
     return output
+
+
+def _export_address(unit_directory):
+    """Export-port IPv4 address (default 10.77.0.1) from unit or repo network.conf."""
+    for path in (Path(unit_directory) / NETWORK,
+                 config.ROOT / 'platform/rootfs/overlay/etc/w1700k/network.conf'):
+        if path.is_file():
+            for line in path.read_text().splitlines():
+                line = line.strip()
+                if line.startswith('EXPORT_ADDRESS='):
+                    return line.split('=', 1)[1].strip().strip('"\'').split('/', 1)[0]
+    return '10.77.0.1'
+
+
+def write_known_hosts(unit_directory, public, addresses):
+    """Record the unit's SSH host key for each reachable IP (management and export)."""
+    seen = []
+    for addr in addresses:
+        if addr and addr not in seen:
+            seen.append(addr)
+    (Path(unit_directory) / KNOWN_HOSTS).write_text(
+        ''.join(f'{addr} {public}\n' for addr in seen))
 
 
 def provision(unit_directory, authorized_key_path=None, import_host_key=None, address='192.168.1.1',
@@ -228,7 +434,7 @@ def provision(unit_directory, authorized_key_path=None, import_host_key=None, ad
     key = None if no_login_key else authorized_key(authorized_key_path)
     image = build(unit_directory, key, dropbear_key, **({'generic': generic} if generic else {}))
     public = host_public_key(dropbear_key).decode()
-    (unit_directory / KNOWN_HOSTS).write_text(f'{address} {public}\n')
+    write_known_hosts(unit_directory, public, (address, '192.168.1.1', _export_address(unit_directory)))
     carries = 'none' if key is None else paperclip.fingerprint(key.split()[1].decode())
     note = unit_directory / LOGIN_KEY
     if key is not None and note.is_file() and note.read_text().strip() == 'none':

@@ -22,6 +22,12 @@
  *
  * Each port is there only where its owner keeps the thing on it switched on: the loader
  * enables it in the device tree at such a boot, and not otherwise.
+ *
+ * A port has one reader at a time: two would each get some of its bytes and neither a whole
+ * sentence. Whoever reads one holds a lock on it (flock), this program included, and a second
+ * is told so instead of being let in. The other reader there is on a unit is the 802.11
+ * sniffer, which reads the GPS receiver when it is left to (SNIFFER_GPS in
+ * /etc/w1700k/sniffer.conf).
  */
 #define _DEFAULT_SOURCE
 #include <errno.h>
@@ -31,6 +37,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -111,6 +118,15 @@ int main(int argc, char **argv)
 		fprintf(stderr, "w1700k-port-link: %s: %s\n", port, strerror(errno));
 		return 1;
 	}
+	if (flock(fd, LOCK_EX | LOCK_NB)) {
+		if (errno == EWOULDBLOCK)
+			fprintf(stderr, "w1700k-port-link: %s is being read by another program on the unit, and a port has "
+				"one reader (the 802.11 sniffer reads the GPS receiver's unless SNIFFER_GPS=0 in "
+				"/etc/w1700k/sniffer.conf)\n", port);
+		else
+			fprintf(stderr, "w1700k-port-link: %s: %s\n", port, strerror(errno));
+		return 1;
+	}
 	/* A port the device tree leaves disabled still has its device file: it is of no type. */
 	if (isatty(fd) && !ioctl(fd, TIOCGSERIAL, &serial) && serial.type == PORT_UNKNOWN) {
 		fprintf(stderr, "w1700k-port-link: %s is not there: the device tree of this boot leaves the port "
@@ -155,9 +171,8 @@ int main(int argc, char **argv)
 				fprintf(stderr, "w1700k-port-link: %s: %s\n", port, n ? strerror(errno) : "closed");
 				return 1;
 			}
-			continue;
 		}
-		if (ends)			/* standard input ended and the port has said its last */
+		if (ends && !(fds[1].revents & (POLLIN | POLLERR | POLLHUP)))	/* standard input ended and the port has said its last */
 			return 0;
 		if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
 			n = read(STDIN_FILENO, buffer, sizeof(buffer));

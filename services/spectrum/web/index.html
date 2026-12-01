@@ -1,0 +1,898 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>W1700K Spectrum Analyzer</title>
+<style>
+:root {
+  --bg: #0b0f17;
+  --panel: #111827;
+  --panel2: #161f32;
+  --border: #1f2937;
+  --text: #e5e7eb;
+  --muted: #9ca3af;
+  --accent: #38bdf8;
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --bad: #ef4444;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0;
+  background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+}
+header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+  padding: 10px 16px; background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.back {
+  color: var(--accent); text-decoration: none; font-weight: 600;
+  padding: 4px 8px; border: 1px solid #1e3a5f; border-radius: 6px; background: #0c1929;
+}
+.back:hover { background: #12263f; }
+h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: 0.2px; }
+.sub { color: var(--muted); font-size: 12px; }
+.spacer { flex: 1 1 auto; }
+.pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  border: 1px solid var(--border); background: var(--panel2); font-family: var(--mono);
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.dot.warn { background: var(--warn); }
+.dot.bad { background: var(--bad); }
+
+.toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+  padding: 10px 16px; background: #0e1524; border-bottom: 1px solid var(--border);
+}
+.grp {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 8px; padding: 4px 8px;
+}
+.grp label.lbl { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; }
+.band-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border-radius: 6px; cursor: pointer;
+  border: 1px solid #2b384e; background: #141d2e; color: var(--muted);
+  font-weight: 600; font-size: 12px; user-select: none;
+  transition: all 0.12s ease;
+}
+.band-btn.on {
+  border-color: var(--accent); background: #0d2b45; color: #e0f2fe;
+  box-shadow: inset 0 0 0 1px rgba(56,189,248,0.25);
+}
+.band-btn .bdot { width: 7px; height: 7px; border-radius: 50%; background: #374151; }
+.band-btn.on .bdot { background: var(--accent); }
+select, button.ctrl {
+  background: #141d2e; color: var(--text); border: 1px solid #2b384e;
+  border-radius: 6px; padding: 4px 8px; font-size: 12px; cursor: pointer;
+}
+button.ctrl:hover, select:hover { border-color: #4b6182; }
+button.ctrl.active { border-color: var(--warn); color: #fde68a; background: #2c200b; }
+button.ctrl.on { border-color: var(--ok); color: #bbf7d0; background: #0d2a1b; }
+.perf-wrap { display: inline-flex; align-items: center; gap: 8px; }
+input[type="range"].perf-slider {
+  width: 128px; accent-color: var(--accent); cursor: pointer; margin: 0;
+}
+.perf-badge {
+  font-family: var(--mono); font-size: 11px; font-weight: 700;
+  padding: 2px 7px; border-radius: 5px; border: 1px solid #1e3a5f;
+  background: #0c1929; color: #7dd3fc; white-space: nowrap; min-width: 102px; text-align: center;
+}
+.perf-badge.hi { border-color: #92400e; background: #2a1806; color: #fcd34d; }
+.perf-badge.max { border-color: #991b1b; background: #330d12; color: #fca5a5; }
+
+main {
+  padding: 14px 16px 24px; display: flex; flex-direction: column; gap: 14px;
+  max-width: 1520px; margin: 0 auto;
+}
+.card {
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: 10px; overflow: hidden;
+}
+.card-hdr {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  padding: 8px 12px; background: var(--panel2); border-bottom: 1px solid var(--border);
+}
+.card-title { font-weight: 700; font-size: 14px; color: #f3f4f6; }
+.card-range { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.metric {
+  font-family: var(--mono); font-size: 11px; color: var(--muted);
+  padding: 2px 7px; border-radius: 5px; background: #0d1422; border: 1px solid #1e293b;
+}
+.metric b { color: var(--text); }
+.metric.occ b { color: var(--accent); }
+.cursor-readout {
+  margin-left: auto; font-family: var(--mono); font-size: 12px;
+  color: #7dd3fc; min-width: 180px; text-align: right;
+}
+.plots { position: relative; background: #05080f; }
+canvas.spec { display: block; width: 100%; height: 156px; cursor: crosshair; }
+canvas.wf {
+  display: block; width: 100%; height: 196px; cursor: crosshair;
+  border-top: 1px solid #1e293b; image-rendering: pixelated;
+}
+.axis {
+  display: flex; justify-content: space-between; padding: 4px 10px 6px;
+  font-family: var(--mono); font-size: 11px; color: var(--muted);
+  background: #0a101d; border-top: 1px solid #172033;
+}
+.legend-bar {
+  display: flex; align-items: center; gap: 8px; font-family: var(--mono);
+  font-size: 11px; color: var(--muted);
+}
+.swatch { width: 96px; height: 10px; border-radius: 3px; border: 1px solid #2b384e; }
+.err-banner {
+  display: none; padding: 8px 14px; background: #3b1116; color: #fecaca;
+  border-bottom: 1px solid #7f1d1d; font-family: var(--mono); font-size: 12px;
+}
+.err-banner.show { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <a id="hubLink" class="back" href="/">← Hub</a>
+  <div>
+    <h1>Spectrum Analyzer</h1>
+    <div class="sub">Multi-band ICAP0 snapshot sweeper · 2.4 / 5 / 6 GHz · 1–7 Eco→Max CPU profiles</div>
+  </div>
+  <div class="spacer"></div>
+  <div class="legend-bar">
+    <span id="legMin">-80 dBFS</span>
+    <canvas id="legSwatch" class="swatch" width="96" height="10"></canvas>
+    <span id="legMax">-15 dBFS</span>
+  </div>
+  <span class="pill"><span id="stDot" class="dot"></span><span id="stText">Connecting…</span></span>
+  <span id="sweepPill" class="pill">-- ms</span>
+</header>
+<div id="errBanner" class="err-banner"></div>
+
+<div class="toolbar">
+  <div class="grp">
+    <label class="lbl">Bands</label>
+    <button id="b0" class="band-btn on" data-bit="1"><span class="bdot"></span>2.4 GHz</button>
+    <button id="b1" class="band-btn" data-bit="2"><span class="bdot"></span>5 GHz</button>
+    <button id="b2" class="band-btn" data-bit="4"><span class="bdot"></span>6 GHz</button>
+  </div>
+  <div class="grp perf-wrap" title="Performance level 1 (Eco / Low-CPU) to 7 (Max detail, uncapped FPS, all 4 CPU cores)">
+    <label class="lbl" for="rngPerf">Perf</label>
+    <input id="rngPerf" class="perf-slider" type="range" min="1" max="7" step="1" value="1">
+    <span id="perfBadge" class="perf-badge">1 · Eco · 256</span>
+  </div>
+  <div class="grp">
+    <label class="lbl" for="selRate">Rate</label>
+    <select id="selRate">
+      <option value="1">1 Hz</option>
+      <option value="2">2 Hz</option>
+      <option value="5" selected>5 Hz</option>
+      <option value="8">8 Hz</option>
+      <option value="10">10 Hz</option>
+      <option value="12">12 Hz</option>
+      <option value="18">18 Hz</option>
+      <option value="28">28 Hz</option>
+      <option value="40">40 Hz</option>
+      <option value="0">Max</option>
+    </select>
+    <label class="lbl" for="selAvg">Avg</label>
+    <select id="selAvg">
+      <option value="1">1×</option>
+      <option value="2" selected>2×</option>
+      <option value="4">4×</option>
+    </select>
+    <label class="lbl" for="selGain">Gain</label>
+    <select id="selGain">
+      <option value="agc" selected>AGC</option>
+      <option value="4,9">Max (4,9)</option>
+      <option value="3,9">High (3,9)</option>
+      <option value="2,9">Med (2,9)</option>
+      <option value="1,9">Low (1,9)</option>
+      <option value="0,5">Min (0,5)</option>
+    </select>
+  </div>
+  <div class="grp">
+    <label class="lbl" for="selPal">Palette</label>
+    <select id="selPal">
+      <option value="sdrsharp" selected>SDR#</option>
+      <option value="turbo">Turbo</option>
+      <option value="viridis">Viridis</option>
+      <option value="classic">Classic</option>
+      <option value="gray">Gray</option>
+    </select>
+    <label class="lbl" for="selRange">Scale</label>
+    <select id="selRange">
+      <option value="-80,-15" selected>-80..-15 dB</option>
+      <option value="-95,-20">-95..-20 dB</option>
+      <option value="-105,-25">-105..-25 dB</option>
+      <option value="auto">Auto</option>
+    </select>
+  </div>
+  <div class="grp">
+    <button id="btnPeak" class="ctrl on">Peak Hold</button>
+    <button id="btnResetPeak" class="ctrl">Reset Peak</button>
+    <button id="btnCh" class="ctrl on">Wi-Fi Ch</button>
+    <button id="btnPause" class="ctrl">Pause</button>
+  </div>
+</div>
+
+<main id="cards"></main>
+
+<script>
+(() => {
+  /* Palettes copied verbatim from upstream host/spectrum/web/render.js for visual consistency. */
+  const PALETTES = {
+    sdrsharp: ['000000','000020','000030','000050','000091','1E90FF','FFFF00','FE6D16','FF0000','C60000','9F0000','750000','4A0000'],
+    classic:  ['000000','000000','000050','1E90FF','ADD8E6','FFFFFF'],
+    turbo:    ['30123B','4145AB','4675ED','39A2FC','1BCFD4','24ECA6','61FC6C','A4FC3B','D1E834','F3C63A','FE9B2D','F36315','D93806','B11901','7A0402'],
+    viridis:  ['440154','482878','3E4989','31688E','26828E','1F9E89','35B779','6DCD59','B4DE2C','FDE725'],
+    gray:     ['000000','FFFFFF'],
+  };
+
+  /* Wi-Fi channel marker tables matching upstream host/w1700k/occupancy.py. */
+  const BAND_META = [
+    {
+      band: 0, bit: 1, title: '2.4 GHz ISM', range: '2400 – 2496 MHz · 160 Msps (1 step)',
+      start: 2400, stop: 2496, bins: 154,
+      channels: [
+        {ch:'1', f:2412}, {ch:'3', f:2422}, {ch:'6', f:2437},
+        {ch:'9', f:2452}, {ch:'11', f:2462}, {ch:'13', f:2472}, {ch:'14', f:2484}
+      ],
+      labelOf: (f) => {
+        const c = Math.round((f - 2407) / 5);
+        if (c >= 1 && c <= 13) return 'Ch ' + c;
+        if (Math.abs(f - 2484) <= 6) return 'Ch 14';
+        return '';
+      }
+    },
+    {
+      band: 1, bit: 2, title: '5 GHz UNII-1..4', range: '5150 – 5895 MHz · 320 Msps (4 stitched steps)',
+      start: 5150, stop: 5895, bins: 300,
+      channels: [
+        {ch:'36', f:5180}, {ch:'48', f:5240}, {ch:'52', f:5260}, {ch:'64', f:5320},
+        {ch:'100', f:5500}, {ch:'116', f:5580}, {ch:'132', f:5660}, {ch:'149', f:5745}, {ch:'165', f:5825}
+      ],
+      labelOf: (f) => {
+        const c = Math.round((f - 5000) / 5);
+        return (c >= 36 && c <= 177) ? ('Ch ' + c) : '';
+      }
+    },
+    {
+      band: 2, bit: 4, title: '6 GHz Wi-Fi 6E / 7', range: '5925 – 7125 MHz · 320 Msps (6 stitched steps)',
+      start: 5925, stop: 7125, bins: 300,
+      channels: [
+        {ch:'5', f:5975}, {ch:'37', f:6135}, {ch:'69', f:6295}, {ch:'101', f:6455},
+        {ch:'133', f:6615}, {ch:'165', f:6775}, {ch:'197', f:6935}, {ch:'229', f:7095}
+      ],
+      labelOf: (f) => {
+        const c = Math.round((f - 5950) / 5);
+        return (c >= 1 && c <= 233) ? ('Ch ' + c) : '';
+      }
+    }
+  ];
+
+  const PERF_META = [
+    null,
+    { level: 1, name: 'Eco',      fft: 256,  rate: 5,  avg: 2, workers: 1, cls: '' },
+    { level: 2, name: 'Light',    fft: 256,  rate: 8,  avg: 4, workers: 1, cls: '' },
+    { level: 3, name: 'Balanced', fft: 512,  rate: 12, avg: 2, workers: 2, cls: '' },
+    { level: 4, name: 'Detailed', fft: 512,  rate: 18, avg: 4, workers: 2, cls: '' },
+    { level: 5, name: 'High',     fft: 1024, rate: 28, avg: 1, workers: 3, cls: 'hi' },
+    { level: 6, name: 'Ultra',    fft: 1024, rate: 40, avg: 2, workers: 3, cls: 'hi' },
+    { level: 7, name: 'Max',      fft: 2048, rate: 0,  avg: 1, workers: 4, cls: 'max' },
+  ];
+
+  const WF_ROWS = 196;
+  const $ = (id) => document.getElementById(id);
+  const hubLink = $('hubLink');
+  if (location.hostname) hubLink.href = location.protocol + '//' + location.hostname + '/';
+
+  let lut = new Uint8Array(256 * 4);
+  let state = {
+    bands_mask: 1, perf: 1, fft_n: 256, rate_hz: 5, avg_blocks: 2, gain: 'agc', paused: false,
+    showPeak: true, showCh: true, palette: 'sdrsharp',
+    minDb: -80, maxDb: -15, autoScale: false
+  };
+  let perfDragging = false;
+  let perfTimer = null;
+
+  function renderPerfUi(level, fftOverride) {
+    const pm = PERF_META[level] || PERF_META[1];
+    $('rngPerf').value = String(pm.level);
+    const b = $('perfBadge');
+    b.textContent = pm.level + ' · ' + pm.name + ' · ' + (fftOverride || pm.fft);
+    b.className = 'perf-badge' + (pm.cls ? (' ' + pm.cls) : '');
+    b.title = `Level ${pm.level} (${pm.name}): ${pm.fft}-pt FFT, ${pm.workers} CPU core${pm.workers > 1 ? 's' : ''}, ${pm.rate ? (pm.rate + ' Hz') : 'Uncapped Max'}`;
+  }
+
+  function buildLut(name) {
+    const stops = (PALETTES[name] || PALETTES.sdrsharp).map(hex => [
+      parseInt(hex.slice(0,2), 16), parseInt(hex.slice(2,4), 16), parseInt(hex.slice(4,6), 16)
+    ]);
+    for (let i = 0; i < 256; i++) {
+      const t = (i / 255) * (stops.length - 1);
+      const a = Math.floor(t), b = Math.min(stops.length - 1, a + 1), f = t - a;
+      lut[i*4]   = Math.round(stops[a][0] + (stops[b][0] - stops[a][0]) * f);
+      lut[i*4+1] = Math.round(stops[a][1] + (stops[b][1] - stops[a][1]) * f);
+      lut[i*4+2] = Math.round(stops[a][2] + (stops[b][2] - stops[a][2]) * f);
+      lut[i*4+3] = 255;
+    }
+    const sw = $('legSwatch'), ctx = sw.getContext('2d');
+    const img = ctx.createImageData(sw.width, sw.height);
+    for (let x = 0; x < sw.width; x++) {
+      const idx = Math.min(255, Math.round(x * 255 / (sw.width - 1))) * 4;
+      for (let y = 0; y < sw.height; y++) {
+        const o = (y * sw.width + x) * 4;
+        img.data[o] = lut[idx]; img.data[o+1] = lut[idx+1]; img.data[o+2] = lut[idx+2]; img.data[o+3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  /* Per-band DOM & rendering state */
+  const views = BAND_META.map((m) => {
+    const el = document.createElement('section');
+    el.className = 'card';
+    el.style.display = (state.bands_mask & m.bit) ? '' : 'none';
+    const ticks = [];
+    for (let i = 0; i <= 6; i++) {
+      const f = m.start + (m.stop - m.start) * (i / 6);
+      ticks.push(`<span>${f.toFixed(0)} MHz</span>`);
+    }
+    el.innerHTML = `
+      <div class="card-hdr">
+        <span class="card-title">${m.title}</span>
+        <span class="card-range">${m.range}</span>
+        <span class="metric">Peak <b class="m-peak">--</b></span>
+        <span class="metric">Floor <b class="m-floor">--</b></span>
+        <span class="metric occ">Usage <b class="m-occ">--</b></span>
+        <span class="metric">Bins <b class="m-bins">${m.bins}</b></span>
+        <span class="metric">Sweep <b class="m-ms">--</b></span>
+        <span class="cursor-readout">Hover to inspect</span>
+      </div>
+      <div class="plots">
+        <canvas class="spec" width="900" height="156"></canvas>
+        <canvas class="wf" width="${m.bins}" height="${WF_ROWS}"></canvas>
+      </div>
+      <div class="axis">${ticks.join('')}</div>
+    `;
+    $('cards').appendChild(el);
+    const specCv = el.querySelector('canvas.spec');
+    const wfCv = el.querySelector('canvas.wf');
+    const specCtx = specCv.getContext('2d', {alpha: false});
+    const wfCtx = wfCv.getContext('2d', {alpha: false, willReadFrequently: false});
+    wfCtx.fillStyle = '#000';
+    wfCtx.fillRect(0, 0, m.bins, WF_ROWS);
+    const gridCv = document.createElement('canvas');
+    gridCv.width = 900; gridCv.height = 156;
+
+    const v = {
+      meta: m, el, specCv, specCtx, wfCv, wfCtx,
+      gridCv, gridCtx: gridCv.getContext('2d', {alpha: false}),
+      gridKey: '', specGrad: null, specGradH: 0, cssW: 900,
+      wfRowImg: wfCtx.createImageData(m.bins, 1),
+      wfPending: [],
+      qBuf: new Uint8Array(1280),
+      elPeak: el.querySelector('.m-peak'),
+      elFloor: el.querySelector('.m-floor'),
+      elOcc: el.querySelector('.m-occ'),
+      elBins: el.querySelector('.m-bins'),
+      elMs: el.querySelector('.m-ms'),
+      elCursor: el.querySelector('.cursor-readout'),
+      cur: null, smooth: null, peak: null,
+      hoverFrac: -1, lastFloor: -95, lastPeak: -30,
+      lastOcc: 0, lastMs: 0, lastBins: m.bins, lastFft: 256,
+      lastDomMs: 0, dirty: false
+    };
+
+    const onMove = (ev) => {
+      const r = ev.target.getBoundingClientRect();
+      v.hoverFrac = Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width)));
+      updateCursor(v);
+      drawSpectrum(v);
+    };
+    const onLeave = () => {
+      v.hoverFrac = -1;
+      v.elCursor.textContent = 'Hover to inspect';
+      drawSpectrum(v);
+    };
+    specCv.addEventListener('mousemove', onMove);
+    wfCv.addEventListener('mousemove', onMove);
+    specCv.addEventListener('mouseleave', onLeave);
+    wfCv.addEventListener('mouseleave', onLeave);
+    return v;
+  });
+
+  function measureViews() {
+    for (const v of views) {
+      if (v.el.style.display === 'none') continue;
+      const w = Math.max(300, Math.round(v.specCv.clientWidth || 900));
+      if (w !== v.cssW) {
+        v.cssW = w;
+        v.specCv.width = w;
+        v.gridCv.width = w;
+        v.gridKey = '';
+      }
+    }
+  }
+
+  function dbRangeFor(v) {
+    if (state.autoScale && v.cur) {
+      const lo = Math.max(-120, Math.floor((v.lastFloor - 6) / 5) * 5);
+      const hi = Math.min(0, Math.max(lo + 30, Math.ceil((v.lastPeak + 10) / 5) * 5));
+      return [lo, hi];
+    }
+    return [state.minDb, state.maxDb];
+  }
+
+  function updateCursor(v) {
+    if (v.hoverFrac < 0) return;
+    const f = v.meta.start + (v.meta.stop - v.meta.start) * v.hoverFrac;
+    const ch = v.meta.labelOf(f);
+    let dbTxt = '-- dBFS';
+    if (v.cur) {
+      const idx = Math.min(v.cur.length - 1, Math.floor(v.hoverFrac * v.cur.length));
+      dbTxt = v.cur[idx].toFixed(1) + ' dBFS';
+      if (state.showPeak && v.peak) dbTxt += ' (pk ' + v.peak[idx].toFixed(1) + ')';
+    }
+    v.elCursor.textContent = f.toFixed(1) + ' MHz · ' + dbTxt + (ch ? ' · ' + ch : '');
+  }
+
+  function ensureGrid(v, w, h, lo, hi) {
+    const key = w + ':' + h + ':' + lo + ':' + hi + ':' + (state.showCh ? 1 : 0);
+    if (v.gridKey === key) return;
+    v.gridKey = key;
+    if (v.gridCv.width !== w) v.gridCv.width = w;
+    if (v.gridCv.height !== h) v.gridCv.height = h;
+    const ctx = v.gridCtx;
+    const spanDb = Math.max(10, hi - lo);
+    const yScale = (h - 14) / spanDb;
+    const yBase = h - 6;
+
+    ctx.fillStyle = '#060a12';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = '#152033';
+    ctx.lineWidth = 1;
+    ctx.font = '10px ui-monospace, monospace';
+    ctx.fillStyle = '#64748b';
+    ctx.beginPath();
+    for (let g = 0; g <= 4; g++) {
+      const db = lo + (spanDb * g) / 4;
+      const y = Math.round(yBase - Math.max(0, Math.min(spanDb, db - lo)) * yScale) + 0.5;
+      ctx.moveTo(0, y); ctx.lineTo(w, y);
+      ctx.fillText(db.toFixed(0) + ' dB', 6, Math.max(11, y - 3));
+    }
+    ctx.stroke();
+
+    if (state.showCh) {
+      ctx.strokeStyle = 'rgba(56,189,248,0.16)';
+      ctx.fillStyle = 'rgba(125,211,252,0.58)';
+      ctx.beginPath();
+      for (const c of v.meta.channels) {
+        const x = Math.round(((c.f - v.meta.start) / (v.meta.stop - v.meta.start)) * w) + 0.5;
+        ctx.moveTo(x, 0); ctx.lineTo(x, h);
+        ctx.fillText(c.ch, x + 3, 12);
+      }
+      ctx.stroke();
+    }
+  }
+
+  function drawSpectrum(v) {
+    const cv = v.specCv;
+    const w = v.cssW || 900;
+    if (cv.width !== w) cv.width = w;
+    const h = cv.height;
+    const ctx = v.specCtx;
+    const [lo, hi] = dbRangeFor(v);
+    const spanDb = Math.max(10, hi - lo);
+    const invSpan = (h - 14) / spanDb;
+    const yBase = h - 6;
+
+    /* Single GPU blit for cached background + grid + Wi-Fi channel guides. */
+    ensureGrid(v, w, h, lo, hi);
+    ctx.drawImage(v.gridCv, 0, 0);
+
+    if (v.smooth) {
+      const smooth = v.smooth;
+      const n = smooth.length;
+      if (!v.specGrad || v.specGradH !== h) {
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, 'rgba(56,189,248,0.45)');
+        g.addColorStop(0.7, 'rgba(30,144,255,0.18)');
+        g.addColorStop(1, 'rgba(0,0,40,0.02)');
+        v.specGrad = g;
+        v.specGradH = h;
+      }
+
+      /* Max-hold pixel decimation when bins > CSS pixels (sharper peaks, 2-3x fewer path ops). */
+      const pts = n > w ? w : n;
+      const dx = pts > 1 ? (w / (pts - 1)) : 0;
+
+      const tracePath = (arr) => {
+        ctx.beginPath();
+        if (n > w) {
+          for (let px = 0; px < w; px++) {
+            const i0 = (px * n / w) | 0;
+            const i1 = Math.max(i0 + 1, ((px + 1) * n / w) | 0);
+            let mx = arr[i0];
+            for (let i = i0 + 1; i < i1 && i < n; i++) {
+              if (arr[i] > mx) mx = arr[i];
+            }
+            const t = mx <= lo ? 0 : (mx >= hi ? spanDb : (mx - lo));
+            const y = yBase - t * invSpan;
+            if (px === 0) ctx.moveTo(0, y); else ctx.lineTo(px, y);
+          }
+        } else {
+          for (let i = 0; i < n; i++) {
+            const val = arr[i];
+            const t = val <= lo ? 0 : (val >= hi ? spanDb : (val - lo));
+            const y = yBase - t * invSpan;
+            if (i === 0) ctx.moveTo(0, y); else ctx.lineTo(i * dx, y);
+          }
+        }
+      };
+
+      tracePath(smooth);
+      ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath();
+      ctx.fillStyle = v.specGrad;
+      ctx.fill();
+
+      if (state.showPeak && v.peak) {
+        tracePath(v.peak);
+        ctx.strokeStyle = 'rgba(245,158,11,0.75)';
+        ctx.lineWidth = 1.15;
+        ctx.stroke();
+      }
+
+      tracePath(smooth);
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    if (v.hoverFrac >= 0) {
+      const x = Math.round(v.hoverFrac * w) + 0.5;
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+  }
+
+  /* GPU-accelerated waterfall: shift existing image down via drawImage self-blit and upload
+   * only the new 1-row ImageData (4.8 KB instead of 940 KB -> 196x less CPU->GPU traffic). */
+  function flushWaterfall(v) {
+    const k = v.wfPending.length;
+    if (!k) return;
+    const w = v.wfCv.width, h = WF_ROWS;
+    const ctx = v.wfCtx;
+    if (k < h) {
+      ctx.drawImage(v.wfCv, 0, 0, w, h - k, 0, k, w, h - k);
+    }
+    const [lo, hi] = dbRangeFor(v);
+    const inv = 255 / Math.max(10, hi - lo);
+    const rowData = v.wfRowImg.data;
+    /* Paint newest queued row at y=0, older pending rows right below it. */
+    for (let r = 0; r < k; r++) {
+      const vals = v.wfPending[k - 1 - r];
+      const n = vals.length;
+      if (n === w) {
+        for (let x = 0; x < w; x++) {
+          let ci = ((vals[x] - lo) * inv) | 0;
+          if (ci < 0) ci = 0; else if (ci > 255) ci = 255;
+          const c = ci << 2;
+          const o = x << 2;
+          rowData[o] = lut[c]; rowData[o + 1] = lut[c + 1]; rowData[o + 2] = lut[c + 2]; rowData[o + 3] = 255;
+        }
+      } else {
+        for (let x = 0; x < w; x++) {
+          const idx = Math.min(n - 1, ((x * n) / w) | 0);
+          let ci = ((vals[idx] - lo) * inv) | 0;
+          if (ci < 0) ci = 0; else if (ci > 255) ci = 255;
+          const c = ci << 2;
+          const o = x << 2;
+          rowData[o] = lut[c]; rowData[o + 1] = lut[c + 1]; rowData[o + 2] = lut[c + 2]; rowData[o + 3] = 255;
+        }
+      }
+      ctx.putImageData(v.wfRowImg, 0, r);
+    }
+    v.wfPending.length = 0;
+  }
+
+  let rafPending = false;
+  let lastHeaderDomMs = 0;
+  let lastSweepMs = 0, lastFftN = 256;
+
+  function schedulePaint() {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame((now) => {
+      rafPending = false;
+      for (const v of views) {
+        if (!v.dirty) continue;
+        v.dirty = false;
+        if (v.el.style.display === 'none') {
+          v.wfPending.length = 0;
+          continue;
+        }
+        flushWaterfall(v);
+        drawSpectrum(v);
+        if (now - v.lastDomMs >= 200) {
+          v.lastDomMs = now;
+          v.elPeak.textContent = v.lastPeak.toFixed(1) + ' dBFS';
+          v.elFloor.textContent = v.lastFloor.toFixed(1) + ' dBFS';
+          v.elOcc.textContent = v.lastOcc.toFixed(0) + '%';
+          if (v.elBins) v.elBins.textContent = String(v.lastBins);
+          v.elMs.textContent = v.lastMs.toFixed(1) + ' ms';
+          updateCursor(v);
+        }
+      }
+      if (now - lastHeaderDomMs >= 200 && lastSweepMs > 0) {
+        lastHeaderDomMs = now;
+        const fpsTxt = liveFps > 0 ? (' · ' + liveFps.toFixed(1) + ' fps') : '';
+        $('sweepPill').textContent = lastSweepMs.toFixed(1) + ' ms' + fpsTxt + ' · ' + lastFftN + '-pt';
+      }
+    });
+  }
+
+  let fpsWinCount = 0, fpsWinT0 = performance.now(), liveFps = 0;
+
+  function decodeBins(v, f) {
+    if (typeof f.b64 === 'string' && f.b64.length) {
+      const bin = atob(f.b64);
+      const n = bin.length;
+      if (v.qBuf.length < n) v.qBuf = new Uint8Array(n);
+      for (let i = 0; i < n; i++) v.qBuf[i] = bin.charCodeAt(i);
+      return n;
+    }
+    if (Array.isArray(f.q) && f.q.length) {
+      const n = f.q.length;
+      if (v.qBuf.length < n) v.qBuf = new Uint8Array(n);
+      for (let i = 0; i < n; i++) v.qBuf[i] = f.q[i];
+      return n;
+    }
+    return 0;
+  }
+
+  function ingestFrame(f) {
+    const v = views[f.band];
+    if (!v) return;
+    const n = decodeBins(v, f);
+    if (!n) return;
+    const qb = v.qBuf;
+    const minDb = f.min_db, stepDb = f.step_db;
+
+    if (v.wfCv.width !== n) {
+      v.wfCv.width = n;
+      v.wfCtx.fillStyle = '#000';
+      v.wfCtx.fillRect(0, 0, n, WF_ROWS);
+      v.wfRowImg = v.wfCtx.createImageData(n, 1);
+      v.wfPending.length = 0;
+    }
+    if (!v.cur || v.cur.length !== n) {
+      v.cur = new Float32Array(n);
+      v.smooth = new Float32Array(n);
+      v.peak = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const db = minDb + qb[i] * stepDb;
+        v.cur[i] = db; v.smooth[i] = db; v.peak[i] = db;
+      }
+    } else {
+      const cur = v.cur, sm = v.smooth, pk = v.peak;
+      for (let i = 0; i < n; i++) {
+        const db = minDb + qb[i] * stepDb;
+        cur[i] = db;
+        sm[i] = db > sm[i] ? (0.75 * db + 0.25 * sm[i]) : (0.35 * db + 0.65 * sm[i]);
+        if (db > pk[i]) pk[i] = db;
+      }
+    }
+    v.lastFloor = f.floor_db;
+    v.lastPeak = f.peak_db;
+    v.lastOcc = f.occ_pct;
+    v.lastMs = f.sweep_ms;
+    v.lastBins = n;
+    v.lastFft = f.fft_n || v.lastFft;
+    lastSweepMs = f.sweep_ms;
+    lastFftN = v.lastFft;
+
+    fpsWinCount++;
+    const now = performance.now();
+    if (now - fpsWinT0 >= 500) {
+      liveFps = (fpsWinCount * 1000) / (now - fpsWinT0);
+      fpsWinCount = 0;
+      fpsWinT0 = now;
+    }
+    /* Queue a snapshot copy only if multiple frames arrive before rAF; cap at 6 rows. */
+    if (v.wfPending.length >= 6) v.wfPending.shift();
+    v.wfPending.push(new Float32Array(v.cur));
+    v.dirty = true;
+    schedulePaint();
+  }
+
+  function syncBandCards() {
+    for (const v of views) {
+      const on = (state.bands_mask & v.meta.bit) !== 0;
+      v.el.style.display = on ? '' : 'none';
+      const btn = $('b' + v.meta.band);
+      if (btn) btn.classList.toggle('on', on);
+    }
+    measureViews();
+    for (const v of views) {
+      if (v.el.style.display !== 'none') drawSpectrum(v);
+    }
+  }
+
+  async function sendControl(patch) {
+    try {
+      const r = await fetch('/api/control', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(patch)
+      });
+      const j = await r.json();
+      if (!j.ok && j.error) showErr(j.error);
+    } catch (e) {
+      showErr('Control request failed: ' + e.message);
+    }
+  }
+
+  function showErr(msg) {
+    const b = $('errBanner');
+    b.textContent = msg || '';
+    b.classList.toggle('show', !!msg);
+  }
+
+  async function pollStatus() {
+    try {
+      const r = await fetch('/api/status');
+      const s = await r.json();
+      const dot = $('stDot'), txt = $('stText');
+      if (s.config) {
+        state.bands_mask = s.config.bands_mask;
+        if (!perfDragging && s.config.perf) {
+          state.perf = s.config.perf;
+          state.fft_n = s.config.fft_n || state.fft_n;
+          renderPerfUi(state.perf, state.fft_n);
+        }
+        state.rate_hz = s.config.rate_hz;
+        state.avg_blocks = s.config.avg_blocks;
+        state.paused = !!s.config.paused;
+        state.gain = s.config.gain || 'agc';
+        $('selRate').value = String(state.rate_hz);
+        $('selAvg').value = String(state.avg_blocks);
+        $('selGain').value = state.gain;
+        $('btnPause').classList.toggle('active', state.paused);
+        $('btnPause').textContent = state.paused ? 'Resume' : 'Pause';
+        syncBandCards();
+      }
+      dot.className = 'dot ' + (s.state === 'sweeping' ? 'ok' : (s.state === 'paused' || s.state === 'idle' ? 'warn' : 'bad'));
+      txt.textContent = (s.state || 'unknown').toUpperCase() + (s.demo ? ' (DEMO)' : '');
+      if (s.stats && s.stats.avg_sweep_ms > 0) {
+        const fTxt = s.stats.fps > 0 ? (' · ' + s.stats.fps.toFixed(1) + ' fps') : '';
+        $('sweepPill').textContent = s.stats.avg_sweep_ms.toFixed(1) + ' ms' + fTxt + ' · ' + state.fft_n + '-pt';
+      }
+      showErr(s.error || '');
+    } catch {
+      $('stDot').className = 'dot bad';
+      $('stText').textContent = 'OFFLINE';
+    }
+  }
+
+  /* Bind controls */
+  const applyPerfLevel = (lv) => {
+    const pm = PERF_META[lv] || PERF_META[1];
+    state.perf = pm.level;
+    state.fft_n = pm.fft;
+    state.rate_hz = pm.rate;
+    state.avg_blocks = pm.avg;
+    renderPerfUi(pm.level, pm.fft);
+    $('selRate').value = String(pm.rate);
+    $('selAvg').value = String(pm.avg);
+    clearTimeout(perfTimer);
+    perfTimer = setTimeout(() => {
+      perfDragging = false;
+      sendControl({perf: pm.level});
+    }, 80);
+  };
+  $('rngPerf').addEventListener('input', (e) => {
+    perfDragging = true;
+    applyPerfLevel(Number(e.target.value));
+  });
+  $('rngPerf').addEventListener('change', (e) => {
+    perfDragging = false;
+    clearTimeout(perfTimer);
+    const lv = Number(e.target.value);
+    const pm = PERF_META[lv] || PERF_META[1];
+    state.perf = pm.level; state.fft_n = pm.fft; state.rate_hz = pm.rate; state.avg_blocks = pm.avg;
+    renderPerfUi(pm.level, pm.fft);
+    $('selRate').value = String(pm.rate);
+    $('selAvg').value = String(pm.avg);
+    sendControl({perf: pm.level});
+  });
+
+  for (const id of ['b0','b1','b2']) {
+    $(id).addEventListener('click', () => {
+      const bit = Number($(id).dataset.bit);
+      const next = state.bands_mask ^ bit;
+      if (next === 0) return; /* keep at least 1 band selected */
+      state.bands_mask = next;
+      syncBandCards();
+      sendControl({bands_mask: state.bands_mask});
+    });
+  }
+  $('selRate').addEventListener('change', (e) => {
+    state.rate_hz = Number(e.target.value);
+    sendControl({rate_hz: state.rate_hz});
+  });
+  $('selAvg').addEventListener('change', (e) => {
+    state.avg_blocks = Number(e.target.value);
+    sendControl({avg_blocks: state.avg_blocks});
+  });
+  $('selGain').addEventListener('change', (e) => {
+    state.gain = e.target.value;
+    sendControl({gain: state.gain});
+  });
+  $('selPal').addEventListener('change', (e) => {
+    state.palette = e.target.value;
+    buildLut(state.palette);
+  });
+  $('selRange').addEventListener('change', (e) => {
+    if (e.target.value === 'auto') {
+      state.autoScale = true;
+      $('legMin').textContent = 'Auto'; $('legMax').textContent = 'Auto';
+    } else {
+      const [lo, hi] = e.target.value.split(',').map(Number);
+      state.autoScale = false; state.minDb = lo; state.maxDb = hi;
+      $('legMin').textContent = lo + ' dBFS'; $('legMax').textContent = hi + ' dBFS';
+    }
+    views.forEach(drawSpectrum);
+  });
+  $('btnPeak').addEventListener('click', () => {
+    state.showPeak = !state.showPeak;
+    $('btnPeak').classList.toggle('on', state.showPeak);
+    views.forEach(drawSpectrum);
+  });
+  $('btnResetPeak').addEventListener('click', () => {
+    for (const v of views) { if (v.peak && v.cur) v.peak.set(v.cur); drawSpectrum(v); }
+  });
+  $('btnCh').addEventListener('click', () => {
+    state.showCh = !state.showCh;
+    $('btnCh').classList.toggle('on', state.showCh);
+    views.forEach(drawSpectrum);
+  });
+  $('btnPause').addEventListener('click', () => {
+    state.paused = !state.paused;
+    $('btnPause').classList.toggle('active', state.paused);
+    $('btnPause').textContent = state.paused ? 'Resume' : 'Pause';
+    sendControl({paused: state.paused});
+  });
+
+  window.addEventListener('resize', () => { measureViews(); views.forEach(drawSpectrum); });
+
+  buildLut(state.palette);
+  syncBandCards();
+  pollStatus();
+  setInterval(pollStatus, 2000);
+
+  let es = null;
+  function connectSse() {
+    if (es) es.close();
+    es = new EventSource('/events?fmt=b64');
+    es.addEventListener('frame', (ev) => {
+      try { ingestFrame(JSON.parse(ev.data)); } catch {}
+    });
+    es.onerror = () => {
+      $('stDot').className = 'dot warn';
+      $('stText').textContent = 'RECONNECTING';
+    };
+  }
+  connectSse();
+})();
+</script>
+</body>
+</html>

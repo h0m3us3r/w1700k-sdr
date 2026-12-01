@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["numpy"]
+# ///
 """How the two channels of a two-channel stream stand to each other: gain, phase and delay.
 
 The two channels are two receive chains sampled at the same instants (`w1700k start --channels

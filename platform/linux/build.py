@@ -1,5 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Build the unit's Linux kernel and device tree.
 
     platform/linux/build.py           # source, firmware, config, Image and DTB
@@ -11,7 +15,7 @@ toolchain (platform/rootfs/build.py toolchain).
 
 Outputs: platform/build/linux/arch/arm64/boot/Image and
 platform/build/linux/sdr/an7581-w1700k-sdr.dtb. The external module and the
-unit-side clients are built against this tree by `make -C platform/linux module reader`.
+unit-side clients are built against this tree by `uv run platform/linux/sdr.py`.
 """
 import os
 from pathlib import Path

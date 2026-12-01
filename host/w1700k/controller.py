@@ -63,6 +63,10 @@ READ_STATE = f'cat /proc/sys/kernel/random/boot_id; cut -d" " -f1 /proc/uptime; 
 # Another session's long operation is waited for this long, and believed for as long: a session
 # killed in the middle of one leaves its mark behind.
 BUSY_WAIT = 120.0
+# On-unit sniffer daemons hold the radio indefinitely (writing state.json on start/change, not
+# every second). `load()` takes over immediately because Radio.replace_module() stops them; other
+# operations refuse immediately rather than stalling for BUSY_WAIT and colliding.
+SNIFFER_SESSIONS = frozenset({'sniffer', 'elrs', 'esb', 'droneid', 'spectrum', 'tx'})
 BANDS = (0, 1, 2)
 DEFAULT_BAND = 1
 PACKINGS = config.PACKINGS
@@ -153,6 +157,7 @@ class Controller:
         self._unit_clock = None           # the unit's uptime minus this host's monotonic clock
         self.busy_other = None            # another session's long operation, and when it began
         self._busy_other_since = None     # (the unit's uptime)
+        self._busy_is_sniffer = False     # True when an on-unit sniffer daemon holds the radio
         self.busy = None
         self.error = None
         self._reset()
@@ -254,8 +259,12 @@ class Controller:
             self._log('warn', 'the unit has rebooted: its radio is not loaded')
             self._close_ctl()
             self._reset()
+        elif not saved and self.loaded:
+            self._close_ctl()
+            self._reset()
         self.boot_id, self._seen = boot_id, saved
         self.busy_other = None
+        self._busy_is_sniffer = False
         try:
             record = json.loads(saved) if saved else None
             if record and record.get('boot_id') == self.boot_id:
@@ -266,6 +275,8 @@ class Controller:
         return True
 
     def _busy_fresh(self):
+        if self._busy_is_sniffer:
+            return True
         now, since = self._unit_now(), self._busy_other_since
         # (two sessions' readings of the unit's clock differ by their round trips: a mark that
         # seems to lie a moment ahead is a fresh one)
@@ -298,6 +309,7 @@ class Controller:
             self.synth_locked = list(locks)
         busy = record.get('busy') if record.get('session') != self.session else None
         self._busy_other_since = record.get('busy_since')
+        self._busy_is_sniffer = record.get('session') in SNIFFER_SESSIONS
         self.busy_other = busy if isinstance(busy, str) and self._busy_fresh() else None
 
     # --- operations ---
@@ -307,8 +319,12 @@ class Controller:
         that is refused (Refused: the receiver stays as it was) is logged, not recorded: the
         state's error is what is wrong with the receiver, and it keeps the one it had."""
         before = self.error
+        had_sniffer = False
         try:
-            self._wait_turn()
+            had_sniffer = self._wait_turn(allow_sniffer_takeover=(busy == 'loading'))
+        except Refused as exc:
+            self._log('error', str(exc))
+            raise
         except Exception as exc:
             self.error = str(exc)
             self._log('error', self.error)
@@ -316,8 +332,9 @@ class Controller:
             raise
         self.busy, self.error = busy, None
         self._changed()
+        self._sniffer_taken_over = not had_sniffer
         try:
-            if busy:
+            if busy and not had_sniffer:
                 self._save()        # the other sessions show it, and wait
             return operation(*args)
         except Refused as exc:
@@ -330,24 +347,37 @@ class Controller:
             raise
         finally:
             self.busy = None
-            if busy:
+            if busy and self._sniffer_taken_over:
                 try:
                     self._save()
                 except Exception as exc:        # the unit is gone: the others will see that themselves
                     self._log('warn', f'the receiver state was not saved: {exc}')
             self._changed()
 
-    def _wait_turn(self):
+    def _wait_turn(self, allow_sniffer_takeover=False):
         """The receiver as the unit holds it now, once no other session is in the middle of a long
-        operation on it."""
+        operation on it. Returns True if an on-unit sniffer is being taken over by load()."""
         self._follow()
+        if self.busy_other and self._busy_is_sniffer:
+            if allow_sniffer_takeover:
+                self.busy_other = None
+                self._busy_is_sniffer = False
+                return True
+            raise Refused(self.busy_other)
         deadline = time.monotonic() + BUSY_WAIT
         while self.busy_other and time.monotonic() < deadline:
             time.sleep(0.3)
             self._follow()
+            if self.busy_other and self._busy_is_sniffer:
+                if allow_sniffer_takeover:
+                    self.busy_other = None
+                    self._busy_is_sniffer = False
+                    return True
+                raise Refused(self.busy_other)
         if self.busy_other:
             self._log('warn', f'another session has been {self.busy_other} for {BUSY_WAIT:.0f} s: going ahead')
             self.busy_other = None
+        return False
 
     def load(self, band=None):
         """Download our firmware and bring the radio up from cold, every band at its LO and sample rate."""
@@ -424,6 +454,9 @@ class Controller:
         return self.run(None, self._filter_follow, bool(on))
 
     def trim(self, code):
+        return self.run(None, self._trim, code)
+
+    def _trim(self, code):
         self._require_loaded()
         return rf.set_trim(self._session(), self.band, code)
 
@@ -434,10 +467,12 @@ class Controller:
         return self.run(None, self._occupancy, seconds, per_second, threshold_db, keep)
 
     def rf_status(self):
+        return self.run(None, self._rf_status)
+
+    def _rf_status(self):
         self._require_loaded()
         out = rf.status(self._session(), self.band)
         self._check_locks()
-        self._changed()
         return out
 
     def poll(self):
@@ -703,10 +738,12 @@ class Controller:
         self._close_ctl()
         fw = firmware.load(self.config.firmware_dir)
         eeprom = self._eeprom()
+        self._sniffer_taken_over = True
         self.loaded, self.bands_ready, self.lo_lock = False, [], {}
         self._save()
         self._progress('loading our firmware', 0.0)
         wm.load(self.radio, fw, self.config.unit.module, self.config.unknown_rom)
+        self._save()  # re-assert loading lock after replace_module() stops any sniffer
         w = self._wm()
         w.wait_running()
         if self.config.raw_access:

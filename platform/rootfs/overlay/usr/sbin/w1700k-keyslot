@@ -73,12 +73,14 @@ in_durable()
 case ${1:-} in
 boot)
 	state=empty persist=0 key=
+	set -f
 	for word in $(cat "$CMDLINE"); do
 		case $word in
 		w1700k.keyslot=on | w1700k.keyslot=off | w1700k.keyslot=empty) state=${word#*=} persist=1 ;;
 		w1700k.key=*) key=${word#*=} ;;
 		esac
 	done
+	set +f
 	if [ "$state" = on ] && ! good "$key"; then
 		echo "w1700k-keyslot: the loader handed over no usable key; the slot counts as off" >&2
 		state=off

@@ -106,25 +106,29 @@ class Gps(unittest.TestCase):
         self.assertEqual(sorted(re.findall(r'"([^"]+)"', named)), without)
 
     def test_it_is_built_for_the_unit_and_put_in_its_root(self):
-        self.assertIn('gps:w1700k-gps-line', (ROOT / 'platform/linux/Makefile').read_text())
+        self.assertIn("'gps': 'w1700k-gps-line'", (ROOT / 'platform/linux/sdr.py').read_text())
         self.assertIn("'w1700k-gps-line'", (ROOT / 'platform/rootfs/build.py').read_text())
         self.assertTrue(os.access(COMMAND, os.X_OK))
 
-    def test_start_up_leaves_it_to_the_loader_and_only_the_owners_command_names_its_port(self):
-        """No start-up script switches the receiver on or reads it; the device tree as built leaves
-        its port disabled, and the build refuses a tree in which it is not."""
+    def test_start_up_leaves_it_to_the_loader_and_two_programs_name_its_port(self):
+        """No start-up script switches the receiver on; the device tree as built leaves its port
+        disabled, and the build refuses a tree in which it is not. Its port is named by its
+        owner's command and by the one program the owner can leave it to, the 802.11 sniffer
+        (which asks the command whether the port is there: tests/test_sniffer_unit.py)."""
         overlay = ROOT / 'platform/rootfs/overlay'
         for name in ('etc/init.d/rcS', 'etc/inittab'):
-            self.assertNotIn('gps', (overlay / name).read_text())
+            text = (overlay / name).read_text()
+            self.assertNotRegex(text, r'\bw1700k-gps(?:-line)?(?:\s|$)')
         tree = (ROOT / 'platform/linux/dts/an7581-w1700k-sdr.dts').read_text()
         block = re.search(r'^&hsuart3 \{(.*?)^\};', tree, re.S | re.M).group(1)
         self.assertNotIn('status', block, 'as built the port keeps the status the SoC include gives it: disabled')
         self.assertIn('serial2 = &hsuart3;', tree, "which is the receiver's port wherever it is there")
         self.assertIn("'hsuart3'", re.search(r'^DISABLED = \((.*)\)', (ROOT / 'platform/linux/board_check.py').read_text(),
                                              re.M).group(1))
-        named = [path.name for path in overlay.rglob('*') if path.is_file() and b'ttyS2' in path.read_bytes()]
-        self.assertEqual(named, ['w1700k-gps'])
+        named = sorted(path.name for path in overlay.rglob('*') if path.is_file() and b'ttyS2' in path.read_bytes())
+        self.assertEqual(named, ['gpsview.conf', 'w1700k-droneid', 'w1700k-elrs', 'w1700k-esb', 'w1700k-gps', 'w1700k-gpsview', 'w1700k-sniffer'])
         self.assertIn('PORT=${W1700K_GPS_PORT:-/dev/ttyS2}', COMMAND.read_text())
+        self.assertIn('GPS_PORT=${W1700K_GPS_PORT:-/dev/ttyS2}', (overlay / 'usr/sbin/w1700k-sniffer').read_text())
 
     def test_the_port_is_named_as_the_high_speed_one_so_that_its_speed_is_the_one_asked_for(self):
         """Its divider has twice the clock of the other ports' (kernel patch 0015 goes by the
@@ -297,9 +301,11 @@ class Command(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertIsNone(self.switch())
 
-    def test_nothing_on_the_unit_reads_or_keeps_what_the_receiver_says(self):
+    def test_the_command_neither_reads_nor_keeps_what_the_receiver_says(self):
         """Where the unit is, is its owner's to know: the command hands the port over and that is
-        all. No sentence is parsed, no file is written but the switch and this boot's note of it."""
+        all. No sentence is parsed, no file is written but the switch and this boot's note of it.
+        (One program on a unit does read the receiver, where its owner leaves it to: the 802.11
+        sniffer, which writes none of it down either. tests/test_sniffer_gps.py.)"""
         code = '\n'.join(line for line in COMMAND.read_text().splitlines() if not line.lstrip().startswith('#'))
         for word in ('GGA', 'RMC', 'NMEA', 'tee ', '/tmp', 'logger', 'syslog'):
             self.assertNotIn(word, code)

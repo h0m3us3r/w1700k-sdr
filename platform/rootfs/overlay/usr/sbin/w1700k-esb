@@ -1,0 +1,180 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The nRF24 / Enhanced ShockBurst / XN297 sniffer's control, on the unit.
+#
+#   w1700k-esb run       what init runs (inittab): the receiver in the foreground, or a wait
+#   w1700k-esb start     stop w1700k-sniffer & w1700k-elrs and let w1700k-esbd run
+#   w1700k-esb stop      stop it and keep it stopped until `start` or the next boot
+#   w1700k-esb status    what it is doing, as JSON; exit status 0 when it is receiving
+#   w1700k-esb args      print the command line `run` would use
+set -u
+CONF=${W1700K_ESB_CONF:-/etc/w1700k/esb.conf}
+NETWORK=${W1700K_NETWORK_CONF:-/etc/w1700k/network.conf}
+RUN=${W1700K_ESB_RUN:-/run/w1700k-esb}
+DEV=${W1700K_DEVICE:-/dev/w1700k-sdr}
+STATE=${W1700K_STATE:-/tmp/w1700k-state.json}
+SNIFFER=${W1700K_SNIFFER:-/usr/sbin/w1700k-sniffer}
+SNIFFER_RUN=${W1700K_SNIFFER_RUN:-/run/w1700k-sniffer}
+ELRS=${W1700K_ELRS:-/usr/sbin/w1700k-elrs}
+DRONEID=${W1700K_DRONEID:-/usr/sbin/w1700k-droneid}
+SPECTRUM=${W1700K_SPECTRUM:-/usr/sbin/w1700k-spectrum}
+SDR=${W1700K_SDR:-/usr/sbin/w1700k-sdr}
+TX=${W1700K_TX:-/usr/sbin/w1700k-tx}
+ESB_VIDEO=${W1700K_ESB_VIDEO:-/usr/sbin/w1700k-esb-video}
+GPS=${W1700K_GPS:-w1700k-gps}
+GPS_PORT=${W1700K_GPS_PORT:-/dev/ttyS2}
+HOLD=$RUN/hold
+DAEMON=w1700k-esbd
+
+say() { echo "w1700k-esb: $*" >&2; }
+die() { say "$*"; exit 1; }
+
+settings() {
+	[ -r "$CONF" ] && . "$CONF"
+	[ -r "$NETWORK" ] && . "$NETWORK"
+	listen=${ESB_LISTEN:-}
+	[ -n "$listen" ] || listen=${EXPORT_ADDRESS:-10.77.0.1/24}
+	listen=${listen%/*}
+}
+
+gps_port() {
+	[ "${ESB_GPS:-1}" = 1 ] || return 1
+	"$GPS" status 2>/dev/null | grep -qx 'port=on'
+}
+
+arguments() {
+	settings
+	printf '%s\n' --device "$DEV" --listen "$listen" \
+		--port "${ESB_PORT:-57014}" --http-port "${ESB_HTTP_PORT:-57015}" \
+		--rate "${ESB_RATE:-160}" --lo "${ESB_LO:-2462.5e6}" \
+		--filter "${ESB_FILTER:-320}" \
+		--channels "${ESB_CHANNELS:-all}" --rates "${ESB_RATES:-all}" \
+		--gain "${ESB_GAIN:-auto}" --noise-dbm "${ESB_NOISE_DBM:--95}" \
+		--workers "${ESB_WORKERS:-2}" --pump-cpu "${ESB_PUMP_CPU:-1}" \
+		--load "$SNIFFER load" --eeprom "$SNIFFER_RUN/eeprom.bin" \
+		--status "$RUN/status.json" --state "$STATE"
+	[ -n "${ESB_PCAP_UNIX-/tmp/esb.sock}" ] && printf '%s\n' --pcap-unix "${ESB_PCAP_UNIX-/tmp/esb.sock}"
+	[ "${ESB_PAYLOADS:-1}" = 0 ] && printf '%s\n' --no-payloads
+	[ "${ESB_XN297:-0}" = 1 ] && printf '%s\n' --xn297
+	[ -z "${ESB_XN297_CRC_INIT:-}" ] || printf '%s\n' --xn297-crc-init "$ESB_XN297_CRC_INIT"
+	[ -z "${ESB_XN297_XOROUT:-}" ] || printf '%s\n' --xn297-xorout "$ESB_XN297_XOROUT"
+	[ "${ESB_LEGACY:-0}" = 1 ] && printf '%s\n' --legacy
+	[ "${ESB_CRC8:-0}" = 1 ] && printf '%s\n' --crc8
+	if gps_port; then
+		printf '%s\n' --gps "$GPS_PORT" --gps-baud "${ESB_GPS_BAUD:-921600}"
+		[ "${ESB_GPS_CLOCK:-1}" != 1 ] || printf '%s\n' --set-clock
+	fi
+	if [ -n "${ESB_EXTRA:-}" ]; then
+		set -f
+		# shellcheck disable=SC2086  # ESB_EXTRA is words
+		printf '%s\n' $ESB_EXTRA
+		set +f
+	fi
+}
+
+running() { pidof "$DAEMON" > /dev/null 2>&1; }
+
+radio_busy_other() {
+	pidof w1700k-sniffd w1700k-elrsd w1700k-droneidd w1700k-specd w1700k-sdrd w1700k-txd mt7996-stream mt7996-download > /dev/null 2>&1 && return 0
+	if [ -r "$STATE" ]; then
+		grep -q '"session"[[:space:]]*:[[:space:]]*"sniffer"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"elrs"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"droneid"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"spectrum"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"sdr"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"tx"' "$STATE" 2>/dev/null && return 0
+	fi
+	return 1
+}
+
+run() {
+	settings
+	mkdir -p "$RUN"
+	if [ -e "$HOLD" ] || { [ "${ESB_ENABLE:-0}" != 1 ] && [ ! -e "$RUN/wanted" ]; }; then
+		exec sleep 5
+	fi
+	if radio_busy_other; then
+		say "radio is held by another sniffer; waiting"
+		exec sleep 5
+	fi
+	[ -c "$DEV" ] || { say "no $DEV: the radio driver is not loaded"; exec sleep 30; }
+	set --
+	while IFS= read -r argument; do
+		set -- "$@" "$argument"
+	done <<LIST
+$(arguments)
+LIST
+	exec "$DAEMON" "$@"
+}
+
+stop() {
+	if [ -x "$ESB_VIDEO" ]; then
+		"$ESB_VIDEO" stop || true
+	fi
+	mkdir -p "$RUN"
+	: > "$HOLD"
+	rm -f "$RUN/wanted"
+	n=0
+	while pids=$(pidof "$DAEMON"); do
+		if [ "$n" -eq 0 ] || [ "$n" -eq 30 ] || [ "$n" -eq 60 ]; then
+			kill -TERM $pids 2>/dev/null || true
+		elif [ "$n" -ge 100 ]; then
+			kill -KILL $pids 2>/dev/null || true
+		fi
+		[ "$n" -lt 150 ] || die "$DAEMON does not end"
+		sleep 0.1
+		n=$((n + 1))
+	done
+	rm -f "$RUN/status.json"
+	if grep -q 'w1700k-esb' "$STATE" 2>/dev/null || grep -q '"session"[[:space:]]*:[[:space:]]*"esb"' "$STATE" 2>/dev/null; then rm -f "$STATE"; fi
+	return 0
+}
+
+start() {
+	if [ -x "$SNIFFER" ]; then
+		"$SNIFFER" stop || die "could not stop $SNIFFER"
+	fi
+	if [ -x "$ELRS" ]; then
+		"$ELRS" stop || die "could not stop $ELRS"
+	fi
+	if [ -x "$DRONEID" ]; then
+		"$DRONEID" stop || die "could not stop $DRONEID"
+	fi
+	if [ -x "$SPECTRUM" ]; then
+		"$SPECTRUM" stop || die "could not stop $SPECTRUM"
+	fi
+	if [ -x "$SDR" ]; then
+		"$SDR" stop || die "could not stop $SDR"
+	fi
+	if [ -x "$TX" ]; then
+		"$TX" stop || die "could not stop $TX"
+	fi
+	mkdir -p "$RUN"
+	: > "$RUN/wanted"
+	rm -f "$HOLD"
+}
+
+status() {
+	if running && [ -r "$RUN/status.json" ]; then
+		cat "$RUN/status.json"
+		grep -q '"state":"sniffing"' "$RUN/status.json"
+	elif [ -e "$HOLD" ]; then
+		echo '{"state":"stopped"}'
+		return 1
+	else
+		echo '{"state":"not running"}'
+		return 1
+	fi
+}
+
+case ${1:-} in
+run) run ;;
+start) start ;;
+stop) stop ;;
+status) status ;;
+args) arguments ;;
+*)
+	echo "usage: w1700k-esb run|start|stop|status|args" >&2
+	exit 2
+	;;
+esac

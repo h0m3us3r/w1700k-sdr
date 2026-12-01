@@ -21,6 +21,7 @@ def serve(session, path, name=None):
 
 
 def loader_network(session):
+    session.wait_for_tftp('tftp-transfer')
     settings = session.settings
     command(session.console, f'setenv ipaddr {settings.device_ip}; '
                              f'setenv serverip {settings.host_ip}; '
@@ -47,6 +48,8 @@ def write_loader_slot(session):
     console = session.console
     console.expect_prompt('stock', timeout=10)
     image, extent = padded_loader(session)
+    if session.settings.stock_transport == 'tftp':
+        session.wait_for_tftp('tftp-stock')
     stock.stage(console, session.log, session.settings, image, session.served)
     for line in layout.loader_write(extent):
         command(console, line, limit=300)
@@ -169,6 +172,21 @@ def boot_installed(session):
     command(session.console, '/usr/sbin/verify-storage', expect='W1700K_STORAGE_READY',
             limit=120)
     return status
+
+
+def enable_peripherals(session, enable_ble=False, enable_gps=False):
+    """Persist opt-in EFR32 BLE and/or AG3352 GPS boot switches and reboot so U-Boot enables their UARTs."""
+    enabled = []
+    if enable_ble:
+        command(session.console, '/usr/sbin/w1700k-efr32 on --keep', limit=60)
+        enabled.append('BLE (EFR32 /dev/ttyS1)')
+    if enable_gps:
+        command(session.console, '/usr/sbin/w1700k-gps on --keep', limit=60)
+        enabled.append('GPS (AG3352 /dev/ttyS2)')
+    if not enabled:
+        return None
+    print(f'install: enabled {", ".join(enabled)}; rebooting to activate UARTs')
+    return unit.boot_linux(session.console, session.log, 'reboot')
 
 
 def boot_recovery(session):

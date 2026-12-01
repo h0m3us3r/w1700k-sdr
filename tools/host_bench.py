@@ -1,5 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """How much of the stream this host takes in, and what the host was doing meanwhile.
 
     tools/host_bench.py [--seconds S] [--out DIR]          # watch the stream that flows
@@ -329,7 +333,7 @@ def drive(cfg, interface, mtu, rates, seconds_first, out):
     service = None
     if not stream_shm.ready(STREAM_NAME):
         if not SERVICE.is_file():
-            sys.exit(f'host_bench: {SERVICE} is not built (make -C host/stream)')
+            sys.exit(f'host_bench: {SERVICE} is not built (uv run host/build.py stream)')
         print('host_bench: starting w1700k-stream')
         service = subprocess.Popen([str(SERVICE), '--bind', cfg.export.dst_ip], stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL)

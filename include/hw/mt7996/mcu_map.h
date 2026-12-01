@@ -79,8 +79,8 @@
  * byte-identical through every stream mode of the 2.4 GHz band, each
  * packing included. Not free under the vendor's WM, whose code it is.
  * [measured] */
-#define MT7996_WM_ULM1_TOP_FREE_BASE      0x00933000u
-#define MT7996_WM_ULM1_TOP_FREE_SIZE      0x00005000u	/* to 0x00937fff */
+#define MT7996_WM_ULM1_TOP_FREE_BASE      0x00934000u
+#define MT7996_WM_ULM1_TOP_FREE_SIZE      0x00004000u	/* to 0x00937fff */
 
 /* ULM2: the WM's DLM window (mdlmb = 0x02200001): ROM/WM shared data,
  * descriptor rings, network buffers. Off-limits for our data. */

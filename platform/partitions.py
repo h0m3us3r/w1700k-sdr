@@ -1,5 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """The SPI-NAND layout: the parts, partitions, UBI volumes and the BMT write policy.
 
 This is the one definition. The loader and Linux device trees carry a region

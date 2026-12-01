@@ -1,5 +1,9 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 # SPDX-License-Identifier: MIT
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
 """Download and verify the pinned upstream sources listed in platform/sources.json.
 
     platform/fetch.py [buildroot|openwrt|linux|u-boot ...]   # default: all
@@ -14,6 +18,7 @@ mirror, as file:///path/to/openwrt); the pinned commit is still enforced.
 import argparse
 import os
 from pathlib import Path
+import platform
 import shutil
 import sys
 import tarfile
@@ -25,6 +30,9 @@ from buildlib import (DOWNLOADS, SRC, BuildError, main_guard, output, require, r
                       sha256_file, sources)
 
 DOWNLOAD_TIMEOUT = 30       # seconds for a site to answer, and between two pieces of its answer
+# tarfile's extraction filters: in Python 3.12, and in 3.10.12 and 3.11.4 on. Not in the Pythons
+# before those, of which Debian 12's 3.11.2 is the build container's (platform/docker/Dockerfile).
+EXTRACTION_FILTERS = hasattr(tarfile, 'data_filter')
 
 
 def download(url, sha256, name=None, mirrors=()):
@@ -106,12 +114,25 @@ def data_filter(member, path):
 
 
 def extract(archive, dest):
-    """Unpack a source archive whose single top-level directory becomes `dest`."""
-    dest = Path(dest)
+    """Unpack a source archive whose single top-level directory becomes `dest`.
+
+    The archive is one that `download` has just held to its pinned SHA-256: what is in it is
+    what was in it when it was pinned. tarfile's 'data' filter (no member outside `dest`, no
+    special files, no modes that matter) is asked for where this Python has it. A Python that
+    has no extraction filters unpacks the archive as it is, and says so: of the ways Python's
+    documentation gives for code that must run on both ("Supporting older Python versions"),
+    the one for an archive that is trusted.
+    """
+    archive, dest = Path(archive), Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='extract-', dir=dest.parent) as temporary:
         with tarfile.open(archive) as tar:
-            tar.extractall(temporary, filter=data_filter)
+            if EXTRACTION_FILTERS:
+                tar.extractall(temporary, filter=data_filter)
+            else:
+                print(f'fetch: Python {platform.python_version()} has no extraction filters: {archive.name}, '
+                      'the pinned file, is unpacked as it is')
+                tar.extractall(temporary)
         entries = list(Path(temporary).iterdir())
         require(len(entries) == 1 and entries[0].is_dir(),
                 f'{archive.name} does not hold a single top-level directory')

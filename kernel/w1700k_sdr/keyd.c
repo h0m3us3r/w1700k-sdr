@@ -373,7 +373,7 @@ int main(int argc, char **argv)
 
 	for (i = 0; i < KEY_SENDERS; i++)
 		w.senders[i].fd = -1;
-	for (i = 1; i < argc; i++) {
+	for (i = 1; i < argc; i += 2) {
 		const char *value = i + 1 < argc ? argv[i + 1] : NULL;
 
 		if (!value || argv[i][0] != '-')
@@ -394,7 +394,6 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--pending")) w.patience = atof(value);
 		else if (!strcmp(argv[i], "--buttons")) buttons = value;
 		else return usage();
-		i++;
 	}
 	if (line < 0 || port <= 0 || port > 65535 || toggle <= 0 || program <= toggle || purge <= program ||
 	    window <= 0 || w.confirm <= 0 || w.apply <= w.confirm || w.patience <= 0)

@@ -15,6 +15,7 @@ receiver controls. The MT7996 runs only our firmware.
 | AN7581 | Linux kernel and root filesystem | minimal musl/BusyBox system; 10 GbE |
 | AN7581 | `w1700k_sdr` kernel module | owns the MT7996: firmware download, the DRAM stream ring, the zero-copy UDP export, the firmware's command mailbox |
 | AN7581 | `mt7996-*` clients | small static programs the host drives over ssh |
+| AN7581 | `services/` on-unit daemons | `w1700k-hubd` (Control Hub + 5 s CPU meter), `w1700k-sdrd` (Wideband SDR launcher), `w1700k-sniffd` (tri-band 802.11 Wi-Fi), `w1700k-sigwatchd` (Wi-Fi + passive EFR32 BLE counter-surveillance), `w1700k-gpsd` (AG3352Q GNSS, WAAS/RTK RTCM3 & L1 RF Jamming SPA), `w1700k-elrsd` (ExpressLRS 2.4 GHz), `w1700k-esbd` (126-ch nRF24/ESB/XN297), `w1700k-esb-videod` (optional ESB 4:2:0 JPEG video monitor over `unix:///tmp/esb.sock`), `w1700k-droneidd` (DJI OcuSync DroneID), `w1700k-specd` (on-unit 2.4/5/6 GHz RF Spectrum & Waterfall Analyzer on `:57022`), and opt-in `--with-tx` `w1700k-txd` (3-band arbitrary-IQ TX SDR + embedded RV32 DSP/WM firmware); all C services share `services/common/` (`radio`, `gps`, `server`, `viterbi`, `kissfft`, `minmea`); see [services.md](services.md), [ag3352.md](ag3352.md), and [tx-sdr.md](tx-sdr.md) |
 | MT7996 ROM patch | our hooks | firmware loading, the SYSRAM pool layout (1 MiB for capture), a start without MediaTek's DSP image |
 | MT7996 DSP cores | our occupancy program | core 0 takes the spectrum of chunks of the stream and keeps account of what is in the air |
 | MT7996 WM MCU | our WM | brings the radio up from cold; sets each band's LO, sample rate, filter and capture path on command; runs the stream producer |
@@ -129,14 +130,19 @@ follows the band. A new sample rate is a RATE between streams.
 The same mailbox also takes raw register programs (MMIO and A-die SPI) for
 development and register discovery; regular operation uses only commands.
 
+## On-unit service coexistence
+
+Because the MT7996 has a single capture DMA ring, radio-owning services (`sniffer`, `elrs`, `esb`, `droneid`, `spectrum`, `sdr`, opt-in `--with-tx` `tx`, or host `w1700k load`) are mutually exclusive and record ownership in `/tmp/w1700k-state.json`. `w1700k-hubd` and `w1700k-gpsd` (`gpsview`, `/dev/ttyS2` only) never open `/dev/w1700k-sdr`, so both stay available alongside any radio service. `w1700k-sigwatchd` attaches as a local companion to `w1700k-sniffd` (`TCP :57012`) plus passive EFR32 BLE (`/dev/ttyS1`), and optionally reads Band-0 WF4 DFS/RDD radar pulse descriptors from the WM's lock-free patch-SRAM ring (`0x0090EC00`, [`firmware/radio/rdd_mon.c`](../firmware/radio/rdd_mon.c)) via `W1700K_SDR_CTL` (which the kernel stream pump services between capture sweeps without claiming the DMA ring or interfering with `CTL_BASE`). `w1700k-esb-videod` attaches as a local companion to `w1700k-esbd` over `unix:///tmp/esb.sock`, without opening `/dev/w1700k-sdr`. See [services.md](services.md).
+
 ## Firmware
 
 The MT7996's three processor types (WM, WA, DSP) are RISC-V. The ROM
 authenticates neither the patch's hook table nor, behind our CRC hook, the RAM
 images, so our code runs from the patch onward. See
-[`firmware/README.md`](../firmware/README.md).
+[platform-and-firmware.md](platform-and-firmware.md#5-mt7996-risc-v-firmware-firmware).
 
 ## Hardware reference
 
-[`include/hw/`](../include/hw/README.md) documents every register the project
-knows, as C headers; our firmware reaches registers only by these names.
+`include/hw/` documents every register the project knows as C headers; our
+firmware reaches registers only by these names. See
+[platform-and-firmware.md](platform-and-firmware.md#6-hardware-register-reference-includehw).

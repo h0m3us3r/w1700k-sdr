@@ -50,7 +50,8 @@ def examine(console, log, backup_only, accept_untested):
 
 
 def run(settings, expect_serial=None, authorized_key=None, import_host_key=None,
-        force=False, backup_only=False, accept_untested=False, no_login_key=False):
+        force=False, backup_only=False, accept_untested=False, no_login_key=False,
+        enable_ble=False, enable_gps=False):
     if backup_only:
         config.require_images(config.DUMPER)
     else:
@@ -72,6 +73,8 @@ def run(settings, expect_serial=None, authorized_key=None, import_host_key=None,
                              'init/flash, or pass --force to install from scratch')
 
         print('install: booting the write-free dumper')
+        if settings.stock_transport == 'tftp':
+            session.wait_for_tftp('tftp-stock')
         stock.stage(console, log, settings, config.DUMPER, session.served)
         stock.boot(console, 'dumper')
         nand, serial = examine(console, log, backup_only, accept_untested)
@@ -87,6 +90,7 @@ def run(settings, expect_serial=None, authorized_key=None, import_host_key=None,
             print(f'install: keeping the existing backup {existing}')
         else:
             print('install: backing up the NAND data')
+            session.wait_for_tftp('tftp-transfer')
             backup.dump(console, log, settings, session.served, directory, serial)
         calibration = backup.extract_eeprom(existing, directory)
         print(f'install: radio calibration saved to {calibration}')
@@ -110,6 +114,8 @@ def run(settings, expect_serial=None, authorized_key=None, import_host_key=None,
 
         print('install: booting the installed system')
         status = steps.boot_installed(session)
+        if enable_ble or enable_gps:
+            status = steps.enable_peripherals(session, enable_ble=enable_ble, enable_gps=enable_gps)
     login = (f'Log in with: ssh root@{settings.device_ip}' if not no_login_key else
              'It has no login key: give it one with its reset button (init/key)')
     print(f'install: done; {status}. {login}\n'

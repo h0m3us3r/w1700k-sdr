@@ -1,0 +1,181 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The W1700K single HTTP control hub's lifecycle script, on the unit.
+#
+#   w1700k-hub run       what init runs (inittab): w1700k-hubd in the foreground, or a wait
+#   w1700k-hub start     let w1700k-hubd run (never stops any sniffer; does not use the radio)
+#   w1700k-hub stop      stop w1700k-hubd and keep it stopped until `start` or the next boot
+#   w1700k-hub status    what it is doing, as JSON; exit status 0 when listening
+#   w1700k-hub args      print the command line `run` would use
+set -u
+CONF=${W1700K_HUB_CONF:-/etc/w1700k/hub.conf}
+NETWORK=${W1700K_NETWORK_CONF:-/etc/w1700k/network.conf}
+SNIFFER_CONF=${W1700K_SNIFFER_CONF:-/etc/w1700k/sniffer.conf}
+SIGWATCH_CONF=${W1700K_SIGWATCH_CONF:-/etc/w1700k/sigwatch.conf}
+GPSVIEW_CONF=${W1700K_GPSVIEW_CONF:-/etc/w1700k/gpsview.conf}
+ELRS_CONF=${W1700K_ELRS_CONF:-/etc/w1700k/elrs.conf}
+ESB_CONF=${W1700K_ESB_CONF:-/etc/w1700k/esb.conf}
+ESB_VIDEO_CONF=${W1700K_ESB_VIDEO_CONF:-/etc/w1700k/esb-video.conf}
+DRONEID_CONF=${W1700K_DRONEID_CONF:-/etc/w1700k/droneid.conf}
+SPECTRUM_CONF=${W1700K_SPECTRUM_CONF:-/etc/w1700k/spectrum.conf}
+SDR_CONF=${W1700K_SDR_CONF:-/etc/w1700k/sdr.conf}
+TX_CONF=${W1700K_TX_CONF:-/etc/w1700k/tx.conf}
+RUN=${W1700K_HUB_RUN:-/run/w1700k-hub}
+STATE=${W1700K_STATE:-/tmp/w1700k-state.json}
+SNIFFER=${W1700K_SNIFFER:-/usr/sbin/w1700k-sniffer}
+SNIFFER_RUN=${W1700K_SNIFFER_RUN:-/run/w1700k-sniffer}
+SIGWATCH=${W1700K_SIGWATCH:-/usr/sbin/w1700k-sigwatch}
+SIGWATCH_RUN=${W1700K_SIGWATCH_RUN:-/run/w1700k-sigwatch}
+GPSVIEW=${W1700K_GPSVIEW:-/usr/sbin/w1700k-gpsview}
+GPSVIEW_RUN=${W1700K_GPSVIEW_RUN:-/run/w1700k-gpsview}
+ELRS=${W1700K_ELRS:-/usr/sbin/w1700k-elrs}
+ELRS_RUN=${W1700K_ELRS_RUN:-/run/w1700k-elrs}
+ESB=${W1700K_ESB:-/usr/sbin/w1700k-esb}
+ESB_RUN=${W1700K_ESB_RUN:-/run/w1700k-esb}
+ESB_VIDEO=${W1700K_ESB_VIDEO:-/usr/sbin/w1700k-esb-video}
+ESB_VIDEO_RUN=${W1700K_ESB_VIDEO_RUN:-/run/w1700k-esb-video}
+DRONEID=${W1700K_DRONEID:-/usr/sbin/w1700k-droneid}
+DRONEID_RUN=${W1700K_DRONEID_RUN:-/run/w1700k-droneid}
+SPECTRUM=${W1700K_SPECTRUM:-/usr/sbin/w1700k-spectrum}
+SPECTRUM_RUN=${W1700K_SPECTRUM_RUN:-/run/w1700k-spectrum}
+SDR=${W1700K_SDR:-/usr/sbin/w1700k-sdr}
+SDR_RUN=${W1700K_SDR_RUN:-/run/w1700k-sdr}
+TX=${W1700K_TX:-/usr/sbin/w1700k-tx}
+TX_RUN=${W1700K_TX_RUN:-/run/w1700k-tx}
+HOLD=$RUN/hold
+DAEMON=w1700k-hubd
+
+say() { echo "w1700k-hub: $*" >&2; }
+die() { say "$*"; exit 1; }
+
+# Extract a single variable from a config file in an isolated subshell so malformed
+# or clobbering sniffer configs can never crash or corrupt w1700k-hub itself.
+conf_get() {
+	file=$1
+	var=$2
+	def=$3
+	if [ -r "$file" ]; then
+		val=$(sh -c '. "$1" >/dev/null 2>&1; eval "printf \"%s\" \"\${$2:-}\""' _ "$file" "$var" 2>/dev/null)
+		if [ -n "$val" ]; then
+			printf '%s' "$val"
+			return
+		fi
+	fi
+	printf '%s' "$def"
+}
+
+settings() {
+	HUB_ENABLE=$(conf_get "$CONF" HUB_ENABLE 1)
+	HUB_PORT=$(conf_get "$CONF" HUB_PORT 80)
+	HUB_EXTRA=$(conf_get "$CONF" HUB_EXTRA "")
+	listen=$(conf_get "$CONF" HUB_LISTEN "")
+	if [ -z "$listen" ]; then
+		listen=$(conf_get "$NETWORK" EXPORT_ADDRESS 10.77.0.1/24)
+	fi
+	listen=${listen%/*}
+	sniffer_port=$(conf_get "$SNIFFER_CONF" SNIFFER_PORT 57012)
+	sigwatch_port=$(conf_get "$SIGWATCH_CONF" SIGWATCH_PORT 57018)
+	gpsview_port=$(conf_get "$GPSVIEW_CONF" GPSVIEW_PORT 57019)
+	gpsview_raw_port=$(conf_get "$GPSVIEW_CONF" GPSVIEW_RAW_PORT 57020)
+	elrs_port=$(conf_get "$ELRS_CONF" ELRS_PORT 57013)
+	esb_pcap_port=$(conf_get "$ESB_CONF" ESB_PORT 57014)
+	esb_http_port=$(conf_get "$ESB_CONF" ESB_HTTP_PORT 57015)
+	esb_video_port=$(conf_get "$ESB_VIDEO_CONF" ESB_VIDEO_PORT 57017)
+	droneid_port=$(conf_get "$DRONEID_CONF" DRONEID_PORT 57016)
+	spectrum_port=$(conf_get "$SPECTRUM_CONF" SPECTRUM_PORT 57022)
+	sdr_port=$(conf_get "$SDR_CONF" SDR_PORT 7700)
+	tx_iq_port=$(conf_get "$TX_CONF" TX_IQ_PORT 7701)
+	tx_ctl_port=$(conf_get "$TX_CONF" TX_CTL_PORT 7702)
+}
+
+arguments() {
+	settings
+	printf '%s\n' --listen "$listen" --port "$HUB_PORT" \
+		--state "$STATE" --status "$RUN/status.json" \
+		--sniffer-script "$SNIFFER" --sniffer-run "$SNIFFER_RUN" --sniffer-port "$sniffer_port" \
+		--sigwatch-script "$SIGWATCH" --sigwatch-run "$SIGWATCH_RUN" --sigwatch-port "$sigwatch_port" \
+		--gpsview-script "$GPSVIEW" --gpsview-run "$GPSVIEW_RUN" --gpsview-port "$gpsview_port" --gpsview-raw-port "$gpsview_raw_port" \
+		--elrs-script "$ELRS" --elrs-run "$ELRS_RUN" --elrs-port "$elrs_port" \
+		--esb-script "$ESB" --esb-run "$ESB_RUN" --esb-pcap-port "$esb_pcap_port" --esb-http-port "$esb_http_port" \
+		--esb-video-script "$ESB_VIDEO" --esb-video-run "$ESB_VIDEO_RUN" --esb-video-port "$esb_video_port" \
+		--droneid-script "$DRONEID" --droneid-run "$DRONEID_RUN" --droneid-port "$droneid_port" \
+		--spectrum-script "$SPECTRUM" --spectrum-run "$SPECTRUM_RUN" --spectrum-port "$spectrum_port" \
+		--sdr-script "$SDR" --sdr-run "$SDR_RUN" --sdr-port "$sdr_port"
+	if [ -x "$TX" ]; then
+		printf '%s\n' --tx-script "$TX" --tx-run "$TX_RUN" \
+			--tx-iq-port "$tx_iq_port" --tx-ctl-port "$tx_ctl_port"
+	fi
+	if [ -n "${HUB_EXTRA:-}" ]; then
+		set -f
+		# shellcheck disable=SC2086  # HUB_EXTRA is words
+		printf '%s\n' $HUB_EXTRA
+		set +f
+	fi
+}
+
+running() { pidof "$DAEMON" > /dev/null 2>&1; }
+
+run() {
+	settings
+	mkdir -p "$RUN"
+	if [ -e "$HOLD" ] || { [ "$HUB_ENABLE" != 1 ] && [ ! -e "$RUN/wanted" ]; }; then
+		exec sleep 5
+	fi
+	set --
+	while IFS= read -r argument; do
+		set -- "$@" "$argument"
+	done <<LIST
+$(arguments)
+LIST
+	exec "$DAEMON" "$@"
+}
+
+stop() {
+	mkdir -p "$RUN"
+	: > "$HOLD"
+	rm -f "$RUN/wanted"
+	n=0
+	while pids=$(pidof "$DAEMON"); do
+		if [ "$n" -eq 0 ] || [ "$n" -eq 25 ]; then
+			kill -TERM $pids 2>/dev/null || true
+		elif [ "$n" -ge 50 ]; then
+			kill -KILL $pids 2>/dev/null || true
+		fi
+		[ "$n" -lt 80 ] || die "$DAEMON does not end"
+		sleep 0.1
+		n=$((n + 1))
+	done
+	rm -f "$RUN/status.json"
+	return 0
+}
+
+start() {
+	mkdir -p "$RUN"
+	: > "$RUN/wanted"
+	rm -f "$HOLD"
+}
+
+status() {
+	if running && [ -r "$RUN/status.json" ]; then
+		cat "$RUN/status.json"
+		grep -q '"state":"listening"' "$RUN/status.json"
+	elif [ -e "$HOLD" ]; then
+		echo '{"state":"stopped"}'
+		return 1
+	else
+		echo '{"state":"not running"}'
+		return 1
+	fi
+}
+
+case ${1:-} in
+run) run ;;
+start) start ;;
+stop) stop ;;
+status) status ;;
+args) arguments ;;
+*)
+	echo "usage: w1700k-hub run|start|stop|status|args" >&2
+	exit 2
+	;;
+esac

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+# Unix line ends in every checkout, Windows included: the unit's scripts, the Dockerfile, the
+# Kbuild files and the files the tests hold to hashes are read by programs that take a carriage
+# return for part of the line.
+* text=auto eol=lf
+
+# Not text, whatever they look like.
+*.bin binary
+*.ko binary
+*.png binary
+*.gif binary
+*.jpg binary
+*.pdf binary
+*.fit binary
+*.squashfs binary

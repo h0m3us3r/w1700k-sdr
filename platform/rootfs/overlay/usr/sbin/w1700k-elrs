@@ -1,0 +1,169 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The ExpressLRS 2.4 GHz sniffer's control, on the unit (mirroring w1700k-sniffer).
+#
+#   w1700k-elrs run       what init runs (inittab): the receiver in the foreground, or a wait
+#   w1700k-elrs start     stop w1700k-sniffer and let w1700k-elrsd run within seconds
+#   w1700k-elrs stop      stop it and keep it stopped until `start` or the next boot
+#   w1700k-elrs status    what it is doing, as JSON; exit status 0 when it is receiving
+#   w1700k-elrs args      print the command line `run` would use
+set -u
+CONF=${W1700K_ELRS_CONF:-/etc/w1700k/elrs.conf}
+NETWORK=${W1700K_NETWORK_CONF:-/etc/w1700k/network.conf}
+RUN=${W1700K_ELRS_RUN:-/run/w1700k-elrs}
+DEV=${W1700K_DEVICE:-/dev/w1700k-sdr}
+STATE=${W1700K_STATE:-/tmp/w1700k-state.json}
+SNIFFER=${W1700K_SNIFFER:-/usr/sbin/w1700k-sniffer}
+SNIFFER_RUN=${W1700K_SNIFFER_RUN:-/run/w1700k-sniffer}
+ESB=${W1700K_ESB:-/usr/sbin/w1700k-esb}
+DRONEID=${W1700K_DRONEID:-/usr/sbin/w1700k-droneid}
+SPECTRUM=${W1700K_SPECTRUM:-/usr/sbin/w1700k-spectrum}
+SDR=${W1700K_SDR:-/usr/sbin/w1700k-sdr}
+TX=${W1700K_TX:-/usr/sbin/w1700k-tx}
+GPS=${W1700K_GPS:-w1700k-gps}
+GPS_PORT=${W1700K_GPS_PORT:-/dev/ttyS2}
+HOLD=$RUN/hold
+DAEMON=w1700k-elrsd
+
+say() { echo "w1700k-elrs: $*" >&2; }
+die() { say "$*"; exit 1; }
+
+settings() {
+	[ -r "$CONF" ] && . "$CONF"
+	[ -r "$NETWORK" ] && . "$NETWORK"
+	listen=${ELRS_LISTEN:-}
+	[ -n "$listen" ] || listen=${EXPORT_ADDRESS:-10.77.0.1/24}
+	listen=${listen%/*}
+}
+
+gps_port() {
+	[ "${ELRS_GPS:-1}" = 1 ] || return 1
+	"$GPS" status 2>/dev/null | grep -qx 'port=on'
+}
+
+arguments() {
+	settings
+	printf '%s\n' --device "$DEV" --listen "$listen" --port "${ELRS_PORT:-57013}" \
+		--rate "${ELRS_RATE:-160}" --lo "${ELRS_LO:-2437.9e6}" \
+		--filter "${ELRS_FILTER:-320}" \
+		--gain "${ELRS_GAIN:-auto}" --mode "${ELRS_MODE:-tlm}" \
+		--noise-dbm "${ELRS_NOISE_DBM:--95}" --shed-ms "${ELRS_SHED_MS:-400}" \
+		--workers "${ELRS_WORKERS:-3}" --pump-cpu "${ELRS_PUMP_CPU:-1}" \
+		--load "$SNIFFER load" --eeprom "$SNIFFER_RUN/eeprom.bin" \
+		--status "$RUN/status.json" --state "$STATE"
+	[ -z "${ELRS_LI_TABLE:-}" ] || printf '%s\n' --li-table "$ELRS_LI_TABLE"
+	if gps_port; then
+		printf '%s\n' --gps "$GPS_PORT" --gps-baud "${ELRS_GPS_BAUD:-921600}"
+		[ "${ELRS_GPS_CLOCK:-1}" != 1 ] || printf '%s\n' --set-clock
+	fi
+	if [ -n "${ELRS_EXTRA:-}" ]; then
+		set -f
+		# shellcheck disable=SC2086  # ELRS_EXTRA is words
+		printf '%s\n' $ELRS_EXTRA
+		set +f
+	fi
+}
+
+running() { pidof "$DAEMON" > /dev/null 2>&1; }
+
+radio_busy_other() {
+	pidof w1700k-sniffd w1700k-esbd w1700k-droneidd w1700k-specd w1700k-sdrd w1700k-txd mt7996-stream mt7996-download > /dev/null 2>&1 && return 0
+	if [ -r "$STATE" ]; then
+		grep -q '"session"[[:space:]]*:[[:space:]]*"sniffer"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"esb"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"droneid"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"spectrum"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"sdr"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"tx"' "$STATE" 2>/dev/null && return 0
+	fi
+	return 1
+}
+
+run() {
+	settings
+	mkdir -p "$RUN"
+	if [ -e "$HOLD" ] || { [ "${ELRS_ENABLE:-0}" != 1 ] && [ ! -e "$RUN/wanted" ]; }; then
+		exec sleep 5
+	fi
+	if radio_busy_other; then
+		say "radio is held by another session; waiting"
+		exec sleep 5
+	fi
+	[ -c "$DEV" ] || { say "no $DEV: the radio driver is not loaded"; exec sleep 30; }
+	set --
+	while IFS= read -r argument; do
+		set -- "$@" "$argument"
+	done <<LIST
+$(arguments)
+LIST
+	exec "$DAEMON" "$@"
+}
+
+stop() {
+	mkdir -p "$RUN"
+	: > "$HOLD"
+	rm -f "$RUN/wanted"
+	n=0
+	while pids=$(pidof "$DAEMON"); do
+		if [ "$n" -eq 0 ] || [ "$n" -eq 30 ] || [ "$n" -eq 60 ]; then
+			kill -TERM $pids 2>/dev/null || true
+		elif [ "$n" -ge 100 ]; then
+			kill -KILL $pids 2>/dev/null || true
+		fi
+		[ "$n" -lt 150 ] || die "$DAEMON does not end"
+		sleep 0.1
+		n=$((n + 1))
+	done
+	rm -f "$RUN/status.json"
+	if grep -q 'w1700k-elrs' "$STATE" 2>/dev/null || grep -q '"session"[[:space:]]*:[[:space:]]*"elrs"' "$STATE" 2>/dev/null; then rm -f "$STATE"; fi
+	return 0
+}
+
+start() {
+	if [ -x "$SNIFFER" ]; then
+		"$SNIFFER" stop || die "could not stop $SNIFFER"
+	fi
+	if [ -x "$ESB" ]; then
+		"$ESB" stop || die "could not stop $ESB"
+	fi
+	if [ -x "$DRONEID" ]; then
+		"$DRONEID" stop || die "could not stop $DRONEID"
+	fi
+	if [ -x "$SPECTRUM" ]; then
+		"$SPECTRUM" stop || die "could not stop $SPECTRUM"
+	fi
+	if [ -x "$SDR" ]; then
+		"$SDR" stop || die "could not stop $SDR"
+	fi
+	if [ -x "$TX" ]; then
+		"$TX" stop || die "could not stop $TX"
+	fi
+	mkdir -p "$RUN"
+	: > "$RUN/wanted"
+	rm -f "$HOLD"
+}
+
+status() {
+	if running && [ -r "$RUN/status.json" ]; then
+		cat "$RUN/status.json"
+		grep -q '"state":"sniffing"' "$RUN/status.json"
+	elif [ -e "$HOLD" ]; then
+		echo '{"state":"stopped"}'
+		return 1
+	else
+		echo '{"state":"not running"}'
+		return 1
+	fi
+}
+
+case ${1:-} in
+run) run ;;
+start) start ;;
+stop) stop ;;
+status) status ;;
+args) arguments ;;
+*)
+	echo "usage: w1700k-elrs run|start|stop|status|args" >&2
+	exit 2
+	;;
+esac
