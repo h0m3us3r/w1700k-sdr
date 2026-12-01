@@ -69,6 +69,7 @@ footer{padding:6px 18px 18px;max-width:1360px;margin:0 auto;color:var(--dim);fon
       <span id="hub-cpu-cores" class="cpu-cores"></span>
     </span>
     <span id="hub-gps" class="pill dim">GPS: —</span>
+    <span id="hub-ble" class="pill dim">BLE: —</span>
   </div>
   <div class="brand">
     <button id="btn-refresh">Refresh</button>
@@ -331,12 +332,15 @@ async function doAction(service, action, extra) {
         showToast('TX set to ' + m + ' · Band ' + b + (d.live ? ' (live, no reboot)' : ' (saved for Launch)'), true);
       } else {
         if (service === 'tx' && action === 'start') txFormTouched = false;
-        let verb = action === 'start' ? 'Launched ' : action === 'stop' ? 'Stopped ' : ('GPS ' + action + ' ');
+        const hwLabel = service === 'gps' ? 'GPS' : service === 'efr32' ? 'BLE (EFR32)' : '';
+        let verb = action === 'start' ? 'Launched ' : action === 'stop' ? 'Stopped ' : (hwLabel + ' ' + action + ' ');
         let hint = '';
         if (service === 'gps' && action === 'on' && extra && extra.needReboot) {
           hint = ' — reboot unit to enable /dev/ttyS2 for Wi-Fi GPS tagging';
+        } else if (service === 'efr32' && action === 'on' && extra && extra.needReboot) {
+          hint = ' — reboot unit to enable /dev/ttyS1 for passive BLE scanning';
         }
-        showToast(verb + (service === 'gps' ? '' : service) + (d.output ? ': ' + d.output : '') + hint, true);
+        showToast(verb + (hwLabel ? '' : service) + (d.output ? ': ' + d.output : '') + hint, true);
       }
     } else if (d) {
       showToast('Failed ' + action + ' ' + service + ': ' + (d.error || d.output || ('exit ' + d.exit_code)), false);
@@ -499,6 +503,21 @@ function render(data) {
   $('hub-gps').textContent = gpsTxt;
   $('hub-gps').className = gpsCls;
 
+  let bleTxt = 'BLE: —';
+  let bleCls = 'pill dim';
+  if (data.efr32_hw && data.efr32_hw.available) {
+    const b = data.efr32_hw;
+    if (b.efr32 === 'on') {
+      bleTxt = b.port === 'on' ? 'BLE: on (port ready)' : 'BLE: on (reboot for port)';
+      bleCls = b.port === 'on' ? 'pill ok' : 'pill warn';
+    } else {
+      bleTxt = 'BLE: off' + (b.start === 'on' ? ' (boot on)' : '');
+      bleCls = 'pill dim';
+    }
+  }
+  $('hub-ble').textContent = bleTxt;
+  $('hub-ble').className = bleCls;
+
   const cpuPill = $('hub-cpu');
   const cpuTxt = $('hub-cpu-txt');
   const cpuFill = $('hub-cpu-fill');
@@ -631,6 +650,27 @@ function render(data) {
         <div class="pcap-box">
           <code>${esc(soapyArg)}</code>
           <button type="button" data-copy="${esc(soapyArg)}">Copy</button>
+        </div>`;
+    } else if (s.id === 'sigwatch' && data.efr32_hw && data.efr32_hw.available) {
+      const b = data.efr32_hw;
+      const isOn = b.efr32 === 'on';
+      const bootOn = b.start === 'on';
+      const portOn = b.port === 'on';
+      const bleConn = !!(s.status && s.status.ble_connected);
+      const badgeCls = isOn ? (portOn ? 'ok' : 'warn') : 'dim';
+      const badgeTxt = isOn
+        ? (portOn ? (bleConn ? 'EFR32 BLE ACTIVE · /dev/ttyS1' : 'EFR32 BLE ON · /dev/ttyS1 ready') : 'EFR32 BLE ON · reboot for /dev/ttyS1')
+        : ('EFR32 BLE OFF' + (bootOn ? ' · reboot to activate' : ''));
+      extraHtml = `
+        <div class="gps-bar">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="pill ${badgeCls}">${esc(badgeTxt)}</span>
+            <label title="Persist EFR32MG21 BLE power &amp; enable /dev/ttyS1 automatically on boot (w1700k-efr32 --keep)">
+              <input type="checkbox" id="chk-ble-boot" ${bootOn ? 'checked' : ''} ${busyAction ? 'disabled' : ''}>
+              Auto-on at boot
+            </label>
+          </div>
+          <button type="button" id="btn-ble-toggle" class="${isOn ? 'danger' : 'primary'}" data-ble-next="${isOn ? 'off' : 'on'}" data-ble-port="${portOn ? '1' : '0'}" ${busyAction ? 'disabled' : ''}>${isOn ? 'Turn BLE Off' : 'Turn BLE On'}</button>
         </div>`;
     } else if (s.id === 'gpsview') {
       const rtkCmd = `tcpcli://${ncHost()}:${s.pcap_port || 57020}`;
@@ -765,6 +805,23 @@ function render(data) {
       const wantBoot = gpsChk.checked;
       const needReboot = wantBoot && gpsBtn && gpsBtn.dataset.gpsPort !== '1';
       doAction('gps', wantBoot ? 'on' : 'off', {keep: true, needReboot});
+    });
+  }
+  const bleBtn = $('btn-ble-toggle');
+  const bleChk = $('chk-ble-boot');
+  if (bleBtn) {
+    bleBtn.addEventListener('click', () => {
+      const next = bleBtn.dataset.bleNext;
+      const keep = next === 'on' ? !!(bleChk && bleChk.checked) : !(bleChk && bleChk.checked);
+      const needReboot = next === 'on' && bleBtn.dataset.blePort !== '1';
+      doAction('efr32', next, {keep, needReboot});
+    });
+  }
+  if (bleChk) {
+    bleChk.addEventListener('change', () => {
+      const wantBoot = bleChk.checked;
+      const needReboot = wantBoot && bleBtn && bleBtn.dataset.blePort !== '1';
+      doAction('efr32', wantBoot ? 'on' : 'off', {keep: true, needReboot});
     });
   }
   $('last-upd').textContent = 'Last update: ' + new Date().toLocaleTimeString();
