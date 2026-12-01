@@ -22,7 +22,7 @@
     init/flash --recovery          # boot the recovery system from RAM; writes nothing
     init/flash --detect-only       # report where the unit is; transmits one Ctrl-C
 
-Run `uv run build.py [--with-tx]` first. See docs/platform-and-firmware.md.
+Run `uv run build.py` first. See docs/platform-and-firmware.md.
 """
 import argparse
 from pathlib import Path

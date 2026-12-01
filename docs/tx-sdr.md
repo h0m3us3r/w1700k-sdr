@@ -158,7 +158,7 @@ $$I_{\text{out}} = I + \lfloor (Q \cdot p_{Q14}) / 2^{14} \rfloor + b_I, \qquad 
 
 ---
 
-## 5. Wideband Host → MT7996 → DSP Continuous Streaming Architecture (Future Persistent Work)
+## 5. Wideband Host → MT7996 → DSP Continuous Streaming Architecture
 
 To unlock **unbounded continuous 17.78 Msps per band (71 MB/s/band, 213 MB/s tri-band)** from Linux userspace / GNU Radio / SoapySDR without any DTCM length cap:
 
@@ -170,7 +170,7 @@ To unlock **unbounded continuous 17.78 Msps per band (71 MB/s/band, 213 MB/s tri
    - `→ DSP2 DTCM (0x86a01000)`: **3,462 cycles @ 720 MHz = 4.81 µs = 851.9 MB/s (213.0 Msps)**
    Every hop has **>4× bandwidth margin** over the 71.1 MB/s (17.78 Msps) per-band TX DAC rate!
 
-### Persistent Kernel + WM Pipeline Design (Ready to Implement)
+### Persistent Kernel + WM Pipeline Architecture (Implemented in `--with-tx`)
 
 ```text
 Userspace TX Ring (mmap or write())
@@ -189,7 +189,7 @@ Userspace TX Ring (mmap or write())
 
 ## 6. Custom Full-Duplex ARM + DSP RF Tools (Live-Verified Prototypes)
 
-Combining the AN7581's quad Cortex-A53 cores (NEON SIMD, 1 GiB RX ring, 10 GbE) with three 640 MHz MRV5 DSP cores enables full-duplex RF instruments impossible on half-duplex Wi-Fi hardware. All four tools below are implemented in [`w1700k-tx`](#8-volatile-tooling--reproduction-commands) and verified live on `10.77.0.1` (ePA OFF):
+Combining the AN7581's quad Cortex-A53 cores (NEON SIMD, 1 GiB RX ring, 10 GbE) with three 640 MHz MRV5 DSP cores enables full-duplex RF instruments impossible on half-duplex Wi-Fi hardware. All four tools below are implemented in [`w1700k-tx`](#8-building-flashing--on-unit-cli---with-tx) and verified live on `10.77.0.1` (ePA OFF):
 
 ### 6.1 Closed-Loop 3-Band TX LO & IQ Auto-Calibrator (`w1700k-tx autocal`)
 DSP runs `LIVE_NCO` (`+1.250 MHz @ 5.000 Msps`) in on-die loopback while ARM captures simultaneous 40 Msps RX FFTs and runs 4-stage coordinate descent over `(iq_gain_q14, iq_phase_q14, i_bias, q_bias)`:
@@ -231,14 +231,14 @@ Demonstrates a real-time multi-band digital repeater spanning 2.4 GHz and 6 GHz:
 
 ---
 
-## 7. Standard SDR TX API Compatibility (`w1700k-tx serve` & SoapySDR Roadmap)
+## 7. Standard SDR TX API Compatibility (`w1700k-tx serve` & SoapySDR)
 
 ### 7.1 Survey of How Existing SDR Tools Send TX Traffic
 
 | Ecosystem / Tool | Native TX Transport | Sample Format | Compatibility Strategy |
 | --- | --- | --- | --- |
 | **GNU Radio** (`TCP Sink`, `UDP Sink`, `ZMQ PUB/PUSH`) | Raw TCP or UDP byte stream | `CF32` (`complex64`), `CS16` (`sc16`), `CS8` (`sc8`) | **Directly supported today** by `w1700k-tx serve` (`TCP/UDP :7701`) |
-| **SoapySDR / SDRangel / LuaRadio / Pothos** | `SoapySDR::Device::setupStream(SOAPY_SDR_TX)` + `writeStream()` | `CF32`, `CS16`, `CS8` | Extend [`host/soapy/src/w1700k_soapy.cpp`](../host/soapy/src/w1700k_soapy.cpp) to connect to `:7701` (IQ) + `:7702` (JSON control) |
+| **SoapySDR / SDRangel / LuaRadio / Pothos** | `SoapySDR::Device::setupStream(SOAPY_SDR_TX)` + `writeStream()` | `CF32`, `CS16`, `CS8` | **Directly supported today** in [`host/soapy/src/w1700k_soapy.cpp`](../host/soapy/src/w1700k_soapy.cpp) (`SOAPY_SDR_TX` over `:7701` IQ + `:7702` JSON control) |
 | **Python / NumPy / `csdr` / `nc`** | Raw socket or JSON-line RPC | `CF32`, `CS16`, `CS8`, or JSON modulator commands | **Directly supported today** (`:7701` IQ + `:7702` JSON RPC) |
 
 ### 7.2 Implemented Network API (`w1700k-tx serve`)
