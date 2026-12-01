@@ -126,7 +126,7 @@ class Gps(unittest.TestCase):
         self.assertIn("'hsuart3'", re.search(r'^DISABLED = \((.*)\)', (ROOT / 'platform/linux/board_check.py').read_text(),
                                              re.M).group(1))
         named = sorted(path.name for path in overlay.rglob('*') if path.is_file() and b'ttyS2' in path.read_bytes())
-        self.assertEqual(named, ['w1700k-gps', 'w1700k-sniffer'])
+        self.assertEqual(named, ['w1700k-elrs', 'w1700k-gps', 'w1700k-sniffer'])
         self.assertIn('PORT=${W1700K_GPS_PORT:-/dev/ttyS2}', COMMAND.read_text())
         self.assertIn('GPS_PORT=${W1700K_GPS_PORT:-/dev/ttyS2}', (overlay / 'usr/sbin/w1700k-sniffer').read_text())
 

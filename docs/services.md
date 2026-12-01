@@ -7,6 +7,7 @@ All on-unit user-space services live under [`services/`](../services/) and share
 | **Control Hub** | [`services/hub/`](../services/hub/) | `w1700k-hubd` | `w1700k-hub` / `hub.conf` | `http://10.77.0.1/` (`:80`) | Enabled |
 | **Wideband SDR Stream** | [`services/hub/`](../services/hub/) | `w1700k-sdrd` | `w1700k-sdr` / `sdr.conf` | `UDP 10.77.0.10:7700` | On-demand |
 | **802.11 Wi-Fi Sniffer** | [`services/sniffer/`](../services/sniffer/) | `w1700k-sniffd` | `w1700k-sniffer` / `sniffer.conf` | `TCP@10.77.0.1:57012` | Enabled |
+| **ExpressLRS 2.4 GHz** | [`services/elrs/`](../services/elrs/) | `w1700k-elrsd` | `w1700k-elrs` / `elrs.conf` | `http://10.77.0.1:57013/` | On-demand |
 
 ---
 
@@ -84,3 +85,11 @@ kismet -c /tmp/w1700k.pcapng:type=pcapfile,name=w1700k --override wardrive
 ### Configuration (`/etc/w1700k/sniffer.conf`)
 
 Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`, `SNIFFER_HEADER=ppi`, `SNIFFER_FRAMES=mgmt`, `SNIFFER_RATE=160` (`80` or `40` Msps reduces CPU load for fewer channels), `SNIFFER_LO=2442e6`, `SNIFFER_CHANNELS=1-13`, `SNIFFER_GAIN=auto`, `SNIFFER_NOISE_DBM=-95`, `SNIFFER_WORKERS=2`, `SNIFFER_PUMP_CPU=1`, `SNIFFER_BEACON_DEDUP_MS=250`, `SNIFFER_TRIBAND=1`, `SNIFFER_MAC_DWELL_MS=110`, `SNIFFER_GPS=1`, `SNIFFER_GPS_CLOCK=1`, `SNIFFER_GPS_BAUD=921600`, `SNIFFER_BAD_FCS=0`, `SNIFFER_PHY_RECORDS=1`, `SNIFFER_EXTRA=""`.
+
+---
+
+## 4. ExpressLRS 2.4 GHz Sniffer (`services/elrs/`)
+
+![ExpressLRS 2.4 GHz dashboard](images/ui-elrs.png)
+
+`w1700k-elrsd` (`ELRS_ENABLE=0` at boot, started via Control Hub or `w1700k-elrs start`) captures the entire 2400–2483.5 MHz ISM band simultaneously at 160 Msps and decodes ExpressLRS 2.4 GHz LoRa (50/150/250/333/500 Hz) and FLRC (D500/F500/F1000) RC and telemetry packets with optional bind-phrase decoding, serving an embedded live Web UI + SSE feed on `http://10.77.0.1:57013/`.
