@@ -375,3 +375,36 @@ class InstallPyCliTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class InstallPeripheralOptInTest(unittest.TestCase):
+    def test_install_cli_accepts_enable_ble_and_gps(self):
+        script = (ROOT / 'init/install.py').read_text()
+        self.assertIn('--enable-ble', script)
+        self.assertIn('--enable-gps', script)
+        legacy = (ROOT / 'init/install').read_text()
+        self.assertIn('--enable-ble', legacy)
+        self.assertIn('--enable-gps', legacy)
+
+    def test_enable_peripherals_runs_keep_and_reboots(self):
+        from initkit import steps
+
+        calls = []
+        fake_session = mock.MagicMock()
+        with mock.patch.object(steps, 'command', side_effect=lambda c, cmd, **kw: calls.append(cmd)), \
+             mock.patch.object(steps.unit, 'boot_linux', return_value='W1700K_BOOT_READY') as boot:
+            res = steps.enable_peripherals(fake_session, enable_ble=True, enable_gps=True)
+        self.assertEqual(calls, ['/usr/sbin/w1700k-efr32 on --keep', '/usr/sbin/w1700k-gps on --keep'])
+        boot.assert_called_once_with(fake_session.console, fake_session.log, 'reboot')
+        self.assertEqual(res, 'W1700K_BOOT_READY')
+
+    def test_enable_peripherals_noop_when_both_false(self):
+        from initkit import steps
+
+        fake_session = mock.MagicMock()
+        with mock.patch.object(steps, 'command') as cmd, \
+             mock.patch.object(steps.unit, 'boot_linux') as boot:
+            res = steps.enable_peripherals(fake_session, enable_ble=False, enable_gps=False)
+        self.assertIsNone(res)
+        cmd.assert_not_called()
+        boot.assert_not_called()

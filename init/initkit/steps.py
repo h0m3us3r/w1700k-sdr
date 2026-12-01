@@ -174,6 +174,21 @@ def boot_installed(session):
     return status
 
 
+def enable_peripherals(session, enable_ble=False, enable_gps=False):
+    """Persist opt-in EFR32 BLE and/or AG3352 GPS boot switches and reboot so U-Boot enables their UARTs."""
+    enabled = []
+    if enable_ble:
+        command(session.console, '/usr/sbin/w1700k-efr32 on --keep', limit=60)
+        enabled.append('BLE (EFR32 /dev/ttyS1)')
+    if enable_gps:
+        command(session.console, '/usr/sbin/w1700k-gps on --keep', limit=60)
+        enabled.append('GPS (AG3352 /dev/ttyS2)')
+    if not enabled:
+        return None
+    print(f'install: enabled {", ".join(enabled)}; rebooting to activate UARTs')
+    return unit.boot_linux(session.console, session.log, 'reboot')
+
+
 def boot_recovery(session):
     """At the loader: boot the recovery FIT from RAM, leaving NAND untouched."""
     console = session.console

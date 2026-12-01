@@ -50,7 +50,8 @@ def examine(console, log, backup_only, accept_untested):
 
 
 def run(settings, expect_serial=None, authorized_key=None, import_host_key=None,
-        force=False, backup_only=False, accept_untested=False, no_login_key=False):
+        force=False, backup_only=False, accept_untested=False, no_login_key=False,
+        enable_ble=False, enable_gps=False):
     if backup_only:
         config.require_images(config.DUMPER)
     else:
@@ -113,6 +114,8 @@ def run(settings, expect_serial=None, authorized_key=None, import_host_key=None,
 
         print('install: booting the installed system')
         status = steps.boot_installed(session)
+        if enable_ble or enable_gps:
+            status = steps.enable_peripherals(session, enable_ble=enable_ble, enable_gps=enable_gps)
     login = (f'Log in with: ssh root@{settings.device_ip}' if not no_login_key else
              'It has no login key: give it one with its reset button (init/key)')
     print(f'install: done; {status}. {login}\n'
