@@ -49,7 +49,10 @@ struct options {
 
 struct device {
 	int fd;
+	int has_mem;
 };
+
+struct pipe_ctx;
 
 struct app_state {
 	struct options o;
@@ -58,6 +61,7 @@ struct app_state {
 	struct spec_capture cap;
 	struct spec_dsp *dsp;
 	struct spec_http *http;
+	struct pipe_ctx *pipe;
 	pthread_mutex_t lock;
 	pthread_t sweep_thr;
 	int sweep_started;
@@ -66,6 +70,8 @@ struct app_state {
 	struct spec_stats stats;
 	struct spec_frame last_frame[SPEC_NUM_BANDS];
 	int have_frame[SPEC_NUM_BANDS];
+	uint64_t frame_seq;
+	uint64_t last_emit_ms;
 	char state_str[32];
 	char error_str[256];
 };
@@ -150,6 +156,20 @@ static int dev_ctl(void *ctx, const uint32_t *addr, const uint32_t *val, int n, 
 	return 0;
 }
 
+static int dev_mem_read(void *ctx, uint32_t addr, uint32_t *out, uint32_t n_words)
+{
+	struct device *d = ctx;
+	struct w1700k_sdr_mem_read req = {
+		.address = addr,
+		.length = n_words * 4u,
+		.data = (uint64_t)(uintptr_t)out,
+	};
+
+	if (ioctl(d->fd, W1700K_SDR_READ_MEM, &req) < 0)
+		return -errno;
+	return 0;
+}
+
 static void dev_nap(void *ctx, int ms)
 {
 	(void)ctx;
@@ -161,6 +181,7 @@ static int dev_open(struct device *d, const char *path)
 	struct w1700k_sdr_info info = { 0 };
 
 	d->fd = open(path, O_RDWR | O_CLOEXEC);
+	d->has_mem = 0;
 	if (d->fd < 0 || ioctl(d->fd, W1700K_SDR_GET_INFO, &info) < 0) {
 		say("%s: %s", path, strerror(errno));
 		if (d->fd >= 0) {
@@ -175,6 +196,7 @@ static int dev_open(struct device *d, const char *path)
 		d->fd = -1;
 		return -1;
 	}
+	d->has_mem = (info.capabilities & W1700K_SDR_CAP_MEM) != 0;
 	return 0;
 }
 
@@ -521,7 +543,315 @@ static int on_control(void *ctx, const char *body, char *resp, size_t resp_cap)
 	return 0;
 }
 
-/* ---- Low-CPU Sweep Worker Thread ------------------------------------------------------------- */
+/* ---- Multi-Core Per-Frequency Capture -> DSP / Stitch / SSE Pipeline ------------------------- */
+
+#define PIPE_BAND_SLOTS 4u
+#define PIPE_STEP_SLOTS 6u
+#define PIPE_WORKERS    (SPEC_MAX_WORKERS - 1u) /* 3 worker cores + 1 capture core = 4 cores */
+
+struct band_job {
+	int in_use;
+	int failed;
+	uint32_t band;
+	uint32_t out_bins;
+	uint32_t fft_n;
+	int perf;
+	uint32_t steps_total;
+	uint32_t steps_done;
+	uint64_t t0_ms;
+	uint64_t retunes;
+	pthread_mutex_t mu;
+	float band_db[SPEC_MAX_BINS];
+	float sorted[SPEC_MAX_BINS];
+	float filled[SPEC_MAX_BINS];
+	struct spec_frame frame;
+};
+
+struct step_job {
+	int in_use;
+	struct band_job *bj;
+	const struct spec_band_plan *plan;
+	const struct spec_step *step;
+	uint32_t n_words;
+	uint32_t fft_n;
+	uint32_t out_bins;
+	int overlap;
+	uint32_t iq[SPEC_MAX_SAMPLES];
+	float step_db[SPEC_FFT_MAX_N];
+};
+
+struct pipe_ctx {
+	struct app_state *app;
+	pthread_mutex_t mu;
+	pthread_cond_t cv_ready;
+	pthread_cond_t cv_free;
+	int stop;
+	uint32_t active_workers; /* 1..PIPE_WORKERS */
+	struct band_job bands[PIPE_BAND_SLOTS];
+	struct step_job steps[PIPE_STEP_SLOTS];
+	uint32_t q[PIPE_STEP_SLOTS];
+	uint32_t q_head;
+	uint32_t q_tail;
+	uint32_t q_count;
+	pthread_t thr[PIPE_WORKERS];
+	int thr_started;
+};
+
+static void publish_completed_frame(struct app_state *app, struct spec_frame *frame, uint64_t retunes)
+{
+	uint64_t t1 = now_ms();
+
+	pthread_mutex_lock(&app->lock);
+	frame->seq = ++app->frame_seq;
+	app->last_frame[frame->band] = *frame;
+	app->have_frame[frame->band] = 1;
+	app->stats.sweeps_total++;
+	app->stats.sweeps_band[frame->band]++;
+	app->stats.retunes = retunes;
+	app->stats.last_sweep_ms = frame->sweep_ms;
+	app->stats.avg_sweep_ms = app->stats.sweeps_total == 1
+		? frame->sweep_ms : (app->stats.avg_sweep_ms * 0.85 + frame->sweep_ms * 0.15);
+	if (app->last_emit_ms > 0 && t1 > app->last_emit_ms) {
+		double inst_fps = 1000.0 / (double)(t1 - app->last_emit_ms);
+
+		app->stats.fps = app->stats.fps <= 0.0
+			? inst_fps : (app->stats.fps * 0.8 + inst_fps * 0.2);
+	}
+	app->last_emit_ms = t1;
+	app->error_str[0] = '\0';
+	pthread_mutex_unlock(&app->lock);
+
+	spec_http_broadcast_frame(app->http, frame);
+}
+
+struct pipe_worker_arg {
+	struct pipe_ctx *p;
+	uint32_t wid; /* 1..PIPE_WORKERS */
+};
+
+static void *pipe_worker_main(void *arg)
+{
+	struct pipe_worker_arg wa = *(struct pipe_worker_arg *)arg;
+	struct pipe_ctx *p = wa.p;
+	uint32_t wid = wa.wid;
+
+	free(arg);
+	for (;;) {
+		pthread_mutex_lock(&p->mu);
+		while (!p->stop && (p->q_count == 0u || wid > p->active_workers))
+			pthread_cond_wait(&p->cv_ready, &p->mu);
+		if (p->stop && p->q_count == 0u) {
+			pthread_mutex_unlock(&p->mu);
+			break;
+		}
+		uint32_t idx = p->q[p->q_head];
+
+		p->q_head = (p->q_head + 1u) % PIPE_STEP_SLOTS;
+		p->q_count--;
+		pthread_mutex_unlock(&p->mu);
+
+		struct step_job *sj = &p->steps[idx];
+		struct band_job *bj = sj->bj;
+
+		/* Compute FFT for this frequency step on this worker core (zero contention). */
+		spec_dsp_psd_slot(p->app->dsp, wid, sj->iq, sj->n_words,
+				  sj->fft_n, sj->overlap, sj->step_db);
+
+		/* Merge into band_db and check if this was the final frequency step for this band. */
+		int finalize_now = 0;
+		int failed = 0;
+
+		pthread_mutex_lock(&bj->mu);
+		if (!bj->failed)
+			spec_dsp_stitch_step(sj->plan, sj->step, sj->fft_n, sj->out_bins,
+					     sj->step_db, bj->band_db);
+		bj->steps_done++;
+		if (bj->steps_done >= bj->steps_total) {
+			finalize_now = 1;
+			failed = bj->failed;
+		}
+		pthread_mutex_unlock(&bj->mu);
+
+		/* Release step slot immediately so Core 0 can capture the next frequency step! */
+		pthread_mutex_lock(&p->mu);
+		sj->in_use = 0;
+		pthread_cond_signal(&p->cv_free);
+		pthread_mutex_unlock(&p->mu);
+
+		if (finalize_now) {
+			if (!failed && !g_stop) {
+				float ms = (float)(now_ms() - bj->t0_ms);
+
+				spec_dsp_finalize_buf(spec_band_plan(bj->band), bj->out_bins, bj->fft_n,
+						      bj->perf, bj->band_db, bj->sorted, bj->filled,
+						      0, wall_ms(), ms, &bj->frame);
+				publish_completed_frame(p->app, &bj->frame, bj->retunes);
+			}
+			pthread_mutex_lock(&p->mu);
+			bj->in_use = 0;
+			pthread_cond_signal(&p->cv_free);
+			pthread_mutex_unlock(&p->mu);
+		}
+	}
+	return NULL;
+}
+
+static struct pipe_ctx *pipe_new(struct app_state *app)
+{
+	struct pipe_ctx *p = calloc(1, sizeof(*p));
+
+	if (!p)
+		return NULL;
+	p->app = app;
+	p->active_workers = PIPE_WORKERS;
+	pthread_mutex_init(&p->mu, NULL);
+	pthread_cond_init(&p->cv_ready, NULL);
+	pthread_cond_init(&p->cv_free, NULL);
+	for (uint32_t i = 0; i < PIPE_BAND_SLOTS; i++)
+		pthread_mutex_init(&p->bands[i].mu, NULL);
+	for (uint32_t i = 0; i < PIPE_WORKERS; i++) {
+		struct pipe_worker_arg *wa = malloc(sizeof(*wa));
+
+		if (!wa)
+			break;
+		wa->p = p;
+		wa->wid = i + 1u;
+		if (pthread_create(&p->thr[i], NULL, pipe_worker_main, wa) != 0) {
+			free(wa);
+			break;
+		}
+		p->thr_started++;
+	}
+	return p;
+}
+
+static void pipe_drain(struct pipe_ctx *p)
+{
+	if (!p)
+		return;
+	pthread_mutex_lock(&p->mu);
+	for (;;) {
+		int busy = p->q_count > 0u;
+
+		for (uint32_t i = 0; i < PIPE_STEP_SLOTS && !busy; i++)
+			if (p->steps[i].in_use)
+				busy = 1;
+		for (uint32_t i = 0; i < PIPE_BAND_SLOTS && !busy; i++)
+			if (p->bands[i].in_use)
+				busy = 1;
+		if (!busy)
+			break;
+		pthread_cond_wait(&p->cv_free, &p->mu);
+	}
+	pthread_mutex_unlock(&p->mu);
+}
+
+static void pipe_free(struct pipe_ctx *p)
+{
+	if (!p)
+		return;
+	pthread_mutex_lock(&p->mu);
+	p->stop = 1;
+	p->active_workers = PIPE_WORKERS;
+	pthread_cond_broadcast(&p->cv_ready);
+	pthread_mutex_unlock(&p->mu);
+	for (int i = 0; i < p->thr_started; i++)
+		pthread_join(p->thr[i], NULL);
+	for (uint32_t i = 0; i < PIPE_BAND_SLOTS; i++)
+		pthread_mutex_destroy(&p->bands[i].mu);
+	pthread_cond_destroy(&p->cv_free);
+	pthread_cond_destroy(&p->cv_ready);
+	pthread_mutex_destroy(&p->mu);
+	free(p);
+}
+
+static struct band_job *pipe_alloc_band(struct pipe_ctx *p, uint32_t band, uint32_t out_bins,
+					uint32_t fft_n, int perf, uint32_t steps_total, uint64_t t0_ms)
+{
+	pthread_mutex_lock(&p->mu);
+	for (;;) {
+		for (uint32_t i = 0; i < PIPE_BAND_SLOTS; i++) {
+			if (!p->bands[i].in_use) {
+				struct band_job *bj = &p->bands[i];
+
+				bj->in_use = 1;
+				bj->failed = 0;
+				bj->band = band;
+				bj->out_bins = out_bins;
+				bj->fft_n = fft_n;
+				bj->perf = perf;
+				bj->steps_total = steps_total;
+				bj->steps_done = 0;
+				bj->t0_ms = t0_ms;
+				bj->retunes = 0;
+				pthread_mutex_unlock(&p->mu);
+				for (uint32_t k = 0; k < out_bins; k++)
+					bj->band_db[k] = SPEC_MIN_DB;
+				return bj;
+			}
+		}
+		if (g_stop) {
+			pthread_mutex_unlock(&p->mu);
+			return NULL;
+		}
+		pthread_cond_wait(&p->cv_free, &p->mu);
+	}
+}
+
+static struct step_job *pipe_alloc_step(struct pipe_ctx *p, uint32_t *out_idx)
+{
+	pthread_mutex_lock(&p->mu);
+	for (;;) {
+		for (uint32_t i = 0; i < PIPE_STEP_SLOTS; i++) {
+			if (!p->steps[i].in_use) {
+				p->steps[i].in_use = 1;
+				*out_idx = i;
+				pthread_mutex_unlock(&p->mu);
+				return &p->steps[i];
+			}
+		}
+		if (g_stop) {
+			pthread_mutex_unlock(&p->mu);
+			return NULL;
+		}
+		pthread_cond_wait(&p->cv_free, &p->mu);
+	}
+}
+
+static void pipe_submit_step(struct pipe_ctx *p, uint32_t idx, uint32_t desired_workers)
+{
+	pthread_mutex_lock(&p->mu);
+	if (desired_workers < 1u)
+		desired_workers = 1u;
+	if (desired_workers > PIPE_WORKERS)
+		desired_workers = PIPE_WORKERS;
+	p->active_workers = desired_workers;
+	p->q[p->q_tail] = idx;
+	p->q_tail = (p->q_tail + 1u) % PIPE_STEP_SLOTS;
+	p->q_count++;
+	pthread_cond_broadcast(&p->cv_ready);
+	pthread_mutex_unlock(&p->mu);
+}
+
+static void pipe_abort_band(struct pipe_ctx *p, struct band_job *bj, uint32_t remaining_steps)
+{
+	int release_now = 0;
+
+	pthread_mutex_lock(&bj->mu);
+	bj->failed = 1;
+	bj->steps_done += remaining_steps;
+	if (bj->steps_done >= bj->steps_total)
+		release_now = 1;
+	pthread_mutex_unlock(&bj->mu);
+	if (release_now) {
+		pthread_mutex_lock(&p->mu);
+		bj->in_use = 0;
+		pthread_cond_signal(&p->cv_free);
+		pthread_mutex_unlock(&p->mu);
+	}
+}
+
+/* ---- Capture Producer Thread (Core 0) -------------------------------------------------------- */
 
 static void *sweep_main(void *arg)
 {
@@ -530,8 +860,6 @@ static void *sweep_main(void *arg)
 	float *step_db = malloc(SPEC_FFT_MAX_N * sizeof(float));
 	float *band_db = malloc(SPEC_MAX_BINS * sizeof(float));
 	struct spec_frame *frame = malloc(sizeof(*frame));
-	uint64_t seq = 0;
-	uint64_t last_emit_ms = 0;
 
 	if (!iq_buf || !step_db || !band_db || !frame) {
 		free(iq_buf);
@@ -564,11 +892,12 @@ static void *sweep_main(void *arg)
 
 		/* Zero-CPU idle sleep when no browser is viewing or sweep is paused. */
 		if (cfg.paused || viewers <= 0) {
+			pipe_drain(app->pipe);
 			pthread_mutex_lock(&app->lock);
 			snprintf(app->state_str, sizeof(app->state_str), cfg.paused ? "paused" : "idle");
 			app->stats.fps = 0.0;
+			app->last_emit_ms = 0;
 			pthread_mutex_unlock(&app->lock);
-			last_emit_ms = 0;
 			usleep(100000);
 			continue;
 		}
@@ -589,6 +918,7 @@ static void *sweep_main(void *arg)
 		if (n_words > SPEC_MAX_SAMPLES)
 			n_words = SPEC_MAX_SAMPLES;
 		uint64_t target_ms = (cfg.rate_hz > 0) ? (1000ull / (uint64_t)cfg.rate_hz) : 0ull;
+		int use_pipe = (app->pipe && app->pipe->thr_started > 0 && prof->workers >= 2u);
 
 		for (uint32_t b = 0; b < SPEC_NUM_BANDS && !g_stop; b++) {
 			if (!(cfg.bands_mask & (1u << b)))
@@ -596,8 +926,52 @@ static void *sweep_main(void *arg)
 			const struct spec_band_plan *pl = spec_band_plan(b);
 			uint32_t out_bins = prof->out_bins[b];
 			uint64_t t0 = now_ms();
-			int ok = 1;
 			char cerr[200] = "";
+
+			if (use_pipe) {
+				struct band_job *bj = pipe_alloc_band(app->pipe, b, out_bins, fft_n,
+								      prof->level, pl->n_steps, t0);
+				if (!bj)
+					break;
+				for (uint32_t s = 0; s < pl->n_steps && !g_stop; s++) {
+					uint32_t sidx = 0;
+					struct step_job *sj = pipe_alloc_step(app->pipe, &sidx);
+
+					if (!sj) {
+						pipe_abort_band(app->pipe, bj, pl->n_steps - s);
+						break;
+					}
+					const struct spec_step *st = &pl->steps[s];
+
+					if (spec_capture_step(&app->cap, b, st->lo_hz, pl->fs_hz,
+							      n_words, sj->iq, cerr, sizeof(cerr)) < 0) {
+						pthread_mutex_lock(&app->pipe->mu);
+						sj->in_use = 0;
+						pthread_cond_signal(&app->pipe->cv_free);
+						pthread_mutex_unlock(&app->pipe->mu);
+						pipe_abort_band(app->pipe, bj, pl->n_steps - s);
+						pthread_mutex_lock(&app->lock);
+						app->stats.capture_errors++;
+						snprintf(app->error_str, sizeof(app->error_str), "%s", cerr);
+						pthread_mutex_unlock(&app->lock);
+						usleep(50000);
+						break;
+					}
+					bj->retunes = app->cap.retunes;
+					sj->bj = bj;
+					sj->plan = pl;
+					sj->step = st;
+					sj->n_words = n_words;
+					sj->fft_n = fft_n;
+					sj->out_bins = out_bins;
+					sj->overlap = prof->overlap;
+					pipe_submit_step(app->pipe, sidx, prof->workers - 1u);
+				}
+				continue;
+			}
+
+			/* Low-CPU inline path (Level 1 Eco / Level 2 Light, 1 core). */
+			int ok = 1;
 
 			for (uint32_t i = 0; i < out_bins; i++)
 				band_db[i] = SPEC_MIN_DB;
@@ -610,8 +984,8 @@ static void *sweep_main(void *arg)
 					ok = 0;
 					break;
 				}
-				spec_dsp_psd(app->dsp, iq_buf, n_words, fft_n,
-					     prof->overlap, prof->workers, step_db);
+				spec_dsp_psd_slot(app->dsp, 0u, iq_buf, n_words, fft_n,
+						  prof->overlap, step_db);
 				spec_dsp_stitch_step(pl, st, fft_n, out_bins, step_db, band_db);
 			}
 			if (g_stop)
@@ -624,31 +998,11 @@ static void *sweep_main(void *arg)
 				usleep(50000);
 				continue;
 			}
-			uint64_t t1 = now_ms();
-			float ms = (float)(t1 - t0);
+			float ms = (float)(now_ms() - t0);
 
 			spec_dsp_finalize(app->dsp, pl, out_bins, fft_n, prof->level,
-					  band_db, ++seq, wall_ms(), ms, frame);
-			pthread_mutex_lock(&app->lock);
-			app->last_frame[b] = *frame;
-			app->have_frame[b] = 1;
-			app->stats.sweeps_total++;
-			app->stats.sweeps_band[b]++;
-			app->stats.retunes = app->cap.retunes;
-			app->stats.last_sweep_ms = ms;
-			app->stats.avg_sweep_ms = app->stats.sweeps_total == 1
-				? ms : (app->stats.avg_sweep_ms * 0.85 + ms * 0.15);
-			if (last_emit_ms > 0 && t1 > last_emit_ms) {
-				double inst_fps = 1000.0 / (double)(t1 - last_emit_ms);
-
-				app->stats.fps = app->stats.fps <= 0.0
-					? inst_fps : (app->stats.fps * 0.8 + inst_fps * 0.2);
-			}
-			last_emit_ms = t1;
-			app->error_str[0] = '\0';
-			pthread_mutex_unlock(&app->lock);
-
-			spec_http_broadcast_frame(app->http, frame);
+					  band_db, 0, wall_ms(), ms, frame);
+			publish_completed_frame(app, frame, app->cap.retunes);
 		}
 
 		/* Sleep remaining interval (0 ms wait at rate_hz == 0 / Level 7 Max). */
@@ -665,6 +1019,7 @@ static void *sweep_main(void *arg)
 			}
 		}
 	}
+	pipe_drain(app->pipe);
 	free(frame);
 	free(band_db);
 	free(step_db);
@@ -854,6 +1209,10 @@ int main(int argc, char **argv)
 		}
 		app.io = (struct radio_io){ .ctl = dev_ctl, .nap = dev_nap, .ctx = &app.dev };
 		spec_capture_init(&app.cap, &app.io, 0);
+		if (app.dev.has_mem) {
+			app.cap.mem_read = dev_mem_read;
+			app.cap.mem_ctx = &app.dev;
+		}
 		write_status_and_state(&app);
 		if (bring_up_all_bands(&app) < 0) {
 			write_status_and_state(&app);
@@ -866,6 +1225,7 @@ int main(int argc, char **argv)
 		spec_capture_init(&app.cap, NULL, 1);
 	}
 
+	app.pipe = pipe_new(&app);
 	snprintf(app.state_str, sizeof(app.state_str), "idle");
 	write_status_and_state(&app);
 
@@ -886,6 +1246,7 @@ int main(int argc, char **argv)
 
 	if (app.sweep_started)
 		pthread_join(app.sweep_thr, NULL);
+	pipe_free(app.pipe);
 	snprintf(app.state_str, sizeof(app.state_str), "stopped");
 	if (app.o.status_path[0]) {
 		char sbuf[4096];

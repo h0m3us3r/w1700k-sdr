@@ -128,11 +128,20 @@ void spec_dsp_free(struct spec_dsp *d);
 void spec_dsp_psd(struct spec_dsp *d, const uint32_t *words, uint32_t n_words,
 		  uint32_t fft_n, int overlap, uint32_t workers, float *out_db);
 
+/* Lock-free per-worker-slot Welch PSD for concurrent multi-step pipelining (wid in 0..SPEC_MAX_WORKERS-1). */
+void spec_dsp_psd_slot(struct spec_dsp *d, uint32_t wid, const uint32_t *words, uint32_t n_words,
+		       uint32_t fft_n, int overlap, float *out_db);
+
 /* Stitch a step's fft_n-bin PSD into a band frame's output bin array (max-hold per display bin). */
 void spec_dsp_stitch_step(const struct spec_band_plan *plan, const struct spec_step *step,
 			  uint32_t fft_n, uint32_t out_bins, const float *step_db, float *band_db);
 
-/* Finalize band_db[0..out_bins-1] into quantized spec_frame + peak/floor/occupancy stats. */
+/* Finalize band_db[0..out_bins-1] into quantized spec_frame + peak/floor/occupancy stats
+ * using caller-supplied scratch arrays (thread-safe across concurrent band workers). */
+void spec_dsp_finalize_buf(const struct spec_band_plan *plan, uint32_t out_bins, uint32_t fft_n,
+			   int perf, const float *band_db, float *sorted_buf, float *filled_buf,
+			   uint64_t seq, uint64_t ts_ms, float sweep_ms, struct spec_frame *out);
+
 void spec_dsp_finalize(struct spec_dsp *d, const struct spec_band_plan *plan,
 		       uint32_t out_bins, uint32_t fft_n, int perf, const float *band_db,
 		       uint64_t seq, uint64_t ts_ms, float sweep_ms, struct spec_frame *out);
@@ -140,8 +149,12 @@ void spec_dsp_finalize(struct spec_dsp *d, const struct spec_band_plan *plan,
 /* ---- Capture backend (spec_capture.c) -------------------------------------------------------- */
 struct radio_io;
 
+typedef int (*spec_mem_read_fn)(void *ctx, uint32_t addr, uint32_t *out, uint32_t n_words);
+
 struct spec_capture {
 	const struct radio_io *io; /* NULL in --demo mode */
+	spec_mem_read_fn mem_read; /* optional fast W1700K_SDR_READ_MEM for CTL_RES bulk reads */
+	void *mem_ctx;
 	int demo;
 	uint32_t cur_band;
 	uint64_t cur_lo[SPEC_NUM_BANDS];

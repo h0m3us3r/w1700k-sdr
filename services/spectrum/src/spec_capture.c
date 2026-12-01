@@ -336,9 +336,12 @@ static int capture_one_window(struct spec_capture *cap, uint32_t n_words, uint32
 	if (ctl_exec(cap->io, cap->poll_us, ops, 16, cleanup, NULL, 0, err, err_cap) < 0)
 		return -1;
 
-	/* Fast SYSRAM window readback: OP_R32 only uses op[0] (opcode) and op[1] (address).
-	 * Program op[0]=OP_R32 once on chunk 0, then update only op[1] (2 ioctls/128 words
-	 * instead of 8) and reuse COUNT/CLEANUP across identical-size chunks. */
+	/* Fast SYSRAM window readback:
+	 *  - OP_R32 only uses op[0] (opcode) and op[1] (address).
+	 *  - Using chunk=127 packs 127 op[1] address writes + 1 REQ write into exactly
+	 *    2 CTL ioctls (64 + 64), piggybacking the first REQ/ACK poll onto the 2nd ioctl.
+	 *  - Results (CTL_RES, inside 0x00900000..0x0090ffff) are read in 1 W1700K_SDR_READ_MEM
+	 *    ioctl when available -> 3 ioctls per 127 words (down from 13 originally). */
 	uint32_t st[4];
 
 	if (ctl_rd(cap->io, MT7996_PROBE_CTL_REQ, st, 2)) {
@@ -351,11 +354,12 @@ static int capture_one_window(struct spec_capture *cap, uint32_t n_words, uint32
 	}
 	uint32_t req = st[0];
 	uint32_t prev_chunk = 0;
-	uint32_t waddr[2 * MT7996_PROBE_CTL_MAX];
-	uint32_t wval[2 * MT7996_PROBE_CTL_MAX];
+	const uint32_t max_chunk = MT7996_PROBE_CTL_MAX - 1u; /* 127: 127 addrs + 1 REQ = 128 = 2 ioctls */
+	uint32_t waddr[2 * MT7996_PROBE_CTL_MAX + 4u];
+	uint32_t wval[2 * MT7996_PROBE_CTL_MAX + 4u];
 
-	for (uint32_t off = 0; off < n_words; off += MT7996_PROBE_CTL_MAX) {
-		uint32_t chunk = (n_words - off < MT7996_PROBE_CTL_MAX) ? (n_words - off) : MT7996_PROBE_CTL_MAX;
+	for (uint32_t off = 0; off < n_words; off += max_chunk) {
+		uint32_t chunk = (n_words - off < max_chunk) ? (n_words - off) : max_chunk;
 		unsigned int nw = 0;
 
 		if (off == 0u) {
@@ -377,36 +381,38 @@ static int capture_one_window(struct spec_capture *cap, uint32_t n_words, uint32
 				wval[nw++] = MT7996_IQ_WIN_BASE + page_ofs + 4u * (idx & 1023u);
 			}
 		}
-		if (ctl_wr(cap->io, waddr, wval, nw)) {
-			snprintf(err, err_cap, "win_rd: write ops failed");
-			return -1;
-		}
-		req = (req + 1u) ? (req + 1u) : 1u;
-		uint32_t ta[3], tv[3];
-		unsigned int nt = 0;
-
 		if (chunk != prev_chunk) {
-			ta[nt] = MT7996_PROBE_CTL_COUNT;
-			tv[nt++] = chunk;
+			waddr[nw] = MT7996_PROBE_CTL_COUNT;
+			wval[nw++] = chunk;
 			if (prev_chunk == 0u) {
-				ta[nt] = MT7996_PROBE_CTL_CLEANUP;
-				tv[nt++] = 0u;
+				waddr[nw] = MT7996_PROBE_CTL_CLEANUP;
+				wval[nw++] = 0u;
 			}
 			prev_chunk = chunk;
 		}
-		ta[nt] = MT7996_PROBE_CTL_REQ;
-		tv[nt++] = req;
-		if (ctl_wr(cap->io, ta, tv, nt)) {
+		req = (req + 1u) ? (req + 1u) : 1u;
+		waddr[nw] = MT7996_PROBE_CTL_REQ;
+		wval[nw++] = req;
+
+		/* Write all batches; piggyback initial REQ/ACK status read on the final write ioctl. */
+		unsigned int at = 0;
+
+		while (at + CTL_IOCTL_WORDS < nw) {
+			if (cap->io->ctl(cap->io->ctx, waddr + at, wval + at, (int)CTL_IOCTL_WORDS, 0, NULL, 0)) {
+				snprintf(err, err_cap, "win_rd: write ops failed");
+				return -1;
+			}
+			at += CTL_IOCTL_WORDS;
+		}
+		if (cap->io->ctl(cap->io->ctx, waddr + at, wval + at, (int)(nw - at),
+				 MT7996_PROBE_CTL_REQ, st, 4)) {
 			snprintf(err, err_cap, "win_rd: post req failed");
 			return -1;
 		}
+
 		uint64_t deadline = cap_mono_us() + 500000ull;
 
 		for (;;) {
-			if (ctl_rd(cap->io, MT7996_PROBE_CTL_REQ, st, 4)) {
-				snprintf(err, err_cap, "win_rd: poll mailbox failed");
-				return -1;
-			}
 			if (st[1] == req) {
 				if (st[2]) {
 					snprintf(err, err_cap, "win_rd: op %u failed (code %u)",
@@ -423,8 +429,17 @@ static int capture_one_window(struct spec_capture *cap, uint32_t n_words, uint32
 				usleep(cap->poll_us);
 			else
 				sched_yield();
+			if (ctl_rd(cap->io, MT7996_PROBE_CTL_REQ, st, 4)) {
+				snprintf(err, err_cap, "win_rd: poll mailbox failed");
+				return -1;
+			}
 		}
-		if (ctl_rd(cap->io, MT7996_PROBE_CTL_RES(0), out_words + off, chunk)) {
+		if (cap->mem_read) {
+			if (cap->mem_read(cap->mem_ctx, MT7996_PROBE_CTL_RES(0), out_words + off, chunk)) {
+				snprintf(err, err_cap, "win_rd: mem_read results failed");
+				return -1;
+			}
+		} else if (ctl_rd(cap->io, MT7996_PROBE_CTL_RES(0), out_words + off, chunk)) {
 			snprintf(err, err_cap, "win_rd: read results failed");
 			return -1;
 		}

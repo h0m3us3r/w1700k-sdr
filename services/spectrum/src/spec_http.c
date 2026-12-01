@@ -27,12 +27,14 @@ extern const size_t spec_web_index_html_len;
 #define HTTP_REQ_MAX       4096
 #define HTTP_SSE_BUF_CAP   65536
 #define HTTP_FRAME_MSG_CAP 8192
+#define HTTP_FRAME_B64_CAP 4096
 #define HTTP_JSON_BUF_CAP  16384
 #define HTTP_PING_MS       15000
 
 struct http_client {
 	int fd;
 	int is_sse;
+	int use_b64;
 	char req[HTTP_REQ_MAX];
 	size_t req_len;
 	const uint8_t *static_ptr;
@@ -52,9 +54,11 @@ struct spec_http {
 	spec_control_cb on_control;
 	void *cb_ctx;
 	pthread_mutex_t lock;
+	pthread_mutex_t fmt_lock;
 	struct http_client cli[HTTP_MAX_CLIENTS];
 	int sse_count;
 	char *frame_buf;
+	char *frame_buf_b64;
 };
 
 static uint64_t mono_ms(void)
@@ -105,10 +109,12 @@ struct spec_http *spec_http_new(const char *listen_ip, int port,
 	s->on_control = on_control;
 	s->cb_ctx = cb_ctx;
 	pthread_mutex_init(&s->lock, NULL);
+	pthread_mutex_init(&s->fmt_lock, NULL);
 	for (int i = 0; i < HTTP_MAX_CLIENTS; i++)
 		s->cli[i].fd = -1;
 	s->frame_buf = malloc(HTTP_FRAME_MSG_CAP);
-	if (!s->frame_buf)
+	s->frame_buf_b64 = malloc(HTTP_FRAME_B64_CAP);
+	if (!s->frame_buf || !s->frame_buf_b64)
 		goto fail;
 	if (pipe(s->wake_pipe) == 0) {
 		set_nonblock(s->wake_pipe[0]);
@@ -167,7 +173,9 @@ void spec_http_free(struct spec_http *s)
 		close(s->wake_pipe[0]);
 	if (s->wake_pipe[1] >= 0)
 		close(s->wake_pipe[1]);
+	pthread_mutex_destroy(&s->fmt_lock);
 	pthread_mutex_destroy(&s->lock);
+	free(s->frame_buf_b64);
 	free(s->frame_buf);
 	free(s);
 }
@@ -228,54 +236,121 @@ static void sse_append_locked(struct http_client *c, const char *data, size_t le
 	}
 }
 
+static size_t encode_b64(const uint8_t *in, size_t n, char *out, size_t cap)
+{
+	static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	size_t o = 0;
+
+	for (size_t i = 0; i < n && o + 4 < cap; i += 3) {
+		uint32_t v = (uint32_t)in[i] << 16;
+
+		if (i + 1 < n)
+			v |= (uint32_t)in[i + 1] << 8;
+		if (i + 2 < n)
+			v |= (uint32_t)in[i + 2];
+		out[o++] = tbl[(v >> 18) & 63u];
+		out[o++] = tbl[(v >> 12) & 63u];
+		out[o++] = (i + 1 < n) ? tbl[(v >> 6) & 63u] : '=';
+		out[o++] = (i + 2 < n) ? tbl[v & 63u] : '=';
+	}
+	return o;
+}
+
 void spec_http_broadcast_frame(struct spec_http *s, const struct spec_frame *f)
 {
-	if (!s || !f || !s->frame_buf || spec_http_client_count(s) == 0)
+	if (!s || !f || !s->frame_buf || !s->frame_buf_b64 || spec_http_client_count(s) == 0)
 		return;
-	char *msg = s->frame_buf;
-	int hlen = snprintf(msg, HTTP_FRAME_MSG_CAP,
-			    "event: frame\ndata: {\"band\":%u,\"seq\":%llu,\"ts_ms\":%llu,"
-			    "\"start_mhz\":%.2f,\"stop_mhz\":%.2f,\"bins\":%u,\"fft_n\":%u,\"perf\":%d,"
-			    "\"min_db\":%.1f,\"step_db\":%.1f,"
-			    "\"peak_db\":%.1f,\"floor_db\":%.1f,\"occ_pct\":%.1f,\"sweep_ms\":%.1f,\"q\":[",
-			    f->band, (unsigned long long)f->seq, (unsigned long long)f->ts_ms,
-			    f->start_mhz, f->stop_mhz, f->bins, f->fft_n, f->perf,
-			    (double)SPEC_MIN_DB, (double)SPEC_STEP_DB,
-			    (double)f->peak_db, (double)f->floor_db, (double)f->occ_pct, (double)f->sweep_ms);
+	int want_json = 0, want_b64 = 0;
 
-	if (hlen < 0 || (size_t)hlen >= HTTP_FRAME_MSG_CAP - 32)
-		return;
-	size_t pos = (size_t)hlen;
-
-	for (uint32_t i = 0; i < f->bins && pos + 8 < HTTP_FRAME_MSG_CAP; i++) {
-		if (i)
-			msg[pos++] = ',';
-		unsigned int q = f->q[i];
-
-		if (q >= 100u) {
-			msg[pos++] = (char)('0' + q / 100u);
-			q %= 100u;
-			msg[pos++] = (char)('0' + q / 10u);
-			msg[pos++] = (char)('0' + q % 10u);
-		} else if (q >= 10u) {
-			msg[pos++] = (char)('0' + q / 10u);
-			msg[pos++] = (char)('0' + q % 10u);
-		} else {
-			msg[pos++] = (char)('0' + q);
+	pthread_mutex_lock(&s->lock);
+	for (int i = 0; i < HTTP_MAX_CLIENTS; i++) {
+		if (s->cli[i].fd >= 0 && s->cli[i].is_sse) {
+			if (s->cli[i].use_b64)
+				want_b64 = 1;
+			else
+				want_json = 1;
 		}
 	}
-	if (pos + 5 >= HTTP_FRAME_MSG_CAP)
+	pthread_mutex_unlock(&s->lock);
+	if (!want_json && !want_b64)
 		return;
-	memcpy(msg + pos, "]}\n\n", 4);
-	size_t total = pos + 4;
+
+	pthread_mutex_lock(&s->fmt_lock);
+	size_t total_json = 0, total_b64 = 0;
+
+	if (want_b64) {
+		char *msg = s->frame_buf_b64;
+		int hlen = snprintf(msg, HTTP_FRAME_B64_CAP,
+				    "event: frame\ndata: {\"band\":%u,\"seq\":%llu,\"ts_ms\":%llu,"
+				    "\"start_mhz\":%.2f,\"stop_mhz\":%.2f,\"bins\":%u,\"fft_n\":%u,\"perf\":%d,"
+				    "\"min_db\":%.1f,\"step_db\":%.1f,"
+				    "\"peak_db\":%.1f,\"floor_db\":%.1f,\"occ_pct\":%.1f,\"sweep_ms\":%.1f,\"b64\":\"",
+				    f->band, (unsigned long long)f->seq, (unsigned long long)f->ts_ms,
+				    f->start_mhz, f->stop_mhz, f->bins, f->fft_n, f->perf,
+				    (double)SPEC_MIN_DB, (double)SPEC_STEP_DB,
+				    (double)f->peak_db, (double)f->floor_db, (double)f->occ_pct, (double)f->sweep_ms);
+		if (hlen > 0 && (size_t)hlen < HTTP_FRAME_B64_CAP - 32) {
+			size_t pos = (size_t)hlen;
+
+			pos += encode_b64(f->q, f->bins, msg + pos, HTTP_FRAME_B64_CAP - pos - 8);
+			if (pos + 6 < HTTP_FRAME_B64_CAP) {
+				memcpy(msg + pos, "\"}\n\n", 4);
+				total_b64 = pos + 4;
+			}
+		}
+	}
+
+	if (want_json) {
+		char *msg = s->frame_buf;
+		int hlen = snprintf(msg, HTTP_FRAME_MSG_CAP,
+				    "event: frame\ndata: {\"band\":%u,\"seq\":%llu,\"ts_ms\":%llu,"
+				    "\"start_mhz\":%.2f,\"stop_mhz\":%.2f,\"bins\":%u,\"fft_n\":%u,\"perf\":%d,"
+				    "\"min_db\":%.1f,\"step_db\":%.1f,"
+				    "\"peak_db\":%.1f,\"floor_db\":%.1f,\"occ_pct\":%.1f,\"sweep_ms\":%.1f,\"q\":[",
+				    f->band, (unsigned long long)f->seq, (unsigned long long)f->ts_ms,
+				    f->start_mhz, f->stop_mhz, f->bins, f->fft_n, f->perf,
+				    (double)SPEC_MIN_DB, (double)SPEC_STEP_DB,
+				    (double)f->peak_db, (double)f->floor_db, (double)f->occ_pct, (double)f->sweep_ms);
+		if (hlen > 0 && (size_t)hlen < HTTP_FRAME_MSG_CAP - 32) {
+			size_t pos = (size_t)hlen;
+
+			for (uint32_t i = 0; i < f->bins && pos + 8 < HTTP_FRAME_MSG_CAP; i++) {
+				if (i)
+					msg[pos++] = ',';
+				unsigned int q = f->q[i];
+
+				if (q >= 100u) {
+					msg[pos++] = (char)('0' + q / 100u);
+					q %= 100u;
+					msg[pos++] = (char)('0' + q / 10u);
+					msg[pos++] = (char)('0' + q % 10u);
+				} else if (q >= 10u) {
+					msg[pos++] = (char)('0' + q / 10u);
+					msg[pos++] = (char)('0' + q % 10u);
+				} else {
+					msg[pos++] = (char)('0' + q);
+				}
+			}
+			if (pos + 5 < HTTP_FRAME_MSG_CAP) {
+				memcpy(msg + pos, "]}\n\n", 4);
+				total_json = pos + 4;
+			}
+		}
+	}
+
 	uint64_t now = mono_ms();
 
 	pthread_mutex_lock(&s->lock);
 	for (int i = 0; i < HTTP_MAX_CLIENTS; i++) {
-		if (s->cli[i].fd >= 0 && s->cli[i].is_sse)
-			sse_append_locked(&s->cli[i], msg, total, now);
+		if (s->cli[i].fd >= 0 && s->cli[i].is_sse) {
+			if (s->cli[i].use_b64 && total_b64)
+				sse_append_locked(&s->cli[i], s->frame_buf_b64, total_b64, now);
+			else if (!s->cli[i].use_b64 && total_json)
+				sse_append_locked(&s->cli[i], s->frame_buf, total_json, now);
+		}
 	}
 	pthread_mutex_unlock(&s->lock);
+	pthread_mutex_unlock(&s->fmt_lock);
 	if (s->wake_pipe[1] >= 0) {
 		char b = 1;
 
@@ -293,9 +368,12 @@ static void handle_request(struct spec_http *s, int idx)
 		return;
 	}
 	char *q = strchr(path, '?');
+	const char *query = "";
 
-	if (q)
+	if (q) {
 		*q = '\0';
+		query = q + 1;
+	}
 	if (!strcmp(method, "OPTIONS")) {
 		queue_static_resp(c, 204, "No Content", "text/plain", "", 0);
 		return;
@@ -333,6 +411,7 @@ static void handle_request(struct spec_http *s, int idx)
 		}
 		c->sse_buf = sse_buf;
 		c->sse_len = 0;
+		c->use_b64 = strstr(query, "fmt=b64") != NULL;
 		c->last_tx_ms = mono_ms();
 		sse_append_locked(c, sse_hdr, sizeof(sse_hdr) - 1, c->last_tx_ms);
 		c->is_sse = 1;

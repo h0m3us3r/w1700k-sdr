@@ -176,9 +176,9 @@ canvas.wf {
       <option value="8">8 Hz</option>
       <option value="10">10 Hz</option>
       <option value="12">12 Hz</option>
-      <option value="16">16 Hz</option>
-      <option value="24">24 Hz</option>
-      <option value="35">35 Hz</option>
+      <option value="18">18 Hz</option>
+      <option value="28">28 Hz</option>
+      <option value="40">40 Hz</option>
       <option value="0">Max</option>
     </select>
     <label class="lbl" for="selAvg">Avg</label>
@@ -282,10 +282,10 @@ canvas.wf {
     { level: 1, name: 'Eco',      fft: 256,  rate: 5,  avg: 2, workers: 1, cls: '' },
     { level: 2, name: 'Light',    fft: 256,  rate: 8,  avg: 4, workers: 1, cls: '' },
     { level: 3, name: 'Balanced', fft: 512,  rate: 12, avg: 2, workers: 2, cls: '' },
-    { level: 4, name: 'Detailed', fft: 512,  rate: 16, avg: 4, workers: 2, cls: '' },
-    { level: 5, name: 'High',     fft: 1024, rate: 24, avg: 2, workers: 3, cls: 'hi' },
-    { level: 6, name: 'Ultra',    fft: 1024, rate: 35, avg: 4, workers: 3, cls: 'hi' },
-    { level: 7, name: 'Max',      fft: 2048, rate: 0,  avg: 2, workers: 4, cls: 'max' },
+    { level: 4, name: 'Detailed', fft: 512,  rate: 18, avg: 4, workers: 2, cls: '' },
+    { level: 5, name: 'High',     fft: 1024, rate: 28, avg: 1, workers: 3, cls: 'hi' },
+    { level: 6, name: 'Ultra',    fft: 1024, rate: 40, avg: 2, workers: 3, cls: 'hi' },
+    { level: 7, name: 'Max',      fft: 2048, rate: 0,  avg: 1, workers: 4, cls: 'max' },
   ];
 
   const WF_ROWS = 196;
@@ -365,13 +365,20 @@ canvas.wf {
     $('cards').appendChild(el);
     const specCv = el.querySelector('canvas.spec');
     const wfCv = el.querySelector('canvas.wf');
-    const wfCtx = wfCv.getContext('2d', {willReadFrequently: false});
-    const wfImg = wfCtx.createImageData(m.bins, WF_ROWS);
-    for (let i = 3; i < wfImg.data.length; i += 4) wfImg.data[i] = 255;
-    wfCtx.putImageData(wfImg, 0, 0);
+    const specCtx = specCv.getContext('2d', {alpha: false});
+    const wfCtx = wfCv.getContext('2d', {alpha: false, willReadFrequently: false});
+    wfCtx.fillStyle = '#000';
+    wfCtx.fillRect(0, 0, m.bins, WF_ROWS);
+    const gridCv = document.createElement('canvas');
+    gridCv.width = 900; gridCv.height = 156;
 
     const v = {
-      meta: m, el, specCv, specCtx: specCv.getContext('2d'), wfCv, wfCtx, wfImg,
+      meta: m, el, specCv, specCtx, wfCv, wfCtx,
+      gridCv, gridCtx: gridCv.getContext('2d', {alpha: false}),
+      gridKey: '', specGrad: null, specGradH: 0, cssW: 900,
+      wfRowImg: wfCtx.createImageData(m.bins, 1),
+      wfPending: [],
+      qBuf: new Uint8Array(1280),
       elPeak: el.querySelector('.m-peak'),
       elFloor: el.querySelector('.m-floor'),
       elOcc: el.querySelector('.m-occ'),
@@ -379,7 +386,9 @@ canvas.wf {
       elMs: el.querySelector('.m-ms'),
       elCursor: el.querySelector('.cursor-readout'),
       cur: null, smooth: null, peak: null,
-      hoverFrac: -1, lastFloor: -95, lastPeak: -30, dirty: false
+      hoverFrac: -1, lastFloor: -95, lastPeak: -30,
+      lastOcc: 0, lastMs: 0, lastBins: m.bins, lastFft: 256,
+      lastDomMs: 0, dirty: false
     };
 
     const onMove = (ev) => {
@@ -399,6 +408,19 @@ canvas.wf {
     wfCv.addEventListener('mouseleave', onLeave);
     return v;
   });
+
+  function measureViews() {
+    for (const v of views) {
+      if (v.el.style.display === 'none') continue;
+      const w = Math.max(300, Math.round(v.specCv.clientWidth || 900));
+      if (w !== v.cssW) {
+        v.cssW = w;
+        v.specCv.width = w;
+        v.gridCv.width = w;
+        v.gridKey = '';
+      }
+    }
+  }
 
   function dbRangeFor(v) {
     if (state.autoScale && v.cur) {
@@ -422,85 +444,119 @@ canvas.wf {
     v.elCursor.textContent = f.toFixed(1) + ' MHz · ' + dbTxt + (ch ? ' · ' + ch : '');
   }
 
+  function ensureGrid(v, w, h, lo, hi) {
+    const key = w + ':' + h + ':' + lo + ':' + hi + ':' + (state.showCh ? 1 : 0);
+    if (v.gridKey === key) return;
+    v.gridKey = key;
+    if (v.gridCv.width !== w) v.gridCv.width = w;
+    if (v.gridCv.height !== h) v.gridCv.height = h;
+    const ctx = v.gridCtx;
+    const spanDb = Math.max(10, hi - lo);
+    const yScale = (h - 14) / spanDb;
+    const yBase = h - 6;
+
+    ctx.fillStyle = '#060a12';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = '#152033';
+    ctx.lineWidth = 1;
+    ctx.font = '10px ui-monospace, monospace';
+    ctx.fillStyle = '#64748b';
+    ctx.beginPath();
+    for (let g = 0; g <= 4; g++) {
+      const db = lo + (spanDb * g) / 4;
+      const y = Math.round(yBase - Math.max(0, Math.min(spanDb, db - lo)) * yScale) + 0.5;
+      ctx.moveTo(0, y); ctx.lineTo(w, y);
+      ctx.fillText(db.toFixed(0) + ' dB', 6, Math.max(11, y - 3));
+    }
+    ctx.stroke();
+
+    if (state.showCh) {
+      ctx.strokeStyle = 'rgba(56,189,248,0.16)';
+      ctx.fillStyle = 'rgba(125,211,252,0.58)';
+      ctx.beginPath();
+      for (const c of v.meta.channels) {
+        const x = Math.round(((c.f - v.meta.start) / (v.meta.stop - v.meta.start)) * w) + 0.5;
+        ctx.moveTo(x, 0); ctx.lineTo(x, h);
+        ctx.fillText(c.ch, x + 3, 12);
+      }
+      ctx.stroke();
+    }
+  }
+
   function drawSpectrum(v) {
     const cv = v.specCv;
-    const w = cv.clientWidth || 900;
+    const w = v.cssW || 900;
     if (cv.width !== w) cv.width = w;
     const h = cv.height;
     const ctx = v.specCtx;
     const [lo, hi] = dbRangeFor(v);
     const spanDb = Math.max(10, hi - lo);
-    const yOf = (db) => h - Math.max(0, Math.min(1, (db - lo) / spanDb)) * (h - 14) - 6;
+    const invSpan = (h - 14) / spanDb;
+    const yBase = h - 6;
 
-    ctx.fillStyle = '#060a12';
-    ctx.fillRect(0, 0, w, h);
-
-    /* Horizontal dBFS grid */
-    ctx.strokeStyle = '#152033';
-    ctx.lineWidth = 1;
-    ctx.font = '10px ui-monospace, monospace';
-    ctx.fillStyle = '#64748b';
-    for (let g = 0; g <= 4; g++) {
-      const db = lo + (spanDb * g) / 4;
-      const y = Math.round(yOf(db)) + 0.5;
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-      ctx.fillText(db.toFixed(0) + ' dB', 6, Math.max(11, y - 3));
-    }
-
-    /* Optional Wi-Fi channel guides */
-    if (state.showCh) {
-      ctx.strokeStyle = 'rgba(56,189,248,0.16)';
-      ctx.fillStyle = 'rgba(125,211,252,0.58)';
-      for (const c of v.meta.channels) {
-        const x = Math.round(((c.f - v.meta.start) / (v.meta.stop - v.meta.start)) * w) + 0.5;
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
-        ctx.fillText(c.ch, x + 3, 12);
-      }
-    }
+    /* Single GPU blit for cached background + grid + Wi-Fi channel guides. */
+    ensureGrid(v, w, h, lo, hi);
+    ctx.drawImage(v.gridCv, 0, 0);
 
     if (v.smooth) {
-      const n = v.smooth.length;
-      /* Filled area under trace */
-      const grad = ctx.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, 'rgba(56,189,248,0.45)');
-      grad.addColorStop(0.7, 'rgba(30,144,255,0.18)');
-      grad.addColorStop(1, 'rgba(0,0,40,0.02)');
-      ctx.beginPath();
-      for (let i = 0; i < n; i++) {
-        const x = (i / (n - 1)) * w;
-        const y = yOf(v.smooth[i]);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      const smooth = v.smooth;
+      const n = smooth.length;
+      if (!v.specGrad || v.specGradH !== h) {
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, 'rgba(56,189,248,0.45)');
+        g.addColorStop(0.7, 'rgba(30,144,255,0.18)');
+        g.addColorStop(1, 'rgba(0,0,40,0.02)');
+        v.specGrad = g;
+        v.specGradH = h;
       }
+
+      /* Max-hold pixel decimation when bins > CSS pixels (sharper peaks, 2-3x fewer path ops). */
+      const pts = n > w ? w : n;
+      const dx = pts > 1 ? (w / (pts - 1)) : 0;
+
+      const tracePath = (arr) => {
+        ctx.beginPath();
+        if (n > w) {
+          for (let px = 0; px < w; px++) {
+            const i0 = (px * n / w) | 0;
+            const i1 = Math.max(i0 + 1, ((px + 1) * n / w) | 0);
+            let mx = arr[i0];
+            for (let i = i0 + 1; i < i1 && i < n; i++) {
+              if (arr[i] > mx) mx = arr[i];
+            }
+            const t = mx <= lo ? 0 : (mx >= hi ? spanDb : (mx - lo));
+            const y = yBase - t * invSpan;
+            if (px === 0) ctx.moveTo(0, y); else ctx.lineTo(px, y);
+          }
+        } else {
+          for (let i = 0; i < n; i++) {
+            const val = arr[i];
+            const t = val <= lo ? 0 : (val >= hi ? spanDb : (val - lo));
+            const y = yBase - t * invSpan;
+            if (i === 0) ctx.moveTo(0, y); else ctx.lineTo(i * dx, y);
+          }
+        }
+      };
+
+      tracePath(smooth);
       ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath();
-      ctx.fillStyle = grad;
+      ctx.fillStyle = v.specGrad;
       ctx.fill();
 
-      /* Peak hold trace */
       if (state.showPeak && v.peak) {
-        ctx.beginPath();
-        for (let i = 0; i < n; i++) {
-          const x = (i / (n - 1)) * w;
-          const y = yOf(v.peak[i]);
-          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        }
+        tracePath(v.peak);
         ctx.strokeStyle = 'rgba(245,158,11,0.75)';
         ctx.lineWidth = 1.15;
         ctx.stroke();
       }
 
-      /* Live smoothed trace */
-      ctx.beginPath();
-      for (let i = 0; i < n; i++) {
-        const x = (i / (n - 1)) * w;
-        const y = yOf(v.smooth[i]);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
+      tracePath(smooth);
       ctx.strokeStyle = '#e0f2fe';
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
 
-    /* Crosshair cursor */
     if (v.hoverFrac >= 0) {
       const x = Math.round(v.hoverFrac * w) + 0.5;
       ctx.strokeStyle = 'rgba(255,255,255,0.35)';
@@ -509,73 +565,142 @@ canvas.wf {
     }
   }
 
-  function pushWaterfallRow(v, vals) {
+  /* GPU-accelerated waterfall: shift existing image down via drawImage self-blit and upload
+   * only the new 1-row ImageData (4.8 KB instead of 940 KB -> 196x less CPU->GPU traffic). */
+  function flushWaterfall(v) {
+    const k = v.wfPending.length;
+    if (!k) return;
     const w = v.wfCv.width, h = WF_ROWS;
-    const data = v.wfImg.data;
-    const rowBytes = w * 4;
-    /* Shift existing rows down by 1 pixel (zero allocation). */
-    data.copyWithin(rowBytes, 0, rowBytes * (h - 1));
+    const ctx = v.wfCtx;
+    if (k < h) {
+      ctx.drawImage(v.wfCv, 0, 0, w, h - k, 0, k, w, h - k);
+    }
     const [lo, hi] = dbRangeFor(v);
     const inv = 255 / Math.max(10, hi - lo);
-    const n = vals.length;
-    for (let x = 0; x < w; x++) {
-      const idx = Math.min(n - 1, Math.floor((x * n) / w));
-      const c = Math.max(0, Math.min(255, Math.round((vals[idx] - lo) * inv))) * 4;
-      const o = x * 4;
-      data[o] = lut[c]; data[o+1] = lut[c+1]; data[o+2] = lut[c+2]; data[o+3] = 255;
+    const rowData = v.wfRowImg.data;
+    /* Paint newest queued row at y=0, older pending rows right below it. */
+    for (let r = 0; r < k; r++) {
+      const vals = v.wfPending[k - 1 - r];
+      const n = vals.length;
+      if (n === w) {
+        for (let x = 0; x < w; x++) {
+          let ci = ((vals[x] - lo) * inv) | 0;
+          if (ci < 0) ci = 0; else if (ci > 255) ci = 255;
+          const c = ci << 2;
+          const o = x << 2;
+          rowData[o] = lut[c]; rowData[o + 1] = lut[c + 1]; rowData[o + 2] = lut[c + 2]; rowData[o + 3] = 255;
+        }
+      } else {
+        for (let x = 0; x < w; x++) {
+          const idx = Math.min(n - 1, ((x * n) / w) | 0);
+          let ci = ((vals[idx] - lo) * inv) | 0;
+          if (ci < 0) ci = 0; else if (ci > 255) ci = 255;
+          const c = ci << 2;
+          const o = x << 2;
+          rowData[o] = lut[c]; rowData[o + 1] = lut[c + 1]; rowData[o + 2] = lut[c + 2]; rowData[o + 3] = 255;
+        }
+      }
+      ctx.putImageData(v.wfRowImg, 0, r);
     }
+    v.wfPending.length = 0;
   }
 
   let rafPending = false;
+  let lastHeaderDomMs = 0;
+  let lastSweepMs = 0, lastFftN = 256;
+
   function schedulePaint() {
     if (rafPending) return;
     rafPending = true;
-    requestAnimationFrame(() => {
+    requestAnimationFrame((now) => {
       rafPending = false;
       for (const v of views) {
         if (!v.dirty) continue;
         v.dirty = false;
-        v.wfCtx.putImageData(v.wfImg, 0, 0);
+        if (v.el.style.display === 'none') {
+          v.wfPending.length = 0;
+          continue;
+        }
+        flushWaterfall(v);
         drawSpectrum(v);
-        updateCursor(v);
+        if (now - v.lastDomMs >= 200) {
+          v.lastDomMs = now;
+          v.elPeak.textContent = v.lastPeak.toFixed(1) + ' dBFS';
+          v.elFloor.textContent = v.lastFloor.toFixed(1) + ' dBFS';
+          v.elOcc.textContent = v.lastOcc.toFixed(0) + '%';
+          if (v.elBins) v.elBins.textContent = String(v.lastBins);
+          v.elMs.textContent = v.lastMs.toFixed(1) + ' ms';
+          updateCursor(v);
+        }
+      }
+      if (now - lastHeaderDomMs >= 200 && lastSweepMs > 0) {
+        lastHeaderDomMs = now;
+        const fpsTxt = liveFps > 0 ? (' · ' + liveFps.toFixed(1) + ' fps') : '';
+        $('sweepPill').textContent = lastSweepMs.toFixed(1) + ' ms' + fpsTxt + ' · ' + lastFftN + '-pt';
       }
     });
   }
 
   let fpsWinCount = 0, fpsWinT0 = performance.now(), liveFps = 0;
 
+  function decodeBins(v, f) {
+    if (typeof f.b64 === 'string' && f.b64.length) {
+      const bin = atob(f.b64);
+      const n = bin.length;
+      if (v.qBuf.length < n) v.qBuf = new Uint8Array(n);
+      for (let i = 0; i < n; i++) v.qBuf[i] = bin.charCodeAt(i);
+      return n;
+    }
+    if (Array.isArray(f.q) && f.q.length) {
+      const n = f.q.length;
+      if (v.qBuf.length < n) v.qBuf = new Uint8Array(n);
+      for (let i = 0; i < n; i++) v.qBuf[i] = f.q[i];
+      return n;
+    }
+    return 0;
+  }
+
   function ingestFrame(f) {
     const v = views[f.band];
-    if (!v || !Array.isArray(f.q) || !f.q.length) return;
-    const n = f.q.length;
+    if (!v) return;
+    const n = decodeBins(v, f);
+    if (!n) return;
+    const qb = v.qBuf;
+    const minDb = f.min_db, stepDb = f.step_db;
+
     if (v.wfCv.width !== n) {
       v.wfCv.width = n;
-      v.wfImg = v.wfCtx.createImageData(n, WF_ROWS);
-      for (let i = 3; i < v.wfImg.data.length; i += 4) v.wfImg.data[i] = 255;
+      v.wfCtx.fillStyle = '#000';
+      v.wfCtx.fillRect(0, 0, n, WF_ROWS);
+      v.wfRowImg = v.wfCtx.createImageData(n, 1);
+      v.wfPending.length = 0;
     }
     if (!v.cur || v.cur.length !== n) {
       v.cur = new Float32Array(n);
       v.smooth = new Float32Array(n);
       v.peak = new Float32Array(n);
       for (let i = 0; i < n; i++) {
-        const db = f.min_db + f.q[i] * f.step_db;
+        const db = minDb + qb[i] * stepDb;
         v.cur[i] = db; v.smooth[i] = db; v.peak[i] = db;
       }
     } else {
+      const cur = v.cur, sm = v.smooth, pk = v.peak;
       for (let i = 0; i < n; i++) {
-        const db = f.min_db + f.q[i] * f.step_db;
-        v.cur[i] = db;
-        v.smooth[i] = db > v.smooth[i] ? (0.75 * db + 0.25 * v.smooth[i]) : (0.35 * db + 0.65 * v.smooth[i]);
-        if (db > v.peak[i]) v.peak[i] = db;
+        const db = minDb + qb[i] * stepDb;
+        cur[i] = db;
+        sm[i] = db > sm[i] ? (0.75 * db + 0.25 * sm[i]) : (0.35 * db + 0.65 * sm[i]);
+        if (db > pk[i]) pk[i] = db;
       }
     }
     v.lastFloor = f.floor_db;
     v.lastPeak = f.peak_db;
-    v.elPeak.textContent = f.peak_db.toFixed(1) + ' dBFS';
-    v.elFloor.textContent = f.floor_db.toFixed(1) + ' dBFS';
-    v.elOcc.textContent = f.occ_pct.toFixed(0) + '%';
-    if (v.elBins) v.elBins.textContent = String(n);
-    v.elMs.textContent = f.sweep_ms.toFixed(1) + ' ms';
+    v.lastOcc = f.occ_pct;
+    v.lastMs = f.sweep_ms;
+    v.lastBins = n;
+    v.lastFft = f.fft_n || v.lastFft;
+    lastSweepMs = f.sweep_ms;
+    lastFftN = v.lastFft;
+
     fpsWinCount++;
     const now = performance.now();
     if (now - fpsWinT0 >= 500) {
@@ -583,10 +708,9 @@ canvas.wf {
       fpsWinCount = 0;
       fpsWinT0 = now;
     }
-    const fpsTxt = liveFps > 0 ? (' · ' + liveFps.toFixed(1) + ' fps') : '';
-    const fftTxt = f.fft_n ? (' · ' + f.fft_n + '-pt') : '';
-    $('sweepPill').textContent = f.sweep_ms.toFixed(1) + ' ms' + fpsTxt + fftTxt;
-    pushWaterfallRow(v, v.cur);
+    /* Queue a snapshot copy only if multiple frames arrive before rAF; cap at 6 rows. */
+    if (v.wfPending.length >= 6) v.wfPending.shift();
+    v.wfPending.push(new Float32Array(v.cur));
     v.dirty = true;
     schedulePaint();
   }
@@ -597,7 +721,10 @@ canvas.wf {
       v.el.style.display = on ? '' : 'none';
       const btn = $('b' + v.meta.band);
       if (btn) btn.classList.toggle('on', on);
-      if (on) drawSpectrum(v);
+    }
+    measureViews();
+    for (const v of views) {
+      if (v.el.style.display !== 'none') drawSpectrum(v);
     }
   }
 
@@ -745,7 +872,7 @@ canvas.wf {
     sendControl({paused: state.paused});
   });
 
-  window.addEventListener('resize', () => views.forEach(drawSpectrum));
+  window.addEventListener('resize', () => { measureViews(); views.forEach(drawSpectrum); });
 
   buildLut(state.palette);
   syncBandCards();
@@ -755,7 +882,7 @@ canvas.wf {
   let es = null;
   function connectSse() {
     if (es) es.close();
-    es = new EventSource('/events');
+    es = new EventSource('/events?fmt=b64');
     es.addEventListener('frame', (ev) => {
       try { ingestFrame(JSON.parse(ev.data)); } catch {}
     });
