@@ -90,6 +90,9 @@ th{color:var(--dim);font-weight:600;background:#11161d;position:sticky;top:0}
     <div class="stat"><b id="s-alerts">0</b><span>Alerts / RID</span></div>
     <div class="stat"><b id="s-spam">0</b><span>Deauth / Spam Damped</span></div>
   </div>
+  <div id="ble-hint" style="display:none;margin-bottom:10px;padding:8px 12px;border:1px solid #3d2e00;background:#1c1604;color:#d29922;border-radius:6px;font-size:12px">
+    <b>BLE passive scanner is off:</b> The onboard EFR32MG21 radio (<code>/dev/ttyS1</code>) is hardware-off at boot by default. Enable <b>EFR32 BLE (Auto-on at boot)</b> on the <a id="ble-hub-link" href="/" style="color:#58a6ff">Control Hub</a> or run <code>w1700k-efr32 on --keep &amp;&amp; reboot</code>.
+  </div>
 
   <section id="view-scope">
     <div class="controls" style="margin-bottom:10px">
@@ -236,6 +239,14 @@ function renderStatus(st) {
   const bp = $('p-ble');
   bp.textContent = 'BLE: ' + (st.ble_connected ? (st.ble_version || 'Passive Live') : 'Off / Waiting');
   bp.className = 'pill ' + (st.ble_connected ? 'ok' : 'dim');
+  bp.title = st.ble_connected ? 'EFR32MG21 passive BLE scanning active' : 'EFR32 off at boot — enable in Control Hub or run: w1700k-efr32 on --keep && reboot';
+  const bh = $('ble-hint');
+  if (bh) {
+    const showHint = Boolean(st.ble_device) && !st.ble_connected;
+    bh.style.display = showHint ? 'block' : 'none';
+    const hl = $('ble-hub-link');
+    if (hl) hl.href = location.protocol + '//' + location.hostname + '/';
+  }
 
   const gp = $('p-gps');
   if (st.gps && st.gps.valid) {
