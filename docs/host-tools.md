@@ -1,6 +1,6 @@
 # Host Tools & Utilities Reference
 
-All host-side SDR software lives under [`host/`](../host/) and builds with `make host` (or individually via `make -C host/stream`, `make -C host/spectrum`, `make -C host/recv`, `make -C host/soapy`). Hardware-tuning and DSP helper tools live under [`tools/`](../tools/).
+All host-side SDR software lives under [`host/`](../host/) and builds with `uv run build.py host` (or individually via `uv run host/build.py stream|spectrum|recv|soapy`). Hardware-tuning and DSP helper tools live under [`tools/`](../tools/).
 
 ```text
 W1700K (10.77.0.1) ──UDP 7700──▶ w1700k-stream ──/dev/shm/w1700k-stream──┬──▶ w1700k-spectrum (browser UI :8073)
@@ -36,7 +36,7 @@ Override path with `$W1700K_CONFIG` or `--config`. Every key is optional:
 
 | Command | Description |
 | --- | --- |
-| `load [--band B]` | Verifies ROM SHA-256, downloads firmware + EEPROM, brings up all 3 bands (~2 s) |
+| `load [--band B]` | Stops any on-unit sniffer, verifies ROM SHA-256, downloads firmware + EEPROM, brings up all 3 bands (~2 s) |
 | `band B [--rate RATE] [--lo FREQ]` | Select band (`0`=2.4G, `1`=5G, `2`=6G), rate (`40`, `80`, `160`, `320`, or `640/2` on band 2), or LO |
 | `start [--packing P] [--channels 2]` | Start UDP IQ export (packing auto-selected from link speed; `--channels 2` enables coherent 2-chain RX) |
 | `stop` | Stop streaming cleanly |
@@ -66,7 +66,7 @@ Override path with `$W1700K_CONFIG` or `--config`. Every key is optional:
 `w1700k-stream` is the single host process that receives the unit's UDP export, reorders/unpacks slices, validates export integrity, and publishes complex `int16` IQ to POSIX shared memory (`/dev/shm/w1700k-stream`, owner-only permissions) for any number of simultaneous consumers.
 
 ```sh
-make -C host/stream   # or make -C host/stream CXXFLAGS="-O3 -march=native"
+uv run host/build.py stream   # or CXXFLAGS="-O3 -march=native" uv run host/build.py stream
 host/stream/build/w1700k-stream --bind 10.77.0.10 --port 7700 --report 2
 ```
 
@@ -92,7 +92,7 @@ host/stream/build/w1700k-stream --bind 10.77.0.10 --port 7700 --report 2
 `w1700k-spectrum` reads `/dev/shm/w1700k-stream`, computes multi-threaded FFTW spectra (up to 262,144-pt at 100 FPS), serves an embedded browser UI over HTTP + permessage-deflate WebSocket (`/ws`), and drives `w1700k serve` for live RF control.
 
 ```sh
-make -C host/spectrum
+uv run host/build.py spectrum
 PATH="$PWD/host/bin:$PATH" host/spectrum/build/w1700k-spectrum --listen 127.0.0.1:8073
 ```
 
@@ -106,10 +106,7 @@ PATH="$PWD/host/bin:$PATH" host/spectrum/build/w1700k-spectrum --listen 127.0.0.
 | `--web DIR` | Built-in | Serve web assets from disk for UI development |
 | `--dump-dir DIR`, `--dump-seconds S` | `/tmp`, `0.3` | Destination and length of `kill -USR1` raw `.bin` + `.json` IQ snapshots |
 
-### Who Is Answered
-
-Enforces strict `Host` / `Origin` checks (returning `421` to DNS-rebinding attempts). Beyond loopback, generates a random per-start bearer/query/cookie token (or uses `W1700K_SPECTRUM_TOKEN`, ≥16 chars) unless `--no-token` is passed. Use SSH port forwarding or a TLS reverse proxy on untrusted networks.
-
+- **Security:** Enforces strict `Host` / `Origin` checks (returning `421` to DNS-rebinding attempts). Beyond loopback, generates a random per-start bearer/query/cookie token (or uses `W1700K_SPECTRUM_TOKEN`, ≥16 chars) unless `--no-token` is passed. Use SSH port forwarding or a TLS reverse proxy on untrusted networks.
 - **Two-Channel Views:** Supports Channel 0, Channel 1, or Both (overlaid or side-by-side spectrum & waterfall).
 
 ---
@@ -119,7 +116,7 @@ Enforces strict `Host` / `Origin` checks (returning `421` to DNS-rebinding attem
 `sdr-recv` (GPL-2.0-only) records complex `int16` IQ directly from `w1700k-stream`'s shared memory ring (or counts slices without writing to disk):
 
 ```sh
-make -C host/recv
+uv run host/build.py recv
 host/recv/build/sdr-recv --seconds 10 --out capture.ci16
 ```
 
@@ -139,8 +136,8 @@ iq = (raw[0::2].astype(np.float32) + 1j * raw[1::2].astype(np.float32)) / 8192.0
 Exposes the W1700K as `driver=w1700k` to GNU Radio (`gr-soapy`), `SoapySDRUtil`, and any SoapySDR client by reading `/dev/shm/w1700k-stream` and controlling `w1700k serve`:
 
 ```sh
-make -C host/soapy
-sudo make -C host/soapy install   # or export SOAPY_SDR_PLUGIN_PATH=$PWD/host/soapy/build
+uv run host/build.py soapy
+sudo "$(command -v uv)" run host/build.py soapy --install   # or export SOAPY_SDR_PLUGIN_PATH=$PWD/host/soapy/build
 export W1700K_CONTROLLER="$PWD/host/bin/w1700k serve"
 
 SoapySDRUtil --find="driver=w1700k"
@@ -149,7 +146,8 @@ python3 host/soapy/examples/gnuradio_capture.py --freq 5250e6
 ```
 
 - **Capabilities:** 1 or 2 RX channels (`CS16` native full-scale `8192`, or `CF32`), rates `40 / 80 / 160 / 320 Msps`, antennas `2.4G / 5G / 6G`, `LNA` (`0–24 dB`) & `LPF` (`0–18 dB`) or AGC, analog bandwidth `20–320 MHz` (`0` = auto), settings `flatten` and `capture_640`, and live status sensors.
-- **Device Arguments:** `stream=/w1700k-stream`, `packing=<mode>`, `controller=none` (read-only listener), `service=none` (do not auto-launch `w1700k-stream`). External commands are configured strictly via environment variables (`W1700K_CONTROLLER`, `W1700K_STREAM_SERVICE`), never via device arguments (safe under SoapyRemote).
+- **Full-Duplex TX (`--with-tx` images):** Pass `tx_host=<ip>` (or `tx=true`, defaulting to `10.77.0.1`) with optional `tx_port=7701`, `tx_ctl_port=7702`, and `tx_mode=loopback|digital` (defaulting strictly to `loopback`, ePA OFF) to enable `SOAPY_SDR_TX` channel 0 (`CS8` / `CS16` / `CF32`, `0.05–17.78 Msps`, `TX_DIGITAL` gain `-16.0..+15.875 dB`, `2.4G / 5G / 6G`) backed by `w1700k-txd`. Combine with `controller=none,service=none` for pure TX without running `w1700k-stream`. See [tx-sdr.md](tx-sdr.md#7-sdr-ecosystem-tx-api--network-server).
+- **Device Arguments:** `stream=/w1700k-stream`, `packing=<mode>`, `controller=none` (read-only listener), `service=none` (do not auto-launch `w1700k-stream`), plus optional `tx_host`, `tx`, `tx_port`, `tx_ctl_port`, `tx_mode`. External commands are configured strictly via environment variables (`W1700K_CONTROLLER`, `W1700K_STREAM_SERVICE`), never via device arguments (safe under SoapyRemote).
 - **Gap Semantics:** Lost or overwritten slices return `SOAPY_SDR_OVERFLOW` with monotonic sample-clock timestamps rather than silent zero-padding.
 
 ---
@@ -162,12 +160,12 @@ Hosts without native 10 GbE can use a Realtek **RTL8159** USB 3.2 adapter (`0bda
 
 - **Out-of-tree driver (GPL-2.0-only, Linux v7.3 `r8152.c`):** Needed on older kernels that fall back to `cdc_ncm` (1504 MTU cap):
   ```sh
-  make -C tools/r8152-rtl8159
-  sudo make -C tools/r8152-rtl8159 install
+  uv run tools/r8152-rtl8159/build.py
+  sudo "$(command -v uv)" run tools/r8152-rtl8159/build.py install
   ```
 - **Missing `rtl_nic/rtl8159-1.fw`:** Logged as `-2` when absent from `linux-firmware`; the adapter still binds and runs cleanly at 5 Gbit/s with jumbo MTU `9216`.
 - **Host setup:** Always run `sudo init/host/link keep IFACE 10.77.0.10/24 9216` — this persists MTU 9216 in NetworkManager, pins the USB controller IRQ to a dedicated CPU, enables RPS across other CPUs, grants `/dev/cpu_dma_latency` to prevent deep-idle drops at 40/80 Msps, and grants `hard nice -10` for `w1700k-stream`. Avoid running `ethtool -G` or `ethtool -C` while streaming.
-- **Benchmarks:** Use `make sweep` (`tools/unit_sweep.py`), `make bench` (`tools/host_bench.py`), and `tools/host_rx_trial`.
+- **Benchmarks:** Use `uv run build.py sweep` (`tools/unit_sweep.py`), `uv run build.py bench` (`tools/host_bench.py`), and `tools/host_rx_trial`.
 
 ### MT7996 DSP MEM_DMA Harness (`tools/dsp/`)
 
