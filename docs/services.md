@@ -12,6 +12,7 @@ All on-unit user-space services live under [`services/`](../services/) and share
 | **ExpressLRS 2.4 GHz** | [`services/elrs/`](../services/elrs/) | `w1700k-elrsd` | `w1700k-elrs` / `elrs.conf` | `http://10.77.0.1:57013/` | On-demand |
 | **nRF24 / ESB / XN297** | [`services/esb/`](../services/esb/) | `w1700k-esbd` | `w1700k-esb` / `esb.conf` | `TCP@10.77.0.1:57014`, `unix:///tmp/esb.sock`, `http://10.77.0.1:57015/` | On-demand |
 | **ESB Video Monitor** | [`services/esb-video/`](../services/esb-video/) | `w1700k-esb-videod` | `w1700k-esb-video` / `esb-video.conf` | `http://10.77.0.1:57017/` | On-demand (companion to `esb`) |
+| **DJI OcuSync DroneID** | [`services/droneid/`](../services/droneid/) | `w1700k-droneidd` | `w1700k-droneid` / `droneid.conf` | `http://10.77.0.1:57016/` | On-demand |
 
 ---
 
@@ -137,3 +138,11 @@ Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`,
 ![ESB Video Monitor dashboard](images/ui-esb-video.png)
 
 `w1700k-esb-videod` (`ESB_VIDEO_ENABLE=0` at boot, companion to `esb`) is a zero-dependency Go binary with an embedded Angular SPA that attaches to `w1700k-esbd` over `unix:///tmp/esb.sock` (or TCP), classifies ESB/nRF24 transmitters, and reassembles live MJPEG wireless video streams on `http://10.77.0.1:57017/`.
+
+---
+
+## 9. DJI OcuSync DroneID Tracker (`services/droneid/`)
+
+![DJI DroneID dashboard](images/ui-droneid.png)
+
+`w1700k-droneidd` (`DRONEID_ENABLE=0` at boot, started via Control Hub or `w1700k-droneid start`) captures 160 Msps across the 2.4 GHz band (with optional 5.8 GHz band hopping), detects and demodulates 10 MHz LTE-style DJI OcuSync DroneID bursts (aircraft/home/pilot coordinates, serial, altitude, velocity, heading), and serves an embedded live Web UI + SSE telemetry stream on `http://10.77.0.1:57016/`.

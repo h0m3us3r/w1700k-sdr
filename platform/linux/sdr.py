@@ -136,7 +136,15 @@ def esb_video():
     return ROOT / 'services/esb-video/build/unit/w1700k-esb-videod'
 
 
-STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'elrs': elrs, 'esb': esb, 'esb-video': esb_video, 'hub': hub}
+def droneid():
+    env = environment()
+    env['CROSS_COMPILE'] = cross()
+    if subprocess.run([sys.executable, str(ROOT / 'services/droneid/build.py'), 'unit'], env=env).returncode:
+        raise cbuild.BuildFailed('the droneid tracker did not build')
+    return ROOT / 'services/droneid/build/unit/w1700k-droneidd'
+
+
+STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'elrs': elrs, 'esb': esb, 'esb-video': esb_video, 'droneid': droneid, 'hub': hub}
 
 
 def main(argv=None):
