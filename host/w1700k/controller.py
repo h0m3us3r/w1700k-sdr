@@ -66,7 +66,7 @@ BUSY_WAIT = 120.0
 # On-unit sniffer daemons hold the radio indefinitely (writing state.json on start/change, not
 # every second). `load()` takes over immediately because Radio.replace_module() stops them; other
 # operations refuse immediately rather than stalling for BUSY_WAIT and colliding.
-SNIFFER_SESSIONS = frozenset({'sniffer', 'elrs', 'esb', 'droneid'})
+SNIFFER_SESSIONS = frozenset({'sniffer', 'elrs', 'esb', 'droneid', 'spectrum', 'tx'})
 BANDS = (0, 1, 2)
 DEFAULT_BAND = 1
 PACKINGS = config.PACKINGS
