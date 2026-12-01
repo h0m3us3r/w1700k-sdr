@@ -10,6 +10,7 @@ console::respawn:/bin/sh
 ::respawn:/usr/sbin/w1700k-gpsview run
 ::respawn:/usr/sbin/w1700k-elrs run
 ::respawn:/usr/sbin/w1700k-esb run
+::respawn:/usr/sbin/w1700k-esb-video run
 ::respawn:/usr/sbin/w1700k-hub run
 ::respawn:/usr/sbin/w1700k-sdr run
 ::ctrlaltdel:/sbin/reboot

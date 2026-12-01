@@ -130,7 +130,13 @@ def esb():
     return ROOT / 'services/esb/build/unit/w1700k-esbd'
 
 
-STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'elrs': elrs, 'esb': esb, 'hub': hub}
+def esb_video():
+    if subprocess.run([sys.executable, str(ROOT / 'services/esb-video/build.py'), 'unit']).returncode:
+        raise cbuild.BuildFailed('the esb-video monitor did not build')
+    return ROOT / 'services/esb-video/build/unit/w1700k-esb-videod'
+
+
+STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'elrs': elrs, 'esb': esb, 'esb-video': esb_video, 'hub': hub}
 
 
 def main(argv=None):

@@ -1,0 +1,537 @@
+<div class="shell">
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <a class="btn btn-sm" [href]="hubUrl()" style="text-decoration: none">&#8592; Hub</a>
+      <div class="brand-dot" [class.live]="stream.sseConnected() && source()?.connected"></div>
+      <div>
+        <h1>ESB 2.4 GHz Video TX Monitor</h1>
+        <div class="subtitle">
+          Upstream:
+          <span class="mono">{{ source()?.address || 'connecting...' }}</span>
+          @if (source()?.link_type) {
+            <span class="sep">•</span>
+            <span>PCAP DLT {{ source()?.link_type }}</span>
+          }
+          @if (source()?.connected) {
+            <span class="pill pill-live">CONNECTED</span>
+          } @else {
+            <span class="pill pill-warn">{{ source()?.last_error || 'CONNECTING' }}</span>
+          }
+        </div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <label class="toggle-control" title="Show non-video devices (e.g. HID mice/keyboards) that are normally filtered out">
+        <input
+          type="checkbox"
+          [checked]="stream.includeAll()"
+          (change)="onIncludeAllChange($any($event.target).checked)"
+        />
+        <span>Show filtered devices</span>
+      </label>
+
+      <button class="btn" [class.btn-active]="stream.paused()" (click)="stream.togglePause()">
+        {{ stream.paused() ? '▶ Resume Feed' : '⏸ Pause Packets' }}
+      </button>
+      <button class="btn" (click)="stream.clearPackets()">Clear Feed</button>
+      <button class="btn btn-danger" (click)="stream.resetCounters()">Reset Stats</button>
+    </div>
+  </header>
+
+  <!-- KPI Row -->
+  <section class="kpi-grid">
+    <div class="kpi-card kpi-emerald">
+      <div class="kpi-label">Video TX Devices</div>
+      <div class="kpi-value">{{ stats()?.video_tx_devices ?? 0 }}</div>
+      <div class="kpi-sub">Matched nRF24 / Si24R1 VTX filter</div>
+    </div>
+
+    <div class="kpi-card kpi-cyan">
+      <div class="kpi-label">Matched Stream Rate</div>
+      <div class="kpi-value">
+        {{ liveMatchedPPS() | number: '1.0-1' }} <span class="unit">pkt/s</span>
+      </div>
+      <div class="kpi-sub">{{ liveMatchedKBps() | number: '1.1-1' }} KB/s payload throughput</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Matched Packets</div>
+      <div class="kpi-value">{{ (stats()?.matched_packets ?? 0) | number }}</div>
+      <div class="kpi-sub">{{ formatBytes(stats()?.matched_bytes ?? 0) }} captured</div>
+    </div>
+
+    <div class="kpi-card kpi-muted">
+      <div class="kpi-label">Filtered Out</div>
+      <div class="kpi-value">{{ (stats()?.filtered_packets ?? 0) | number }}</div>
+      <div class="kpi-sub">
+        {{ stats()?.filtered_hid_devices ?? 0 }} HID •
+        {{ stats()?.filtered_other_devices ?? 0 }} other •
+        {{ stats()?.filtered_noise_devices ?? 0 }} noise
+      </div>
+    </div>
+  </section>
+
+  <!-- Live Multi-Device Video Wall -->
+  <section class="panel">
+    <div class="panel-header">
+      <div>
+        <h2>Live Video Feeds ({{ videoDevices().length }})</h2>
+        <span class="panel-hint">
+          Automatically decodes and renders live 4:2:0 JPEG streams from every detected 2.4 GHz video transmitter
+        </span>
+      </div>
+    </div>
+
+    @if (videoDevices().length === 0) {
+      <div class="empty-state">
+        <div class="empty-title">Waiting for 2.4 GHz video transmitters...</div>
+        <div class="empty-desc">
+          Video tiles appear automatically as soon as any nRF24 / Si24R1 / BK2425 video transmitter is detected on the stream.
+        </div>
+      </div>
+    } @else {
+      <div class="video-wall">
+        @for (dev of videoDevices(); track dev.id) {
+          @let vs = videoStats(dev.id);
+          <div class="video-tile">
+            <div class="video-tile-header">
+              <div class="vt-title">
+                <span class="vt-dot" [class.active]="vs && vs.frames_decoded > 0"></span>
+                <span class="mono vt-addr">{{ dev.display_addr }}</span>
+                <span class="badge badge-cyan">{{ dev.active_mode }}</span>
+              </div>
+              <div class="vt-stats mono">
+                @if (vs && vs.frames_decoded > 0) {
+                  <span class="badge badge-emerald">{{ vs.fps | number: '1.1-1' }} FPS</span>
+                  <span class="dim">{{ vs.frames_decoded | number }} frames</span>
+                  @if (vs.packet_loss_pct > 5) {
+                    <span class="badge badge-amber" title="Estimated sequence packet loss from upstream capture">
+                      {{ vs.packet_loss_pct | number: '1.0-0' }}% loss
+                    </span>
+                  }
+                } @else {
+                  <span class="badge badge-slate">Waiting for JPEG frames...</span>
+                }
+              </div>
+            </div>
+
+            <div class="video-stage">
+              @if (vs && vs.frames_decoded > 0) {
+                <img
+                  class="video-img"
+                  [src]="videoStreamUrl(dev.id)"
+                  [alt]="'Live video feed from ' + dev.display_addr"
+                />
+                <div class="video-hud mono">
+                  <span>Ch {{ dev.current_channel }} ({{ dev.current_freq_mhz }} MHz)</span>
+                  <span>RSSI {{ dev.avg_rssi }} dBm (SNR +{{ dev.avg_snr }} dB)</span>
+                  @if (vs.quality_byte) {
+                    <span>Q={{ formatHex8(vs.quality_byte) }}</span>
+                  }
+                  <span>{{ formatBytes(vs.last_frame_bytes) }}</span>
+                </div>
+              } @else {
+                <div class="video-placeholder">
+                  <div class="empty-title">Control link active — awaiting ShockBurst JPEG frames</div>
+                  <div class="empty-desc mono">
+                    {{ dev.display_addr }} · {{ dev.packets_per_sec | number: '1.0-0' }} pkt/s · Ch {{ dev.current_channel }}
+                  </div>
+                </div>
+              }
+            </div>
+
+            <div class="video-tile-footer">
+              <div class="vt-controls">
+                <label class="vt-label">
+                  <span>Geometry</span>
+                  <select
+                    class="input input-xs"
+                    [ngModel]="getPresetId(dev.id)"
+                    (ngModelChange)="setPreset(dev.id, $event)"
+                  >
+                    @for (p of videoPresets; track p.id) {
+                      <option [value]="p.id">{{ p.label }}</option>
+                    }
+                  </select>
+                </label>
+
+                <label class="vt-label">
+                  <span>DQT Q</span>
+                  <select
+                    class="input input-xs mono"
+                    [ngModel]="getQuality(dev.id)"
+                    (ngModelChange)="setQuality(dev.id, $event)"
+                  >
+                    <option [ngValue]="35">35</option>
+                    <option [ngValue]="45">45</option>
+                    <option [ngValue]="55">55</option>
+                    <option [ngValue]="65">65</option>
+                    <option [ngValue]="75">75</option>
+                    <option [ngValue]="85">85</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="vt-actions">
+                <button class="btn btn-sm" (click)="bumpStream(dev.id)">↻ Reconnect</button>
+                @if (vs && vs.frames_decoded > 0) {
+                  <a
+                    class="btn btn-sm"
+                    [href]="snapshotUrl(dev.id)"
+                    [download]="'esb-' + dev.display_addr + '.jpg'"
+                    target="_blank"
+                  >
+                    ⬇ Snapshot
+                  </a>
+                }
+              </div>
+            </div>
+          </div>
+        }
+      </div>
+    }
+  </section>
+
+  <!-- Detected Video Transmitter Devices -->
+  <section class="panel">
+    <div class="panel-header">
+      <div>
+        <h2>
+          {{ stream.includeAll() ? 'All Tracked ESB Devices' : 'Detected Video Transmitters' }}
+        </h2>
+        <span class="panel-hint">
+          Click a device to isolate its packets below. Multi-pipe sequential addresses (/38) are automatically coalesced.
+        </span>
+      </div>
+      @if (selectedDeviceId()) {
+        <button class="btn btn-sm" (click)="selectedDeviceId.set('')">Clear Device Selection</button>
+      }
+    </div>
+
+    @if (devices().length === 0) {
+      <div class="empty-state">
+        <div class="empty-title">Listening for 2.4 GHz ESB video transmitters...</div>
+        <div class="empty-desc">
+          Filtering for sustained NO_ACK / ShockBurst devices with near-MTU payloads (≥ 24 B) and FHSS / high-rate streaming profiles.
+        </div>
+      </div>
+    } @else {
+      <div class="device-grid">
+        @for (dev of devices(); track dev.id) {
+          <article
+            class="device-card"
+            [class.selected]="selectedDeviceId() === dev.id"
+            [class.non-video]="!dev.is_video_tx"
+            (click)="selectDevice(dev)"
+          >
+            <div class="device-top">
+              <div>
+                <div class="device-addr mono">{{ dev.display_addr }}</div>
+                <div class="device-meta">
+                  <span class="badge" [class.badge-emerald]="dev.is_video_tx" [class.badge-slate]="!dev.is_video_tx">
+                    {{ categoryLabel(dev.category) }}
+                    @if (dev.is_video_tx) {
+                      · {{ dev.confidence }}%
+                    }
+                  </span>
+                  <span class="badge badge-cyan">{{ dev.active_mode }}</span>
+                  <span class="mono dim">Ch {{ dev.current_channel }} ({{ dev.current_freq_mhz }} MHz)</span>
+                </div>
+              </div>
+              <div class="device-rate">
+                <div class="rate-big mono">{{ dev.packets_per_sec | number: '1.0-1' }} <span class="unit">pkt/s</span></div>
+                <div class="rate-sub mono">{{ dev.bytes_per_sec / 1024 | number: '1.1-1' }} KB/s · peak {{ dev.peak_pps | number: '1.0-0' }}</div>
+              </div>
+            </div>
+
+            <div class="device-metrics">
+              <div class="metric">
+                <span class="m-label">Packets</span>
+                <span class="m-val mono">{{ dev.total_packets | number }}</span>
+              </div>
+              <div class="metric">
+                <span class="m-label">Avg / Max Payload</span>
+                <span class="m-val mono">{{ dev.avg_payload_len }} / {{ dev.max_payload_len }} B</span>
+              </div>
+              <div class="metric">
+                <span class="m-label">NO_ACK / SB</span>
+                <span class="m-val mono">{{ dev.no_ack_or_sb_pct }}%</span>
+              </div>
+              <div class="metric">
+                <span class="m-label">Channels</span>
+                <span class="m-val mono">{{ dev.channels.length }} ch</span>
+              </div>
+              <div class="metric">
+                <span class="m-label">RSSI (Avg / Range)</span>
+                <span class="m-val mono">{{ dev.avg_rssi }} dBm ({{ dev.min_rssi }}..{{ dev.max_rssi }})</span>
+              </div>
+              <div class="metric">
+                <span class="m-label">SNR / Noise</span>
+                <span class="m-val mono">+{{ dev.avg_snr }} dB ({{ dev.avg_noise }} dBm)</span>
+              </div>
+            </div>
+
+            <div class="signal-bar-wrap">
+              <div class="signal-bar" [style.width.%]="rssiPercent(dev.avg_rssi)"></div>
+            </div>
+
+            @if (dev.peers && dev.peers.length > 0) {
+              <div class="peers-row">
+                @for (peer of dev.peers; track peer.label) {
+                  <div class="peer-chip">
+                    <span class="peer-name">{{ peer.label }}</span>
+                    <span class="mono">{{ peer.avg_rssi }} dBm</span>
+                    <span class="dim mono">({{ peer.packet_count | number }} pkts)</span>
+                    @if (peer.dir_types && peer.dir_types.length > 0) {
+                      <span class="mono peer-dir">Dir {{ peer.dir_types.join(', ') }}</span>
+                    }
+                  </div>
+                }
+              </div>
+            }
+
+            <div class="device-footer">
+              @if (dev.addresses.length > 1) {
+                <div class="pipes-list">
+                  <span class="dim">Pipes:</span>
+                  @for (a of dev.addresses; track a) {
+                    <span class="pipe-tag mono">{{ a }}</span>
+                  }
+                </div>
+              }
+              <div class="reasons-list">
+                @for (r of dev.reasons; track r) {
+                  <span class="reason-tag">{{ r }}</span>
+                }
+              </div>
+            </div>
+          </article>
+        }
+      </div>
+    }
+  </section>
+
+  <!-- Spectrum & Throughput Row -->
+  <section class="charts-grid">
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>2.4 GHz FHSS Channel Activity</h2>
+          <span class="panel-hint">Click a channel bar to filter the live packet stream</span>
+        </div>
+        @if (channelFilter()) {
+          <button class="btn btn-sm" (click)="channelFilter.set('')">Ch {{ channelFilter() }} ✕</button>
+        }
+      </div>
+
+      @if (activeChannels().length === 0) {
+        <div class="chart-empty">No video TX channel activity yet</div>
+      } @else {
+        <div class="spectrum-bars">
+          @for (bar of activeChannels(); track bar.channel) {
+            <button
+              class="spec-col"
+              [class.active]="channelFilter() === '' + bar.channel"
+              (click)="selectChannel(bar.channel)"
+              [title]="'Channel ' + bar.channel + ' (' + bar.freqMHz + ' MHz): ' + bar.count + ' packets'"
+            >
+              <span class="spec-count mono">{{ bar.count }}</span>
+              <div class="spec-track">
+                <div class="spec-fill" [style.height.%]="bar.heightPct"></div>
+              </div>
+              <span class="spec-ch mono">{{ bar.channel }}</span>
+            </button>
+          }
+        </div>
+      }
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h2>Matched Packet Rate (60s)</h2>
+          <span class="panel-hint">Video transmitter packets/sec over time</span>
+        </div>
+        <span class="mono dim">Peak: {{ sparklinePeakPPS() | number: '1.0-0' }} pkt/s</span>
+      </div>
+
+      @if (!sparklinePath()) {
+        <div class="chart-empty">Collecting throughput history...</div>
+      } @else {
+        <svg class="sparkline" viewBox="0 0 400 84" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="sparkGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#10b981" stop-opacity="0.38" />
+              <stop offset="100%" stop-color="#10b981" stop-opacity="0.02" />
+            </linearGradient>
+          </defs>
+          <path [attr.d]="sparklineAreaPath()" fill="url(#sparkGrad)" />
+          <path [attr.d]="sparklinePath()" fill="none" stroke="#10b981" stroke-width="2" />
+        </svg>
+      }
+    </div>
+  </section>
+
+  <!-- Live Filtered Packet Table -->
+  <section class="panel">
+    <div class="panel-header packet-toolbar">
+      <div>
+        <h2>Live Filtered Packet Feed</h2>
+        <span class="panel-hint">
+          Showing {{ filteredPackets().length }} packets (click any row to inspect header &amp; hex dump)
+        </span>
+      </div>
+
+      <div class="filter-inputs">
+        <select
+          class="input"
+          [ngModel]="kindFilter()"
+          (ngModelChange)="kindFilter.set($event)"
+        >
+          <option value="">All Frame Types</option>
+          <option value="video_start">JPEG Start (5A5A5A5A)</option>
+          <option value="video_rst">JPEG Slice (RST0..7)</option>
+          <option value="video_eoi">JPEG End (FFD9)</option>
+          <option value="video_burst">JPEG Data Chunk</option>
+          <option value="audio_burst">Audio Sync (A5A5A5A5)</option>
+          <option value="fhss_sync">FHSS Sync (0x0f A5A5)</option>
+          <option value="fhss_data">FHSS Media Data (1e/2d)</option>
+          <option value="fhss_pad">FHSS Padding (5A)</option>
+          <option value="raw">Raw Payload</option>
+        </select>
+
+        <input
+          type="text"
+          class="input input-sm mono"
+          placeholder="Ch #"
+          [ngModel]="channelFilter()"
+          (ngModelChange)="channelFilter.set($event)"
+        />
+
+        <input
+          type="text"
+          class="input mono"
+          placeholder="Search addr, hex, summary..."
+          [ngModel]="searchQuery()"
+          (ngModelChange)="searchQuery.set($event)"
+        />
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="pkt-table">
+        <thead>
+          <tr>
+            <th>Stream Time</th>
+            <th>Ch (MHz)</th>
+            <th>Address</th>
+            <th>Mode</th>
+            <th>PID</th>
+            <th>RSSI / SNR</th>
+            <th>Len</th>
+            <th>Decoded Summary</th>
+            <th>Payload Hex</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (pkt of filteredPackets(); track pkt.id) {
+            <tr
+              [class.selected-row]="inspectedPacket()?.id === pkt.id"
+              (click)="inspectPacket(pkt)"
+            >
+              <td class="mono dim">{{ pkt.timestamp | number: '1.4-4' }}</td>
+              <td class="mono">
+                <span class="ch-pill">{{ pkt.channel }}</span>
+                <span class="dim">{{ pkt.freq_mhz }}</span>
+              </td>
+              <td class="mono addr-cell">{{ pkt.address }}</td>
+              <td>
+                <span class="badge" [class.badge-amber]="!pkt.is_esb" [class.badge-cyan]="pkt.is_esb && pkt.no_ack" [class.badge-slate]="pkt.is_esb && !pkt.no_ack">
+                  {{ pkt.mode }}
+                </span>
+              </td>
+              <td class="mono">{{ pkt.pid }}</td>
+              <td class="mono">
+                <span [class.rssi-strong]="pkt.rssi >= -55" [class.rssi-weak]="pkt.rssi < -55">
+                  {{ pkt.rssi }} dBm
+                </span>
+                <span class="dim"> (+{{ pkt.snr }})</span>
+              </td>
+              <td class="mono">{{ pkt.payload_len }} B</td>
+              <td>
+                <span class="badge" [ngClass]="kindBadgeClass(pkt.decoded.kind)">
+                  {{ pkt.decoded.summary }}
+                </span>
+              </td>
+              <td class="mono hex-cell">{{ formatHexGrouped(pkt.payload_hex) }}</td>
+            </tr>
+          } @empty {
+            <tr>
+              <td colspan="9" class="table-empty">
+                No matching packets in buffer yet.
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Packet Inspector Drawer -->
+  @if (inspectedPacket(); as pkt) {
+    <div class="drawer-backdrop" (click)="closeInspector()">
+      <aside class="drawer" (click)="$event.stopPropagation()">
+        <div class="drawer-header">
+          <div>
+            <h3>Packet #{{ pkt.id }} Inspector</h3>
+            <div class="mono dim">{{ pkt.address }} · Ch {{ pkt.channel }} ({{ pkt.freq_mhz }} MHz)</div>
+          </div>
+          <button class="btn btn-sm" (click)="closeInspector()">Close ✕</button>
+        </div>
+
+        <div class="drawer-section">
+          <h4>Decoded Protocol Summary</h4>
+          <div class="decoded-box">
+            <span class="badge" [ngClass]="kindBadgeClass(pkt.decoded.kind)">{{ pkt.decoded.kind }}</span>
+            <span>{{ pkt.decoded.summary }}</span>
+          </div>
+        </div>
+
+        <div class="drawer-section">
+          <h4>ESB Capture Header (18 B PCAP DLT_USER0)</h4>
+          <div class="kv-grid mono">
+            <div><span class="k">Timestamp</span><span>{{ pkt.timestamp | number: '1.6-6' }} s</span></div>
+            <div><span class="k">Channel</span><span>{{ pkt.channel }} ({{ pkt.freq_mhz }} MHz)</span></div>
+            <div><span class="k">Address ({{ pkt.addr_len }}B)</span><span>{{ pkt.address }}</span></div>
+            <div><span class="k">Device Group</span><span>{{ pkt.device_id }}</span></div>
+            <div><span class="k">Mode</span><span>{{ pkt.mode }}</span></div>
+            <div><span class="k">Flags</span><span>{{ formatHex8(pkt.flags) }} (CRC:{{ pkt.crc_ok ? 'OK' : 'BAD' }} ESB:{{ pkt.is_esb ? '1' : '0' }} NO_ACK:{{ pkt.no_ack ? '1' : '0' }} 2M:{{ pkt.rate_2mbps ? '1' : '0' }})</span></div>
+            <div><span class="k">PID</span><span>{{ pkt.pid }}</span></div>
+            <div><span class="k">RSSI / Noise / SNR</span><span>{{ pkt.rssi }} dBm / {{ pkt.noise }} dBm / +{{ pkt.snr }} dB</span></div>
+            <div><span class="k">CRC ({{ pkt.crc_len }}B)</span><span>{{ formatHex16(pkt.crc) }}</span></div>
+            <div><span class="k">Payload Length</span><span>{{ pkt.payload_len }} bytes</span></div>
+          </div>
+        </div>
+
+        <div class="drawer-section">
+          <h4>Payload Hex &amp; ASCII Dump</h4>
+          @if (inspectedHexLines().length === 0) {
+            <div class="dim mono">Empty payload (0 bytes)</div>
+          } @else {
+            <div class="hexdump mono">
+              @for (line of inspectedHexLines(); track line.offset) {
+                <div class="hexdump-row">
+                  <span class="hd-off">{{ line.offset }}</span>
+                  <span class="hd-hex">{{ line.hex }}</span>
+                  <span class="hd-asc">{{ line.ascii }}</span>
+                </div>
+              }
+            </div>
+          }
+        </div>
+      </aside>
+    </div>
+  }
+</div>

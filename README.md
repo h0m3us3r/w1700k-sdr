@@ -38,6 +38,7 @@ register against a trace of MediaTek's own firmware, and takes its commands
 | GNSS / GPS Viewer | `w1700k-gpsd` (`http://10.77.0.1:57019/`, `TCP :57020`) drives the onboard Airoha AG3352Q with skyplot, WAAS/RTCM3 RTK output, L1 AGC & jamming spectrum scanner, and local NMEA mirroring ([docs/ag3352.md](docs/ag3352.md), [docs/services.md](docs/services.md)) |
 | ExpressLRS 2.4 GHz sniffer | `w1700k-elrsd` (`http://10.77.0.1:57013/`) decodes 2.4 GHz ExpressLRS LoRa & FLRC RC/telemetry frames across the full ISM band simultaneously ([docs/services.md](docs/services.md)) |
 | nRF24 / ESB / XN297 sniffer | `w1700k-esbd` (`http://10.77.0.1:57015/`, `TCP :57014`) demodulates all 126 2.4 GHz GFSK channels simultaneously at 250k/1M/2M ([docs/services.md](docs/services.md)) |
+| ESB Video Monitor | `w1700k-esb-videod` (`http://10.77.0.1:57017/`) attaches to `w1700k-esbd` over Unix socket to classify devices and reassemble live wireless MJPEG video streams ([docs/services.md](docs/services.md)) |
 
 ## Links slower than 10 GbE
 
