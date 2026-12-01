@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>w1700k SDR Control Hub</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--card2:#1c222b;--bd:#30363d;--fg:#e6edf3;--dim:#8b949e;--acc:#58a6ff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:12px 18px;background:var(--card);border-bottom:1px solid var(--bd)}
+.brand{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+h1{margin:0;font-size:16px;color:var(--acc);letter-spacing:.02em}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:12px;border:1px solid var(--bd);font-size:12px}
+.cpu-bar{display:inline-block;width:44px;height:6px;background:#21262d;border-radius:3px;overflow:hidden;vertical-align:middle}
+.cpu-fill{display:block;height:100%;width:0;background:var(--ok);transition:width .4s ease}
+.cpu-pill.warn .cpu-fill{background:var(--warn)}.cpu-pill.bad .cpu-fill{background:var(--bad)}
+.cpu-cores{display:inline-flex;align-items:flex-end;gap:2px;height:11px;margin-left:2px}
+.cpu-cores i{display:block;width:4px;background:#21262d;border-radius:1px;height:100%;position:relative;overflow:hidden}
+.cpu-cores i em{position:absolute;bottom:0;left:0;right:0;background:var(--ok);display:block;transition:height .4s ease}
+.cpu-cores i.warn em{background:var(--warn)}.cpu-cores i.bad em{background:var(--bad)}
+.ok{border-color:var(--ok);color:var(--ok)}.warn{border-color:var(--warn);color:var(--warn)}.bad{border-color:var(--bad);color:var(--bad)}.dim{color:var(--dim)}
+main{display:grid;gap:14px;padding:16px 18px;max-width:1360px;margin:0 auto}
+.banner{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:10px 14px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media(max-width:860px){.grid{grid-template-columns:1fr}}
+.card{display:flex;flex-direction:column;gap:10px;background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:14px}
+.card.wide{grid-column:1 / -1}
+.card.active{border-color:var(--ok);box-shadow:0 0 0 1px rgba(63,185,80,.25)}
+.card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.card-title{font-size:15px;font-weight:700;color:var(--fg);margin:0}
+.daemon-tag{font-size:11px;color:var(--dim);margin-top:2px}
+.desc{color:var(--dim);font-size:12px;margin:0}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;background:#0b0f14;border:1px solid #21262d;border-radius:6px;padding:8px 10px}
+.m b{display:block;font-size:14px;color:var(--fg)}
+.m span{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.04em}
+.sdr-opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;background:#0b0f14;border:1px solid #21262d;border-radius:6px;padding:8px 10px}
+.sdr-opts label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--dim)}
+.sdr-opts select,.sdr-opts input{background:#161b22;color:var(--fg);border:1px solid var(--bd);border-radius:4px;padding:4px 6px;font:inherit;font-size:12px}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:auto;padding-top:4px}
+button,a.btn{display:inline-flex;align-items:center;gap:6px;background:#21262d;color:var(--fg);border:1px solid var(--bd);border-radius:5px;padding:6px 12px;font:inherit;font-size:12px;text-decoration:none;cursor:pointer}
+button:hover:not(:disabled),a.btn:hover:not(.disabled){border-color:var(--acc);color:#fff}
+button.primary,a.btn.primary{background:#1f6feb;border-color:#388bfd;color:#fff;font-weight:600}
+button.primary:hover:not(:disabled),a.btn.primary:hover:not(.disabled){background:#388bfd}
+button.danger{border-color:#6e2d2c;color:var(--bad)}
+button.danger:hover:not(:disabled){border-color:var(--bad);background:#2b1416}
+button:disabled,a.btn.disabled{opacity:.45;cursor:not-allowed;pointer-events:none}
+.cmd-list{display:grid;gap:6px}
+.pcap-box{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#090c10;border:1px solid #21262d;border-radius:5px;padding:5px 8px;font-size:11px;color:var(--dim);overflow-x:auto}
+.pcap-box code{white-space:nowrap;color:#c9d1d9}
+.gps-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;background:#0b0f14;border:1px solid #21262d;border-radius:6px;padding:7px 10px;font-size:11.5px}
+.gps-bar label{display:inline-flex;align-items:center;gap:5px;color:var(--dim);cursor:pointer;user-select:none}
+.gps-bar input[type=checkbox]{accent-color:var(--acc);cursor:pointer}
+.toast{display:none;padding:8px 12px;border-radius:6px;border:1px solid var(--bd);background:var(--card2);font-size:12px}
+.toast.show{display:block}
+.toast.ok{border-color:var(--ok);color:var(--ok)}
+.toast.bad{border-color:var(--bad);color:var(--bad)}
+footer{padding:6px 18px 18px;max-width:1360px;margin:0 auto;color:var(--dim);font-size:11px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>w1700k SDR Control Hub</h1>
+    <span id="hub-radio" class="pill">connecting</span>
+    <span id="hub-cpu" class="pill dim cpu-pill" title="System CPU usage (5s avg)">
+      <span id="hub-cpu-txt">CPU: —</span>
+      <span class="cpu-bar"><span id="hub-cpu-fill" class="cpu-fill"></span></span>
+      <span id="hub-cpu-cores" class="cpu-cores"></span>
+    </span>
+    <span id="hub-gps" class="pill dim">GPS: —</span>
+  </div>
+  <div class="brand">
+    <button id="btn-refresh">Refresh</button>
+    <button id="btn-stop-all" class="danger">Stop All (Free Radio)</button>
+  </div>
+</header>
+<main>
+  <div id="toast" class="toast"></div>
+  <div class="banner">
+    <div>
+      <strong id="banner-title">Radio status</strong>
+      <span id="banner-detail" class="dim" style="margin-left:8px">Only one sniffer or Wideband SDR stream can hold the MT7996 radio at a time.</span>
+    </div>
+    <span id="banner-host" class="dim"></span>
+  </div>
+  <div id="cards" class="grid"></div>
+</main>
+<footer>
+  <span>Launching any daemon or Wideband SDR automatically stops the others via unit mutual exclusion.</span>
+  <span id="last-upd">Last update: —</span>
+</footer>
+<script>
+const $ = id => document.getElementById(id);
+let busyAction = false;
+let polling = false;
+const sdrForm = {band: '1', rate: '160', lo_mhz: '', packing: 'auto', dst_ip: '10.77.0.10'};
+let sdrFormTouched = false;
+const txForm = {mode: 'loopback', band: '0'};
+let txFormTouched = false;
+
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function showToast(msg, ok) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'toast show ' + (ok ? 'ok' : 'bad');
+  clearTimeout(t._tm);
+  t._tm = setTimeout(() => t.className = 'toast', 6000);
+}
+
+function pillClass(state) {
+  if (state === 'sniffing' || state === 'running' || state === 'streaming' || state === 'ready' || state === 'active' || state === 'fix') return 'pill ok';
+  if (state === 'loading' || state === 'starting' || state === 'waiting' || state === 'searching' || state === 'busy') return 'pill warn';
+  if (state === 'error') return 'pill bad';
+  return 'pill dim';
+}
+
+function unitHost() {
+  return window.location.hostname || '10.77.0.1';
+}
+
+function spaUrl(port) {
+  return 'http://' + unitHost() + ':' + port + '/';
+}
+
+function ncHost() {
+  return unitHost().replace(/^\[|\]$/g, '');
+}
+
+function serviceMetrics(s, radio) {
+  const st = s.status;
+  if (s.id === 'sdr') {
+    if (st) {
+      const lo = st.lo_hz ? (st.lo_hz / 1e6).toFixed(1) + ' MHz' : '—';
+      const rate = st.rate_msps ? st.rate_msps + ' Msps' : '—';
+      return [
+        ['Band / RF', 'B' + (st.band ?? '?') + ' · ' + rate + ' @ ' + lo],
+        ['Packing', (st.packing || '—') + (st.transport ? ' (' + st.transport + ')' : '')],
+        ['Target UDP', (st.dst_ip || '10.77.0.10') + ':' + (st.port || s.pcap_port || 7700)],
+        ['Link / MTU', (st.link_mbps || '?') + 'M / ' + (st.mtu || '?')],
+      ];
+    }
+    if (s.running && radio) {
+      const b = radio.band ?? 1;
+      const bcfg = (radio.bands && radio.bands[String(b)]) || {};
+      const lo = bcfg.lo_hz ? (bcfg.lo_hz / 1e6).toFixed(1) + ' MHz' : '—';
+      const rate = bcfg.sample_rate ? (bcfg.sample_rate / 1e6) + ' Msps' : '—';
+      return [
+        ['Band / RF', 'B' + b + ' · ' + rate + ' @ ' + lo],
+        ['Packing', radio.packing || 'active'],
+        ['Control', 'Host w1700k'],
+        ['UDP Port', ':' + (s.pcap_port || 7700)],
+      ];
+    }
+    return [
+      ['State', s.state],
+      ['Bands', '2.4 / 5 / 6 GHz'],
+      ['Rates', '40–320 Msps'],
+      ['UDP Export', ':' + (s.pcap_port || 7700)],
+    ];
+  }
+  if (!st) {
+    if (s.id === 'sniffer') {
+      return [
+        ['State', s.state],
+        ['2.4 GHz IQ', 'Ch 1–13 (b/g/n)'],
+        ['5 / 6 GHz HW', '25 ch + 15 PSC mgmt'],
+        ['PCAPng', ':' + (s.pcap_port || 57012) + ' (PPI + GPS)'],
+      ];
+    }
+    if (s.id === 'sigwatch') {
+      return [
+        ['State', s.state],
+        ['Wi-Fi + BLE', 'Tri-Band + EFR32'],
+        ['Detectors', 'ALPR/LE/RID/Trackers'],
+        ['SPA', ':' + (s.spa_port || 57018)],
+      ];
+    }
+    if (s.id === 'gpsview') {
+      return [
+        ['State', s.state],
+        ['Default Mode', 'WAAS / SBAS (L1)'],
+        ['RTK Raw', 'MSM4 / MSM7 / Base'],
+        ['SPA / TCP', ':' + (s.spa_port || 57019) + ' / :' + (s.pcap_port || 57020)],
+      ];
+    }
+    if (s.id === 'spectrum') {
+      return [
+        ['State', s.state],
+        ['Bands', '2.4 / 5 / 6 GHz'],
+        ['Capture', 'One-shot ICAP0 (low CPU)'],
+        ['SPA', ':' + (s.spa_port || 57022)],
+      ];
+    }
+    return [
+      ['State', s.state],
+      ['SPA', s.spa_port ? ':' + s.spa_port : 'none'],
+      ['PCAP', s.pcap_port ? ':' + s.pcap_port : 'none'],
+    ];
+  }
+  const lo = st.lo_hz ? (st.lo_hz / 1e6).toFixed(1) + ' MHz' : '—';
+  const rate = st.rate_msps ? st.rate_msps + ' Msps' : '—';
+  if (s.id === 'sniffer') {
+    if (st.triband) {
+      const b1 = st.band1_mhz ? st.band1_mhz + 'M' : '—';
+      const b2 = st.band2_mhz ? st.band2_mhz + 'M' : '—';
+      return [
+        ['2.4G IQ', rate + ' @ ' + lo + ' (' + (st.wanted || 'mgmt') + ')'],
+        ['2.4G / 5G / 6G', (st.frames ?? 0) + ' / ' + (st.frames_5g ?? 0) + ' / ' + (st.frames_6g ?? 0)],
+        ['5G / 6G Sweep', b1 + ' / ' + b2],
+        ['Clients', st.clients ?? 0],
+      ];
+    }
+    return [
+      ['RF', rate + ' @ ' + lo + ' (' + (st.wanted || 'mgmt') + ')'],
+      ['Frames', st.frames ?? 0],
+      ['PPDUs', st.ppdus ?? 0],
+      ['Clients', st.clients ?? 0],
+    ];
+  }
+  if (s.id === 'sigwatch') {
+    const wf = st.wifi_connected ? 'Wi-Fi' : 'Wi-Fi(wait)';
+    const bl = st.ble_connected ? 'BLE' : 'BLE(off)';
+    return [
+      ['Threat', (st.threat_level || 'CLEAR') + ' (' + (st.threat_score ?? 0) + ')'],
+      ['Sensors', wf + ' + ' + bl],
+      ['Matched / Seen', (st.matched_sightings ?? 0) + ' / ' + (st.active_sightings ?? 0)],
+      ['Alerts / RID', (st.alerts ?? 0) + ' / ' + (st.rid_decoded ?? 0)],
+    ];
+  }
+  if (s.id === 'gpsview') {
+    const fixStr = st.differential ? 'WAAS/Diff' : (st.fix_dims >= 2 ? st.fix_dims + 'D Fix' : 'Searching');
+    const sbasStr = st.hw_sbas === 1 ? 'SBAS ON' : (st.hw_sbas === 0 ? 'SBAS OFF' : 'SBAS ?');
+    const rtcmStr = st.hw_rtcm_mode >= 0
+      ? ((st.hw_rtcm_mode === 1 ? 'MSM7' : 'MSM4') + ' (' + (st.rtcm_frames ?? 0) + ')')
+      : 'RTCM3 OFF';
+    return [
+      ['Mode / Fix', (st.mode || 'waas').toUpperCase() + ' · ' + fixStr],
+      ['Sats / SNR', (st.sats_used ?? 0) + '/' + (st.sats_in_view ?? 0) + (st.max_snr ? ' · ' + st.max_snr + ' dB' : '')],
+      ['WAAS / RTCM3', sbasStr + ' · ' + rtcmStr],
+      ['TCP Clients', 'Raw:' + (st.raw_clients ?? 0) + ' · NMEA:' + (st.nmea_clients ?? 0)],
+    ];
+  }
+  if (s.id === 'spectrum') {
+    const m = (st.config && st.config.bands_mask) ? st.config.bands_mask : 1;
+    const bl = [];
+    if (m & 1) bl.push('2.4G');
+    if (m & 2) bl.push('5G');
+    if (m & 4) bl.push('6G');
+    const sweepMs = st.stats && st.stats.avg_sweep_ms ? st.stats.avg_sweep_ms.toFixed(1) + ' ms' : '—';
+    return [
+      ['Bands / Rate', (bl.join('+') || '2.4G') + ' @ ' + ((st.config && st.config.rate_hz) || 5) + ' Hz'],
+      ['Gain / Avg', ((st.config && st.config.gain) || 'agc') + ' · ' + ((st.config && st.config.avg_blocks) || 2) + '×'],
+      ['Sweeps / Time', (st.stats ? st.stats.sweeps_total : 0) + ' · ' + sweepMs],
+      ['Viewers', st.viewers ?? 0],
+    ];
+  }
+  if (s.id === 'elrs') {
+    return [
+      ['RF', rate + ' @ ' + lo],
+      ['Links / Locked', (st.active_links ?? 0) + ' / ' + (st.links_locked ?? 0)],
+      ['Packets', st.packets ?? 0],
+      ['TLM / CRSF', (st.tlm_frames ?? 0) + ' / ' + (st.crsf_frames ?? 0)],
+    ];
+  }
+  if (s.id === 'esb') {
+    return [
+      ['RF', rate + ' @ ' + lo],
+      ['Devices (Conf)', (st.devices_confirmed ?? 0) + ' / ' + (st.devices_total ?? 0)],
+      ['Packets', st.packets ?? 0],
+      ['PCAP Clients', st.pcap_clients ?? 0],
+    ];
+  }
+  if (s.id === 'esb-video') {
+    return [
+      ['Source', (st.source_connected ? 'connected' : 'waiting') + (st.source_mode ? ' (' + st.source_mode + ')' : '')],
+      ['Video TX', st.video_tx_devices ?? 0],
+      ['Frames / FPS', (st.frames_decoded ?? 0) + ' (' + (st.fps ?? 0) + ' fps)'],
+      ['Matched Pkts', st.matched_packets ?? 0],
+    ];
+  }
+  if (s.id === 'droneid') {
+    return [
+      ['RF', rate + ' @ ' + lo],
+      ['RF Link State', st.rf_state ?? 'ambient'],
+      ['Drones Active', st.drones_active ?? 0],
+      ['Packets', st.packets ?? 0],
+    ];
+  }
+  if (s.id === 'tx') {
+    const bnames = ['2.4 GHz (B0)', '5 GHz (B1)', '6 GHz (B2)'];
+    const bstr = st.band != null ? (bnames[st.band] || ('Band ' + st.band)) : '2.4 GHz (B0)';
+    const fstr = st.freq_mhz ? Number(st.freq_mhz).toFixed(1) + ' MHz' : '2442.0 MHz';
+    const rstr = st.rate_msps ? Number(st.rate_msps).toFixed(3) + ' Msps' : '0.250 Msps';
+    const mstr = st.mode === 'antenna' ? 'antenna (FEM/ePA ON)'
+               : st.mode === 'digital' ? 'digital (A-die OFF)'
+               : 'loopback (ePA OFF)';
+    return [
+      ['Band / LO', bstr + ' @ ' + fstr],
+      ['TX Rate', rstr],
+      ['TX Mode', mstr],
+      ['DMA TX / Armed', (st.dma_tx ? 'WFDMA17' : 'CTL+DMA') + ' · ' + (st.armed ? 'armed' : 'idle')],
+    ];
+  }
+  return [['State', s.state]];
+}
+
+async function doAction(service, action, extra) {
+  if (busyAction) return;
+  busyAction = true;
+  renderDisabled(true);
+  try {
+    const payload = Object.assign({service, action}, extra || {});
+    const r = await fetch('/api/action', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    const raw = await r.text();
+    let d = null;
+    try { d = JSON.parse(raw); } catch (_) {}
+    if (d && d.ok) {
+      if (service === 'tx' && action === 'config') {
+        txFormTouched = false;
+        const m = d.mode || txForm.mode;
+        const b = d.band != null ? d.band : txForm.band;
+        showToast('TX set to ' + m + ' · Band ' + b + (d.live ? ' (live, no reboot)' : ' (saved for Launch)'), true);
+      } else {
+        if (service === 'tx' && action === 'start') txFormTouched = false;
+        let verb = action === 'start' ? 'Launched ' : action === 'stop' ? 'Stopped ' : ('GPS ' + action + ' ');
+        let hint = '';
+        if (service === 'gps' && action === 'on' && extra && extra.needReboot) {
+          hint = ' — reboot unit to enable /dev/ttyS2 for Wi-Fi GPS tagging';
+        }
+        showToast(verb + (service === 'gps' ? '' : service) + (d.output ? ': ' + d.output : '') + hint, true);
+      }
+    } else if (d) {
+      showToast('Failed ' + action + ' ' + service + ': ' + (d.error || d.output || ('exit ' + d.exit_code)), false);
+    } else {
+      showToast('Failed ' + action + ' ' + service + ' (HTTP ' + r.status + '): ' + (raw.trim() || r.statusText), false);
+    }
+  } catch (e) {
+    showToast('Request failed: ' + e, false);
+  } finally {
+    busyAction = false;
+    renderDisabled(false);
+    await poll();
+  }
+}
+
+function renderDisabled(flag) {
+  document.querySelectorAll('button[data-act]').forEach(b => {
+    if (flag) b.disabled = true;
+    else if (b.dataset.baseDisabled !== '1') b.disabled = false;
+  });
+  $('btn-stop-all').disabled = flag;
+}
+
+function copyText(txt, btn) {
+  const done = () => {
+    const old = btn.textContent;
+    btn.textContent = 'Copied';
+    setTimeout(() => { btn.textContent = old; }, 1200);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(txt).then(done).catch(() => fallbackCopy(txt, done));
+  } else {
+    fallbackCopy(txt, done);
+  }
+}
+
+function fallbackCopy(txt, cb) {
+  const ta = document.createElement('textarea');
+  ta.value = txt;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand('copy');
+    cb();
+  } finally {
+    document.body.removeChild(ta);
+  }
+}
+
+function collectSdrPayload() {
+  const out = {
+    band: parseInt(sdrForm.band, 10),
+    rate: parseInt(sdrForm.rate, 10),
+    packing: sdrForm.packing,
+  };
+  const lo = parseFloat(sdrForm.lo_mhz);
+  if (!Number.isNaN(lo) && lo > 0) out.lo_hz = Math.round(lo * 1e6);
+  if (sdrForm.dst_ip.trim()) out.dst_ip = sdrForm.dst_ip.trim();
+  return out;
+}
+
+function collectTxPayload() {
+  return {
+    mode: txForm.mode || 'loopback',
+    band: parseInt(txForm.band, 10) || 0,
+  };
+}
+
+function render(data) {
+  // Avoid clobbering an active form field while the operator is editing SDR or TX controls.
+  const activeEl = document.activeElement;
+  const editingForm = activeEl && activeEl.dataset && (activeEl.dataset.sdrField || activeEl.dataset.txField);
+
+  const host = unitHost();
+  $('banner-host').textContent = 'Host: ' + host + (data.listen ? ' (hub ' + data.listen + ')' : '');
+
+  const radioPill = $('hub-radio');
+  const detail = $('banner-detail');
+  if (data.host_stream) {
+    radioPill.textContent = 'Wideband SDR (host)';
+    radioPill.className = 'pill ok';
+    detail.textContent = 'mt7996-stream is streaming IQ to a host client. Use Stop All or launch any service to switch.';
+  } else if (data.active) {
+    radioPill.textContent = 'Active: ' + data.active;
+    radioPill.className = 'pill ok';
+    detail.textContent = (data.radio && data.radio.busy) ? data.radio.busy : ('Running ' + data.active + ' on the unit.');
+  } else {
+    radioPill.textContent = 'Radio Idle / Free';
+    radioPill.className = 'pill dim';
+    detail.textContent = 'No sniffer or SDR stream is running. Launch any service below or connect from host w1700k CLI.';
+  }
+
+  let gpsTxt = 'GPS: —';
+  let gpsCls = 'pill dim';
+  let foundGps = false;
+  for (const s of data.services) {
+    if (!foundGps && s.id === 'gpsview' && s.running && s.status) {
+      const g = s.status;
+      if (g.state === 'fix') {
+        const tag = g.differential ? 'WAAS ' : '';
+        const dim = g.fix_dims ? g.fix_dims + 'D ' : '';
+        const snr = g.max_snr ? ' · ' + g.max_snr + ' dB' : '';
+        gpsTxt = 'GPS: ' + tag + dim + 'fix (' + (g.sats_used || 0) + ' sats' + snr + ')';
+        gpsCls = 'pill ok';
+      } else if (g.state === 'searching') {
+        const view = g.sats_in_view ?? 0;
+        const snr = g.max_snr ? ' · ' + g.max_snr + ' dB' : '';
+        gpsTxt = 'GPS: searching (' + view + ' in view' + snr + ')';
+        gpsCls = 'pill warn';
+      } else {
+        gpsTxt = 'GPS: ' + (g.state || 'busy');
+        gpsCls = 'pill warn';
+      }
+      foundGps = true;
+    }
+    if (!foundGps && s.status && s.status.gps && s.status.gps.receiver && s.status.gps.receiver !== 'off') {
+      const g = s.status.gps;
+      if (g.receiver === 'fix') {
+        const dim = g.dimensions ? g.dimensions + 'D ' : '';
+        const snr = g.max_snr_db ? ' · ' + g.max_snr_db + ' dB' : '';
+        gpsTxt = 'GPS: ' + dim + 'fix (' + (g.satellites || 0) + ' sats' + snr + ')';
+        gpsCls = 'pill ok';
+      } else if (g.receiver === 'searching') {
+        const view = g.sats_in_view ?? 0;
+        const snr = g.max_snr_db ? ' · ' + g.max_snr_db + ' dB' : '';
+        gpsTxt = 'GPS: searching (' + view + ' in view' + snr + ')';
+        gpsCls = 'pill warn';
+      } else {
+        gpsTxt = 'GPS: ' + g.receiver;
+        gpsCls = 'pill warn';
+      }
+      foundGps = true;
+    }
+    if (s.id === 'sdr' && s.status && !sdrFormTouched) {
+      if (s.status.band != null) sdrForm.band = String(s.status.band);
+      if (s.status.rate_msps) sdrForm.rate = String(s.status.rate_msps);
+      if (s.status.packing) sdrForm.packing = String(s.status.packing);
+      if (s.status.dst_ip) sdrForm.dst_ip = s.status.dst_ip;
+    }
+    if (s.id === 'tx' && !txFormTouched) {
+      const src = s.status || s.tx_cfg;
+      if (src) {
+        if (src.mode) txForm.mode = String(src.mode);
+        if (src.band != null) txForm.band = String(src.band);
+      }
+    }
+  }
+  if (!foundGps && data.gps_hw && data.gps_hw.available) {
+    const g = data.gps_hw;
+    if (g.gps === 'on') {
+      gpsTxt = g.port === 'on' ? 'GPS: on (port ready)' : 'GPS: on (reboot for port)';
+      gpsCls = g.port === 'on' ? 'pill ok' : 'pill warn';
+    } else {
+      gpsTxt = 'GPS: off' + (g.start === 'on' ? ' (boot on)' : '');
+      gpsCls = 'pill dim';
+    }
+  }
+  $('hub-gps').textContent = gpsTxt;
+  $('hub-gps').className = gpsCls;
+
+  const cpuPill = $('hub-cpu');
+  const cpuTxt = $('hub-cpu-txt');
+  const cpuFill = $('hub-cpu-fill');
+  const cpuCores = $('hub-cpu-cores');
+  const sys = data.system;
+  if (sys && typeof sys.cpu_pct === 'number') {
+    const pct = Math.max(0, Math.min(100, sys.cpu_pct));
+    const cls = pct >= 90 ? 'bad' : pct >= 70 ? 'warn' : 'ok';
+    cpuPill.className = 'pill cpu-pill ' + cls;
+    cpuTxt.textContent = 'CPU: ' + Math.round(pct) + '%';
+    cpuFill.style.width = pct.toFixed(1) + '%';
+    const cores = Array.isArray(sys.cores) ? sys.cores : [];
+    const parts = cores.map((v, i) => 'C' + i + ' ' + Math.round(v) + '%');
+    if (typeof sys.load1 === 'number') parts.push('load ' + sys.load1.toFixed(2));
+    cpuPill.title = 'System CPU (' + (sys.sample_s || 5) + 's avg): ' + pct.toFixed(1) + '%' + (parts.length ? ' · ' + parts.join(' · ') : '');
+    if (cores.length) {
+      cpuCores.innerHTML = cores.map((v, i) => {
+        const cv = Math.max(0, Math.min(100, v));
+        const cc = cv >= 90 ? 'bad' : cv >= 70 ? 'warn' : '';
+        return `<i class="${cc}" title="Core ${i}: ${cv.toFixed(1)}%"><em style="height:${Math.max(8, Math.round(cv))}%"></em></i>`;
+      }).join('');
+    } else {
+      cpuCores.innerHTML = '';
+    }
+  } else {
+    cpuPill.className = 'pill dim cpu-pill';
+    cpuTxt.textContent = 'CPU: —';
+    cpuFill.style.width = '0%';
+    cpuCores.innerHTML = '';
+  }
+
+  if (editingForm) {
+    $('last-upd').textContent = 'Last update: ' + new Date().toLocaleTimeString();
+    return;
+  }
+
+  const cards = $('cards');
+  cards.innerHTML = '';
+  for (const s of data.services) {
+    const isActive = s.running || s.state === 'starting';
+    const isSdr = s.id === 'sdr';
+    const card = document.createElement('section');
+    card.className = 'card' + (isSdr ? ' wide' : '') + (s.running ? ' active' : '');
+
+    const metricsHtml = serviceMetrics(s, data.radio).map(([k, v]) =>
+      `<div class="m"><b>${esc(v)}</b><span>${esc(k)}</span></div>`
+    ).join('');
+
+    let extraHtml = '';
+    if (isSdr) {
+      const dstIp = (s.status && s.status.dst_ip) || sdrForm.dst_ip || '10.77.0.10';
+      const udpPort = (s.status && s.status.port) || s.pcap_port || 7700;
+      const streamCmd = `host/stream/build/w1700k-stream --bind ${dstIp} --port ${udpPort}`;
+      const specCmd = `host/spectrum/build/w1700k-spectrum`;
+      const recvCmd = `host/recv/build/sdr-recv --seconds 10 --out capture.ci16`;
+      extraHtml = `
+        <div class="sdr-opts">
+          <label>Band
+            <select data-sdr-field="band">
+              <option value="0" ${sdrForm.band === '0' ? 'selected' : ''}>0 — 2.4 GHz (2442M)</option>
+              <option value="1" ${sdrForm.band === '1' ? 'selected' : ''}>1 — 5 GHz (5250M)</option>
+              <option value="2" ${sdrForm.band === '2' ? 'selected' : ''}>2 — 6 GHz (6105M)</option>
+            </select>
+          </label>
+          <label>Sample Rate
+            <select data-sdr-field="rate">
+              <option value="40" ${sdrForm.rate === '40' ? 'selected' : ''}>40 Msps</option>
+              <option value="80" ${sdrForm.rate === '80' ? 'selected' : ''}>80 Msps</option>
+              <option value="160" ${sdrForm.rate === '160' ? 'selected' : ''}>160 Msps</option>
+              <option value="320" ${sdrForm.rate === '320' ? 'selected' : ''}>320 Msps</option>
+            </select>
+          </label>
+          <label>LO MHz (blank = default)
+            <input type="text" data-sdr-field="lo_mhz" placeholder="e.g. 5250" value="${esc(sdrForm.lo_mhz)}">
+          </label>
+          <label>Packing
+            <select data-sdr-field="packing">
+              <option value="auto" ${sdrForm.packing === 'auto' ? 'selected' : ''}>auto (by link)</option>
+              <option value="raw" ${sdrForm.packing === 'raw' ? 'selected' : ''}>raw (14b)</option>
+              <option value="full" ${sdrForm.packing === 'full' ? 'selected' : ''}>full (lossless)</option>
+              <option value="half" ${sdrForm.packing === 'half' ? 'selected' : ''}>half (320M 10G)</option>
+              <option value="split" ${sdrForm.packing === 'split' ? 'selected' : ''}>split (320M 5G)</option>
+              <option value="16" ${sdrForm.packing === '16' ? 'selected' : ''}>16b reduced</option>
+              <option value="14" ${sdrForm.packing === '14' ? 'selected' : ''}>14b reduced</option>
+              <option value="8" ${sdrForm.packing === '8' ? 'selected' : ''}>8b reduced</option>
+              <option value="7" ${sdrForm.packing === '7' ? 'selected' : ''}>7b reduced</option>
+            </select>
+          </label>
+          <label>Host Target IP
+            <input type="text" data-sdr-field="dst_ip" value="${esc(sdrForm.dst_ip)}">
+          </label>
+        </div>
+        <div class="cmd-list">
+          <div class="pcap-box"><code>1) ${esc(streamCmd)}</code><button type="button" data-copy="${esc(streamCmd)}">Copy</button></div>
+          <div class="pcap-box"><code>2) ${esc(specCmd)}  # http://127.0.0.1:8073/</code><button type="button" data-copy="${esc(specCmd)}">Copy</button></div>
+          <div class="pcap-box"><code>3) ${esc(recvCmd)}</code><button type="button" data-copy="${esc(recvCmd)}">Copy</button></div>
+        </div>`;
+    } else if (s.id === 'tx') {
+      const modeStr = (s.status && s.status.mode) || (s.tx_cfg && s.tx_cfg.mode) || txForm.mode || 'loopback';
+      const iqPort = s.pcap_port || 7701;
+      const ctlPort = s.spa_port || 7702;
+      const soapyArg = `driver=w1700k,tx_host=${ncHost()},tx_port=${iqPort},tx_ctl_port=${ctlPort},tx_mode=${modeStr}`;
+      const lockCls = modeStr === 'antenna' ? 'bad' : 'ok';
+      const lockTxt = modeStr === 'antenna'
+        ? 'FULL RF TX: ANTENNA · FEM/ePA ON (50Ω load required!)'
+        : modeStr === 'digital'
+          ? 'INTERLOCK: DIGITAL ONLY · A-DIE & ePA OFF (0 mW)'
+          : 'INTERLOCK: LOOPBACK · ePA OFF (0 mW external)';
+      extraHtml = `
+        <div class="gps-bar">
+          <span class="pill ${lockCls}">${esc(lockTxt)}</span>
+          <span class="pill dim">IQ :${esc(iqPort)} · JSON :${esc(ctlPort)}</span>
+        </div>
+        <div class="sdr-opts" style="grid-template-columns:1fr">
+          <label>TX Mode (live, no reboot)
+            <select data-tx-field="mode" ${busyAction ? 'disabled' : ''}>
+              <option value="loopback" ${txForm.mode === 'loopback' ? 'selected' : ''}>Loopback (Internal A-die · ePA OFF · 0 mW external)</option>
+              <option value="digital" ${txForm.mode === 'digital' ? 'selected' : ''}>Digital Only (DFE FIFO · A-die OFF · 0 mW)</option>
+              <option value="antenna" ${txForm.mode === 'antenna' ? 'selected' : ''}>Antenna TX (Full RF · FEM/ePA ON — 50Ω load required)</option>
+            </select>
+          </label>
+          <label>TX Band
+            <select data-tx-field="band" ${busyAction ? 'disabled' : ''}>
+              <option value="0" ${txForm.band === '0' ? 'selected' : ''}>Band 0 · 2.4 GHz (2442 MHz)</option>
+              <option value="1" ${txForm.band === '1' ? 'selected' : ''}>Band 1 · 5 GHz (5180 MHz)</option>
+              <option value="2" ${txForm.band === '2' ? 'selected' : ''}>Band 2 · 6 GHz (6105 MHz)</option>
+            </select>
+          </label>
+        </div>
+        <div class="pcap-box">
+          <code>${esc(soapyArg)}</code>
+          <button type="button" data-copy="${esc(soapyArg)}">Copy</button>
+        </div>`;
+    } else if (s.id === 'gpsview') {
+      const rtkCmd = `tcpcli://${ncHost()}:${s.pcap_port || 57020}`;
+      extraHtml = `
+        <div class="pcap-box">
+          <code>RTKLIB: ${esc(rtkCmd)}</code>
+          <button type="button" data-copy="${esc(rtkCmd)}">Copy</button>
+        </div>`;
+    } else if (s.pcap_port) {
+      const pcapCmd = `nc ${ncHost()} ${s.pcap_port} | wireshark -k -i -`;
+      let gpsHtml = '';
+      if (s.id === 'sniffer' && data.gps_hw && data.gps_hw.available) {
+        const g = data.gps_hw;
+        const sg = (s.status && s.status.gps) ? s.status.gps : null;
+        const isOn = g.gps === 'on';
+        const bootOn = g.start === 'on';
+        const portOn = g.port === 'on';
+        let badgeCls = isOn ? (portOn ? 'ok' : 'warn') : 'dim';
+        let badgeTxt = isOn ? (portOn ? 'GPS ON · /dev/ttyS2 active' : 'GPS ON · reboot for /dev/ttyS2') : 'GPS OFF';
+        if (isOn && portOn && sg && sg.receiver && sg.receiver !== 'off') {
+          if (sg.receiver === 'fix') {
+            const dim = sg.dimensions ? sg.dimensions + 'D ' : '';
+            const used = sg.satellites ?? 0;
+            const view = sg.sats_in_view ?? 0;
+            const snr = sg.max_snr_db ? ' · ' + sg.max_snr_db + ' dB-Hz' : '';
+            const loc = (s.status && s.status.located) ? ' · ' + s.status.located + ' tagged' : '';
+            badgeCls = 'ok';
+            badgeTxt = 'GPS ' + dim + 'FIX · ' + used + (view ? '/' + view : '') + ' sats' + snr + loc;
+          } else if (sg.receiver === 'searching') {
+            const view = sg.sats_in_view ?? 0;
+            const trk = sg.sats_with_snr ?? 0;
+            const snr = sg.max_snr_db ? ' · max ' + sg.max_snr_db + ' dB-Hz' : '';
+            badgeCls = 'warn';
+            badgeTxt = 'GPS SEARCHING · ' + view + ' in view' + (trk ? ' (' + trk + ' tracked' + snr + ')' : snr);
+          } else {
+            badgeCls = 'warn';
+            badgeTxt = 'GPS ' + sg.receiver.toUpperCase() + (sg.why ? ' · ' + sg.why : '');
+          }
+        }
+        gpsHtml = `
+          <div class="gps-bar">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="pill ${badgeCls}">${esc(badgeTxt)}</span>
+              <label title="Persist GPS power &amp; enable /dev/ttyS2 automatically on boot (w1700k-gps --keep)">
+                <input type="checkbox" id="chk-gps-boot" ${bootOn ? 'checked' : ''} ${busyAction ? 'disabled' : ''}>
+                Auto-on at boot
+              </label>
+            </div>
+            <button type="button" id="btn-gps-toggle" class="${isOn ? 'danger' : 'primary'}" data-gps-next="${isOn ? 'off' : 'on'}" data-gps-port="${portOn ? '1' : '0'}" ${busyAction ? 'disabled' : ''}>${isOn ? 'Turn GPS Off' : 'Turn GPS On'}</button>
+          </div>`;
+      }
+      extraHtml = gpsHtml + `
+        <div class="pcap-box">
+          <code>${esc(pcapCmd)}</code>
+          <button type="button" data-copy="${esc(pcapCmd)}">Copy</button>
+        </div>`;
+    }
+
+    let rightAction = '';
+    if (isSdr) {
+      rightAction = `<a class="btn ${s.running ? 'primary' : ''}" href="http://127.0.0.1:8073/" target="_blank" rel="noopener">Host Spectrum :8073 &#8599;</a>`;
+    } else if (s.id === 'tx') {
+      rightAction = `<button type="button" class="${s.running ? 'primary' : ''}" data-act="config" data-svc="tx" data-base-disabled="0" ${busyAction ? 'disabled' : ''}>${s.running ? 'Apply Mode Live' : 'Save Mode'}</button>`;
+    } else if (s.spa_port > 0) {
+      const spaReady = s.running;
+      rightAction = `<a class="btn ${spaReady ? 'primary' : 'disabled'}" href="${esc(spaUrl(s.spa_port))}" target="_blank" rel="noopener">Open SPA :${s.spa_port} &#8599;</a>`;
+    } else {
+      rightAction = `<span class="dim" style="font-size:11px">PCAP-over-IP stream (no separate SPA)</span>`;
+    }
+
+    const errHtml = (s.status && s.status.error)
+      ? `<div class="bad" style="font-size:11px">Error: ${esc(s.status.error)}</div>` : '';
+
+    const stopBaseDisabled = !isActive;
+    card.innerHTML = `
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">${esc(s.name)}</h2>
+          <div class="daemon-tag">${esc(s.daemon)}</div>
+        </div>
+        <span class="${pillClass(s.state)}">${esc(s.state)}</span>
+      </div>
+      <p class="desc">${esc(s.description)}</p>
+      <div class="metrics">${metricsHtml}</div>
+      ${errHtml}
+      ${extraHtml}
+      <div class="actions">
+        <button type="button" class="${isActive ? '' : 'primary'}" data-act="start" data-svc="${esc(s.id)}" data-base-disabled="0" ${busyAction ? 'disabled' : ''}>${isActive ? (isSdr ? 'Apply &amp; Restart' : 'Restart / Re-enable') : 'Launch'}</button>
+        <button type="button" class="danger" data-act="stop" data-svc="${esc(s.id)}" data-base-disabled="${stopBaseDisabled ? '1' : '0'}" ${(stopBaseDisabled || busyAction) ? 'disabled' : ''}>Stop</button>
+        ${rightAction}
+      </div>`;
+    cards.appendChild(card);
+  }
+
+  cards.querySelectorAll('[data-sdr-field]').forEach(el => {
+    const sync = () => {
+      sdrFormTouched = true;
+      sdrForm[el.dataset.sdrField] = el.value;
+    };
+    el.addEventListener('change', sync);
+    el.addEventListener('input', sync);
+  });
+  cards.querySelectorAll('[data-tx-field]').forEach(el => {
+    el.addEventListener('change', () => {
+      txFormTouched = true;
+      txForm[el.dataset.txField] = el.value;
+    });
+  });
+  cards.querySelectorAll('button[data-act]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      let extra = null;
+      if (btn.dataset.svc === 'sdr' && btn.dataset.act === 'start') extra = collectSdrPayload();
+      else if (btn.dataset.svc === 'tx' && (btn.dataset.act === 'start' || btn.dataset.act === 'config')) extra = collectTxPayload();
+      doAction(btn.dataset.svc, btn.dataset.act, extra);
+    });
+  });
+  cards.querySelectorAll('button[data-copy]').forEach(btn => {
+    btn.addEventListener('click', () => copyText(btn.dataset.copy, btn));
+  });
+  const gpsBtn = $('btn-gps-toggle');
+  const gpsChk = $('chk-gps-boot');
+  if (gpsBtn) {
+    gpsBtn.addEventListener('click', () => {
+      const next = gpsBtn.dataset.gpsNext;
+      const keep = next === 'on' ? !!(gpsChk && gpsChk.checked) : !(gpsChk && gpsChk.checked);
+      const needReboot = next === 'on' && gpsBtn.dataset.gpsPort !== '1';
+      doAction('gps', next, {keep, needReboot});
+    });
+  }
+  if (gpsChk) {
+    gpsChk.addEventListener('change', () => {
+      const wantBoot = gpsChk.checked;
+      const needReboot = wantBoot && gpsBtn && gpsBtn.dataset.gpsPort !== '1';
+      doAction('gps', wantBoot ? 'on' : 'off', {keep: true, needReboot});
+    });
+  }
+  $('last-upd').textContent = 'Last update: ' + new Date().toLocaleTimeString();
+}
+
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    const r = await fetch('/api/services', {cache: 'no-store'});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    render(await r.json());
+  } catch (e) {
+    $('hub-radio').textContent = 'hub offline';
+    $('hub-radio').className = 'pill bad';
+  } finally {
+    polling = false;
+  }
+}
+
+$('btn-refresh').addEventListener('click', poll);
+$('btn-stop-all').addEventListener('click', () => doAction('all', 'stop'));
+poll();
+setInterval(poll, 1500);
+</script>
+</body>
+</html>
