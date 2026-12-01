@@ -79,7 +79,7 @@ TARGETS = {
 }
 TX_AWARE_TARGETS = {'firmware', 'sdr', 'rootfs'}
 # Targets that build only on Linux: elsewhere they are a container's work.
-LINUX_ONLY = {'toolchain', 'linux', 'sdr', 'rootfs', 'loader', 'images', 'dumper', 'restorer', 'host'}
+LINUX_ONLY = {'toolchain', 'linux', 'sdr', 'rootfs', 'loader', 'images', 'dumper', 'restorer', 'host', 'sniffer', 'hub'}
 CLEAN = ('platform/build/buildroot', 'platform/build/linux', 'platform/build/loader', 'platform/build/dumper',
          'platform/build/restorer', 'platform/build/mkimage', 'platform/build/bootstrap', 'platform/build/images',
          'platform/build/rootfs-overlay', 'platform/build/logs', 'firmware/build', 'kernel/w1700k_sdr/build',
@@ -185,6 +185,8 @@ def mirror(source, target, skip=OUTPUT_DIRS):
             if (after is None or before.st_size != after.st_size or
                     abs(before.st_mtime - after.st_mtime) > 2 or
                     not filecmp.cmp(here, there, shallow=False)):
+                if there.is_symlink():
+                    there.unlink()
                 shutil.copyfile(here, there)
                 os.utime(there, (before.st_atime, before.st_mtime))
                 copied += 1

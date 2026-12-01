@@ -131,5 +131,5 @@ def laid_out_differently(names):
     durable storage in the wrong place, a kernel for its root, and a loader would write there."""
     return ("the unit's flash is not laid out as these images expect (" + ', '.join(names)
             + '): it was installed from another version. Install it again over the serial '
-            'console (init/install --force); init/README.md says what else an older '
+            'console (init/install --force); docs/platform-and-firmware.md says what else an older '
             'installation needs')

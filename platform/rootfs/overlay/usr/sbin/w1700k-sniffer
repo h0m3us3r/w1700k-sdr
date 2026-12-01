@@ -25,6 +25,7 @@ ESB=${W1700K_ESB:-/usr/sbin/w1700k-esb}
 DRONEID=${W1700K_DRONEID:-/usr/sbin/w1700k-droneid}
 SPECTRUM=${W1700K_SPECTRUM:-/usr/sbin/w1700k-spectrum}
 SDR=${W1700K_SDR:-/usr/sbin/w1700k-sdr}
+TX=${W1700K_TX:-/usr/sbin/w1700k-tx}
 GPS=${W1700K_GPS:-w1700k-gps}
 GPS_PORT=${W1700K_GPS_PORT:-/dev/ttyS2}
 HOLD=$RUN/hold
@@ -81,13 +82,14 @@ arguments() {
 running() { pidof "$DAEMON" > /dev/null 2>&1; }
 
 radio_busy_other() {
-	pidof w1700k-elrsd w1700k-esbd w1700k-droneidd w1700k-specd w1700k-sdrd mt7996-stream mt7996-download > /dev/null 2>&1 && return 0
+	pidof w1700k-elrsd w1700k-esbd w1700k-droneidd w1700k-specd w1700k-sdrd w1700k-txd mt7996-stream mt7996-download > /dev/null 2>&1 && return 0
 	if [ -r "$STATE" ]; then
 		grep -q '"session"[[:space:]]*:[[:space:]]*"elrs"' "$STATE" 2>/dev/null && return 0
 		grep -q '"session"[[:space:]]*:[[:space:]]*"esb"' "$STATE" 2>/dev/null && return 0
 		grep -q '"session"[[:space:]]*:[[:space:]]*"droneid"' "$STATE" 2>/dev/null && return 0
 		grep -q '"session"[[:space:]]*:[[:space:]]*"spectrum"' "$STATE" 2>/dev/null && return 0
 		grep -q '"session"[[:space:]]*:[[:space:]]*"sdr"' "$STATE" 2>/dev/null && return 0
+		grep -q '"session"[[:space:]]*:[[:space:]]*"tx"' "$STATE" 2>/dev/null && return 0
 	fi
 	return 1
 }
@@ -151,6 +153,9 @@ start() {
 	if [ -x "$SDR" ]; then
 		"$SDR" stop || die "could not stop $SDR"
 	fi
+	if [ -x "$TX" ]; then
+		"$TX" stop || die "could not stop $TX"
+	fi
 	mkdir -p "$RUN"
 	: > "$RUN/wanted"		# also where the configuration says not at boot
 	rm -f "$HOLD"
@@ -209,16 +214,20 @@ load() {
 	[ "$(wc -c < "$RUN/rom.bin")" -eq "$((ROM_SIZE))" ] || die "the radio's ROM was not read whole; nothing was downloaded"
 	rm -f "$RUN/rom.bin"
 	known=0
+	set -f
 	for digest in $ROM_SHA256; do
 		[ "$digest" = "$found" ] && known=1
 	done
+	set +f
 	[ "$known" = 1 ] || die "this radio's ROM ($found) is not one our firmware is written for; nothing was downloaded." \
 		"The host's w1700k can look into it (its unknown_rom setting)"
 
 	echo "$IMAGES" | while read -r role file digest flags; do
 		[ -n "$role" ] || continue
+		set -f
 		# shellcheck disable=SC2086  # flags are words
-		mt7996-download "$DEV" "$FW/$file" --i-understand $flags > /dev/null || { say "$role download failed"; exit 1; }
+		mt7996-download "$DEV" "$FW/$file" --i-understand $flags > /dev/null || { set +f; say "$role download failed"; exit 1; }
+		set +f
 	done || exit 1
 
 	# The unit's calibration data (the factory partition's EEPROM image), for the WM.

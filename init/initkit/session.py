@@ -66,7 +66,7 @@ def preflight(settings, network=True):
     if network:
         if local_interface(settings.host_ip) is None:
             problems.append(f'{settings.host_ip} is not configured on any interface '
-                            '(see init/README.md, "Host setup")')
+                            '(see docs/quickstart.md, "Host Network Setup")')
         ports = [('transfer', settings.transfer_port)]
         if settings.stock_transport == 'tftp':
             ports.insert(0, ('stock', settings.stock_port))

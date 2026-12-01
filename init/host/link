@@ -39,7 +39,7 @@
 # a host with every CPU busy both otherwise share their CPUs evenly with whatever
 # else runs: a 320 Msps stream lost 2.1 % of its slices in a minute like that,
 # 0.008 to 0.08 % with the service raised, and between none and 0.04 % in six
-# such minutes with both (host/stream/README.md has the runs).
+# such minutes with both (docs/host-tools.md has the runs).
 #
 # Given an MTU, the user who ran sudo is also given /dev/cpu_dma_latency, the file
 # through which the kernel is asked to keep the CPUs out of their deep idle states,
