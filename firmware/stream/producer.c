@@ -222,6 +222,11 @@ __attribute__((used)) void producer(uint32_t packing)
 				break;
 			}
 			mac_mon_step(&mm);
+			if (R32(MT7996_PROBE_RDD_ENABLE) || R32(MT7996_PROBE_RDD_STATE)) {
+				uint32_t fn = R32(MT7996_PROBE_RDD_STEP_FN);
+				if (fn)
+					((void (*)(int))(uintptr_t)fn)(ctl.active);
+			}
 		}
 		if (wm_mask) {
 			if ((int32_t)(wc - inval_at) >= (int32_t)INVAL_EVERY) {
@@ -258,6 +263,11 @@ __attribute__((used)) void producer(uint32_t packing)
 	}
 
 	mac_mon_stop(&mm);
+	{
+		uint32_t fn = R32(MT7996_PROBE_RDD_SETTLE_FN);
+		if (fn)
+			((void (*)(void))(uintptr_t)fn)();
+	}
 	ctl_settle(&ctl);	/* a transaction of a program that is not going to be resumed */
 
 	/* 3., 4. */

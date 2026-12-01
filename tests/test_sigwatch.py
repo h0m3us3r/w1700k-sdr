@@ -271,6 +271,7 @@ class SigWatchTest(unittest.TestCase):
                 '--listen', '127.0.0.1', '--port', str(http_port),
                 '--wifi-host', '127.0.0.1', '--wifi-port', str(wifi_port),
                 '--ble-dev', slave_path, '--ble-baud', '115200',
+                '--no-dfs',
                 '--rules', str(rules_file),
                 '--status', str(status_file),
             ],
@@ -396,7 +397,7 @@ class SigWatchTest(unittest.TestCase):
             [
                 str(SIGWATCH_BIN),
                 '--listen', '127.0.0.1', '--port', str(http_port),
-                '--no-wifi', '--ble-dev', slave_path, '--ble-baud', '115200',
+                '--no-wifi', '--no-dfs', '--ble-dev', slave_path, '--ble-baud', '115200',
                 '--rules', str(Path(td.name) / 'r.jsonl'),
                 '--status', str(Path(td.name) / 's.json'),
             ],
@@ -428,6 +429,146 @@ class SigWatchTest(unittest.TestCase):
         self.assertEqual(st['spam_suppressed'], 0, 'Normal nearby Apple devices must not trigger BLE spam')
         self.assertEqual(st['alerts'], 0)
         self.assertEqual(st['threat_level'], 'CLEAR')
+
+    def test_dfs_rdd_pulse_classification_and_api(self):
+        http_port = self._free_port()
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+
+        # Build hardware-format 16-byte RDD ring records (w0, w1, meta, seq) over a PTY
+        def dfs_rec(freq_mhz, rssi_dbm, ts_ticks_2m5, seq, width_raw=0, power_raw=0x78, test=False):
+            meta = (freq_mhz & 0xffff) | ((rssi_dbm & 0xff) << 16) | ((1 << 25) if freq_mhz >= 4000 else 0)
+            if test:
+                w0, w1 = 0xccccdddd, 0xaaaabbbb
+                meta |= (1 << 24)
+            else:
+                w0 = ((power_raw & 0xff) << 24) | 0x00000b98
+                w1 = ((ts_ticks_2m5 & 0x03ffffff) << 6) | (width_raw & 0x3f)
+            return struct.pack('<IIII', w0, w1, meta, seq)
+
+        master_fd, slave_fd = pty.openpty()
+        slave_path = os.ttyname(slave_fd)
+        self.addCleanup(lambda: os.close(master_fd))
+        self.addCleanup(lambda: os.close(slave_fd))
+
+        proc = subprocess.Popen(
+            [
+                str(SIGWATCH_BIN),
+                '--listen', '127.0.0.1', '--port', str(http_port),
+                '--no-wifi', '--no-ble',
+                '--dfs-dev', slave_path, '--dfs-freq', '5260', '--dfs-dwell', '500',
+                '--rules', str(Path(td.name) / 'r.jsonl'),
+                '--status', str(Path(td.name) / 's.json'),
+            ],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+
+        def cleanup_proc():
+            proc.terminate()
+            proc.wait(timeout=3)
+            proc.stdout.close()
+            proc.stderr.close()
+
+        self.addCleanup(cleanup_proc)
+
+        # Wait until HTTP & DFS ingest are live
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                code, raw = self._http(http_port, 'GET', '/api/status')
+                if code == 200 and json.loads(raw).get('dfs_connected'):
+                    break
+            except OSError:
+                pass
+            time.sleep(0.05)
+
+        # 1. Irregular ambient pulses must NOT false-trigger radar detection
+        t0 = 100000
+        ambient = b''.join([
+            dfs_rec(5260, -74, t0, 1),
+            dfs_rec(5260, -72, t0 + 5250, 2),      # +2100 us
+            dfs_rec(5260, -75, t0 + 29500, 3),     # +9700 us
+        ])
+        os.write(master_fd, ambient)
+        deadline = time.monotonic() + 3.0
+        st = None
+        while time.monotonic() < deadline:
+            _, raw = self._http(http_port, 'GET', '/api/status')
+            st = json.loads(raw)
+            if st['dfs_pulses'] >= 3:
+                break
+            time.sleep(0.05)
+        self.assertEqual(st['dfs_pulses'], 3)
+        self.assertEqual(st['dfs_radar_events'], 0, 'Irregular ambient pulses must not trigger radar')
+        self.assertEqual(st['alerts'], 0)
+
+        # 2. FCC Type 0 radar train: 6 pulses at 1428 us PRI (3570 ticks @ 2.5 MHz) on 5260 MHz (ch 52)
+        t_rad = t0 + 200000
+        radar = b''.join(dfs_rec(5260, -64, t_rad + i * 3570, 10 + i) for i in range(6))
+        os.write(master_fd, radar)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            _, raw = self._http(http_port, 'GET', '/api/status')
+            st = json.loads(raw)
+            if st['dfs_radar_events'] >= 1:
+                break
+            time.sleep(0.05)
+
+        self.assertGreaterEqual(st['dfs_pulses'], 9)
+        self.assertEqual(st['dfs_radar_events'], 1)
+        self.assertGreaterEqual(st['categories']['DFS_RADAR'], 1)
+        self.assertGreaterEqual(st['threat_score'], 4)
+
+        code, dfs_raw = self._http(http_port, 'GET', '/api/dfs')
+        self.assertEqual(code, 200)
+        dfs_doc = json.loads(dfs_raw)
+        radar_evs = [ev for ev in dfs_doc['events'] if ev['is_radar']]
+        self.assertTrue(radar_evs)
+        self.assertIn('FCC Type 0', radar_evs[0]['kind'])
+        self.assertAlmostEqual(radar_evs[0]['pri_us'], 1428, delta=15)
+        self.assertEqual(radar_evs[0]['channel'], 52)
+
+        # Sighting & alert exist for synthetic DFS channel MAC df:50:14:8c:00:34
+        _, sraw = self._http(http_port, 'GET', '/api/sightings?matches=1')
+        sights = {s['mac']: s for s in json.loads(sraw)['sightings']}
+        self.assertIn('df:50:14:8c:00:34', sights)
+        self.assertEqual(sights['df:50:14:8c:00:34']['category'], 'DFS_RADAR')
+        self.assertEqual(sights['df:50:14:8c:00:34']['radio'], 'DFS')
+
+        # 3. POST /api/dfs tune + invalid frequency validation + HW self-test pulse
+        code, _ = self._http(http_port, 'POST', '/api/dfs', json.dumps({'action': 'tune', 'freq_mhz': 9999}))
+        self.assertEqual(code, 400)
+        code, resp = self._http(http_port, 'POST', '/api/dfs', json.dumps({'action': 'tune', 'freq_mhz': 5500}))
+        self.assertEqual(code, 200, resp)
+        score_before_test = st['threat_score']
+        code, resp = self._http(http_port, 'POST', '/api/dfs', json.dumps({'action': 'test_pulse'}))
+        self.assertEqual(code, 200, resp)
+
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            _, raw = self._http(http_port, 'GET', '/api/status')
+            st2 = json.loads(raw)
+            if st2['dfs_test_pulses'] >= 1 and st2['dfs_freq_mhz'] == 5500:
+                break
+            time.sleep(0.05)
+        self.assertEqual(st2['dfs_freq_mhz'], 5500)
+        self.assertEqual(st2['dfs_target_freq_mhz'], 5500)
+        self.assertEqual(st2['dfs_test_pulses'], 1)
+        self.assertEqual(st2['threat_score'], score_before_test, 'HW test pulse must not increase threat score')
+
+        _, araw = self._http(http_port, 'GET', '/api/alerts')
+        alert_ids = {a['rule_id'] for a in json.loads(araw)['alerts']}
+        self.assertIn('dfs-radar-pri', alert_ids)
+        self.assertIn('dfs-hw-test', alert_ids)
+
+        # 4. Clear resets DFS counters and ring
+        code, _ = self._http(http_port, 'POST', '/api/clear', '{}')
+        self.assertEqual(code, 200)
+        _, raw_clr = self._http(http_port, 'GET', '/api/dfs')
+        clr = json.loads(raw_clr)
+        self.assertEqual(clr['pulses'], 0)
+        self.assertEqual(clr['radar_events'], 0)
+        self.assertEqual(clr['events'], [])
 
 
 if __name__ == '__main__':

@@ -67,7 +67,7 @@ ENTRY = container.FEATURE_ENCRYPT | container.FEATURE_ENTRY
 # The WM's two regions: ULM1 holds start.S (at the entry) and the main loop; CRAM the radio code
 # with its tables, data and zeroed BSS (in the image, so nothing clears it at start).
 WM_ULM1_SOURCES = ['wm/start.S', 'wm/wm.c']
-WM_CRAM_SOURCES = ['radio/stream_arm.c', 'radio/hal_wm.c', 'radio/radio.c', 'radio/patch_init.c', 'radio/rfinit.c', 'radio/bandinit.c', 'radio/dcoc.c', 'radio/capture.c', 'radio/chanset.c', 'radio/rfctl.c', 'radio/rfrun.c']
+WM_CRAM_SOURCES = ['radio/stream_arm.c', 'radio/hal_wm.c', 'radio/radio.c', 'radio/patch_init.c', 'radio/rfinit.c', 'radio/bandinit.c', 'radio/dcoc.c', 'radio/capture.c', 'radio/chanset.c', 'radio/rfctl.c', 'radio/rfrun.c', 'radio/rdd_mon.c']
 WM_LINKER_SCRIPT = (
     'SECTIONS {{\n'
     ' . = {ulm1:#x};\n'

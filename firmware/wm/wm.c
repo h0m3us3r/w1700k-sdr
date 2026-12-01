@@ -18,6 +18,7 @@
 #include "../radio/hal.h"
 #include "../radio/radio.h"
 #include "../radio/radio_cmd.h"
+#include "../radio/rdd_mon.h"
 #include "../radio/stream_arm.h"
 #include "../wa/wa.h"
 #include "wm.h"
@@ -191,6 +192,7 @@ void wm_main(void)
 	R32(MT7996_PROBE_OCC_SEQ) = 0;
 	for (uint32_t i = 0; i < MT7996_PROBE_MACMON_HDR_WORDS; i++)
 		R32(MT7996_PROBE_MACMON_BASE + 4u * i) = 0;
+	rdd_mon_init();
 	ST(WM_DENIED) = 0;
 	ST(WM_RADIO_STATE) = 0;
 	ST(WM_RADIO_ACK) = ST(WM_RADIO_REQ);
@@ -216,6 +218,7 @@ void wm_main(void)
 		if (!c.active)
 			tx_bridge_step();
 #endif
+		rdd_mon_step(c.active);
 		if (!(++n & 1023))
 			ST(WM_BEATS_AT) = n >> 10;
 		/* The ROM starts only us; the WA image is in its ILM (the ROM's download put it there). */
@@ -224,6 +227,7 @@ void wm_main(void)
 			ST(WM_WA_START) = WM_WA_STARTED;
 		}
 		if (!c.active && ST(WM_RADIO_REQ) != ST(WM_RADIO_ACK)) {
+			rdd_mon_settle();
 			radio_serve();
 			/* A stream's producer served the mailbox meanwhile. */
 			ctl_init(&c);

@@ -36,6 +36,10 @@ settings() {
 	ble_en=${SIGWATCH_BLE:-1}
 	ble_dev=${SIGWATCH_BLE_DEV:-/dev/ttyS1}
 	ble_baud=${SIGWATCH_BLE_BAUD:-115200}
+	dfs_en=${SIGWATCH_DFS:-1}
+	dfs_dev=${SIGWATCH_DFS_DEV:-/dev/w1700k-sdr}
+	dfs_freq=${SIGWATCH_DFS_FREQ:-0}
+	dfs_dwell=${SIGWATCH_DFS_DWELL:-500}
 	rules=${SIGWATCH_RULES:-/tmp/w1700k-sigwatch-rules.jsonl}
 }
 
@@ -52,6 +56,11 @@ arguments() {
 		printf '%s\n' --ble-dev "$ble_dev" --ble-baud "$ble_baud"
 	else
 		printf '%s\n' --no-ble
+	fi
+	if [ "$dfs_en" = 1 ]; then
+		printf '%s\n' --dfs-dev "$dfs_dev" --dfs-freq "$dfs_freq" --dfs-dwell "$dfs_dwell"
+	else
+		printf '%s\n' --no-dfs
 	fi
 	if [ -n "${SIGWATCH_EXTRA:-}" ]; then
 		set -f
