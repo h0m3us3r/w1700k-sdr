@@ -98,7 +98,15 @@ def hub():
     return [ROOT / 'services/hub/build/unit/w1700k-hubd', ROOT / 'services/hub/build/unit/w1700k-sdrd']
 
 
-STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'hub': hub}
+def sigwatch():
+    env = environment()
+    env['CROSS_COMPILE'] = cross()
+    if subprocess.run([sys.executable, str(ROOT / 'services/sigwatch/build.py'), 'unit'], env=env).returncode:
+        raise cbuild.BuildFailed('the sigwatch service did not build')
+    return ROOT / 'services/sigwatch/build/unit/w1700k-sigwatchd'
+
+
+STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'hub': hub}
 
 
 def main(argv=None):
