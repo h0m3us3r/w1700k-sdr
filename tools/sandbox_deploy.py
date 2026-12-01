@@ -27,6 +27,7 @@ Usage:
 """
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -74,12 +75,59 @@ TX_OVERLAY_CONFS = ('tx.conf',)
 TX_INITTAB_LINE = '::respawn:/usr/sbin/w1700k-tx run'
 
 
+def build_firmware():
+    out_dir = ROOT / 'firmware/build'
+    print('==> Building firmware (WM/DSP/WA/patch)...')
+    subprocess.check_call([sys.executable, str(ROOT / 'firmware/build.py'), '--out', str(out_dir)], cwd=str(ROOT))
+
+
+def pack_firmware(unit_dir):
+    fw_dir = ROOT / 'firmware/build'
+    meta_path = fw_dir / 'firmware.json'
+    if not meta_path.is_file():
+        return
+    described = json.loads(meta_path.read_text())
+    rom = described['rom']
+    dst_dir = unit_dir / 'usr/share/w1700k/firmware'
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for entry in described['containers']:
+        name = entry['file']
+        src = fw_dir / name
+        data = src.read_bytes()
+        if len(data) != entry['size'] or hashlib.sha256(data).hexdigest() != entry['sha256']:
+            raise SystemExit(f'SAFETY ABORT: {src} does not match firmware.json; re-run build firmware')
+        dst = dst_dir / name
+        dst.write_bytes(data)
+        dst.chmod(0o644)
+        lines.append(' '.join([entry['role'], name, entry['sha256'], *entry.get('flags', [])]))
+    manifest = (
+        '# Generated from firmware.json by tools/sandbox_deploy.py; read by w1700k-sniffer load.\n'
+        f'SCHEMA={described["schema"]}\n'
+        f'ROM_BASE={rom["base"]:#010x}\n'
+        f'ROM_SIZE={rom["size"]}\n'
+        f"ROM_SHA256='{' '.join(rom['sha256'])}'\n"
+        "IMAGES='" + '\n'.join(lines) + "'\n"
+    )
+    (dst_dir / 'manifest').write_text(manifest)
+    (dst_dir / 'manifest').chmod(0o644)
+    shutil.copy2(meta_path, dst_dir / 'firmware.json')
+    (dst_dir / 'firmware.json').chmod(0o644)
+
+
 def cmd_build(names, with_tx=False):
     active = SERVICES if with_tx else RX_SERVICES
-    targets = names or [k for k in active if (ROOT / active[k][0]).is_file()]
+    default_targets = (['firmware'] if (ROOT / 'firmware/build.py').is_file() else []) + [
+        k for k in active if (ROOT / active[k][0]).is_file()
+    ]
+    targets = names or default_targets
+    valid_choices = ['firmware', *SERVICES]
     for name in targets:
+        if name == 'firmware':
+            build_firmware()
+            continue
         if name not in SERVICES:
-            raise SystemExit(f'Unknown service "{name}". Choices: {", ".join(SERVICES)}')
+            raise SystemExit(f'Unknown target "{name}". Choices: {", ".join(valid_choices)}')
         if name in TX_SERVICES and not with_tx:
             raise SystemExit('Service "tx" requires --with-tx (default builds are receive-only).')
         script, bins = SERVICES[name]
@@ -102,6 +150,9 @@ def cmd_pack(scratch, with_tx=False):
     for req in (sq, unsq, unit_dir, prov / 'authorized_keys', prov / 'network.conf'):
         if not req.exists():
             raise SystemExit(f'Missing required sandbox asset: {req}')
+
+    # Copy built radio firmware set (if firmware/build/firmware.json exists)
+    pack_firmware(unit_dir)
 
     # Copy all built unit binaries that exist (respecting --with-tx / --without-tx)
     active = SERVICES if with_tx else RX_SERVICES
