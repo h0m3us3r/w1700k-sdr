@@ -7,6 +7,7 @@ All on-unit user-space services live under [`services/`](../services/) and share
 | **Control Hub** | [`services/hub/`](../services/hub/) | `w1700k-hubd` | `w1700k-hub` / `hub.conf` | `http://10.77.0.1/` (`:80`) | Enabled |
 | **Wideband SDR Stream** | [`services/hub/`](../services/hub/) | `w1700k-sdrd` | `w1700k-sdr` / `sdr.conf` | `UDP 10.77.0.10:7700` | On-demand |
 | **802.11 Wi-Fi Sniffer** | [`services/sniffer/`](../services/sniffer/) | `w1700k-sniffd` | `w1700k-sniffer` / `sniffer.conf` | `TCP@10.77.0.1:57012` | Enabled |
+| **GNSS / GPS Viewer** | [`services/gps/`](../services/gps/) | `w1700k-gpsd` | `w1700k-gpsview` / `gpsview.conf` | `http://10.77.0.1:57019/`, `TCP :57020`, `127.0.0.1:57021` | On-demand (independent of MT7996) |
 
 ---
 
@@ -84,3 +85,15 @@ kismet -c /tmp/w1700k.pcapng:type=pcapfile,name=w1700k --override wardrive
 ### Configuration (`/etc/w1700k/sniffer.conf`)
 
 Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`, `SNIFFER_HEADER=ppi`, `SNIFFER_FRAMES=mgmt`, `SNIFFER_RATE=160` (`80` or `40` Msps reduces CPU load for fewer channels), `SNIFFER_LO=2442e6`, `SNIFFER_CHANNELS=1-13`, `SNIFFER_GAIN=auto`, `SNIFFER_NOISE_DBM=-95`, `SNIFFER_WORKERS=2`, `SNIFFER_PUMP_CPU=1`, `SNIFFER_BEACON_DEDUP_MS=250`, `SNIFFER_TRIBAND=1`, `SNIFFER_MAC_DWELL_MS=110`, `SNIFFER_GPS=1`, `SNIFFER_GPS_CLOCK=1`, `SNIFFER_GPS_BAUD=921600`, `SNIFFER_BAD_FCS=0`, `SNIFFER_PHY_RECORDS=1`, `SNIFFER_EXTRA=""`.
+
+---
+
+## 4. GNSS / GPS Viewer — WAAS, RTK & RF Jamming (`services/gps/`)
+
+![GNSS / GPS Viewer dashboard](images/ui-gps.png)
+
+`w1700k-gpsd` (`w1700k-gpsview`, `GPSVIEW_ENABLE=0` at boot) connects to the onboard **Airoha AG3352Q** multi-constellation GNSS receiver (`/dev/ttyS2`, 921600 baud) without ever touching `/dev/w1700k-sdr`, so it can run alongside any radio service. It serves a live GNSS Web SPA on `http://10.77.0.1:57019/`, a raw TCP NMEA + binary RTCM3 stream on `TCP :57020`, and a clean local-only NMEA mirror on `127.0.0.1:57021` that `services/common/src/gps.c` automatically connects to.
+
+- **Volatile Operating Modes (never writes flash):** `waas`, `standard`, `rtk_msm4`, `rtk_msm7`, `rtk_base` (with `.rtcm3` capture download at `/api/rtcm/download`).
+- **RF Interference & L1 Jamming Monitor:** 1 Hz L1 AGC gain telemetry (`$PAIR357,1`), live 12-tone Active Interference Cancellation (`$PAIR074`/`$PAIR075`), and on-demand 10-sweep 200-bin L1 Jamming Spectrum Scanner (`$PAIR392`).
+- **Full hardware & `$PAIR` reference:** see [ag3352.md](ag3352.md) and [ble-zigbee-and-gps.md](ble-zigbee-and-gps.md).
