@@ -86,7 +86,8 @@ TARGETS = {
 }
 TX_AWARE_TARGETS = {'firmware', 'sdr', 'rootfs'}
 # Targets that build only on Linux: elsewhere they are a container's work.
-LINUX_ONLY = {'toolchain', 'linux', 'sdr', 'rootfs', 'loader', 'images', 'dumper', 'restorer', 'host', 'sniffer', 'sigwatch', 'hub'}
+LINUX_ONLY = {'toolchain', 'linux', 'sdr', 'rootfs', 'loader', 'images', 'dumper', 'restorer', 'host',
+              'sniffer', 'sigwatch', 'gps', 'elrs', 'esb', 'droneid', 'spectrum', 'hub', 'tx'}
 CLEAN = ('platform/build/buildroot', 'platform/build/linux', 'platform/build/loader', 'platform/build/dumper',
          'platform/build/restorer', 'platform/build/mkimage', 'platform/build/bootstrap', 'platform/build/images',
          'platform/build/rootfs-overlay', 'platform/build/logs', 'firmware/build', 'kernel/w1700k_sdr/build',

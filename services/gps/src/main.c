@@ -537,7 +537,8 @@ static void broadcast_fds(int *fds, int max_n, const void *buf, size_t len)
 			continue;
 		ssize_t n = send(fds[i], buf, len, MSG_NOSIGNAL | MSG_DONTWAIT);
 
-		if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+		if ((n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) ||
+		    (n >= 0 && (size_t)n != len)) {
 			close(fds[i]);
 			fds[i] = -1;
 		}
@@ -570,7 +571,8 @@ static void on_rtcm_frame(void *ctx, const uint8_t *frame, size_t len)
 			continue;
 		ssize_t w = send(c->fd, frame, len, MSG_NOSIGNAL | MSG_DONTWAIT);
 
-		if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+		if ((w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) ||
+		    (w >= 0 && (size_t)w != len))
 			close_http_client(c);
 	}
 }
@@ -1006,7 +1008,7 @@ static void set_http_resp(struct http_client *c, int code, const char *status,
 			    "Access-Control-Allow-Origin: *\r\n"
 			    "Connection: close\r\n\r\n",
 			    code, status, ctype, blen);
-	if (hlen <= 0) {
+	if (hlen <= 0 || (size_t)hlen >= sizeof(hdr)) {
 		close_http_client(c);
 		return;
 	}
@@ -1055,6 +1057,8 @@ static void handle_http_request(struct gpsd_app *app, struct http_client *c, uin
 			c->resp_len = strlen(copy);
 			c->resp_sent = 0;
 			c->owns_resp = 1;
+		} else {
+			close_http_client(c);
 		}
 		return;
 	}
@@ -1270,7 +1274,8 @@ static void push_sse_all(struct gpsd_app *app, uint64_t now)
 			continue;
 		ssize_t w = send(c->fd, frame, flen, MSG_NOSIGNAL | MSG_DONTWAIT);
 
-		if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+		if ((w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) ||
+		    (w >= 0 && (size_t)w != flen))
 			close_http_client(c);
 	}
 	free(frame);
@@ -1369,19 +1374,20 @@ int main(int argc, char **argv)
 	signal(SIGPIPE, SIG_IGN);
 
 	app->http_listen_fd = tcp_listen(app->listen_ip, app->http_port, &app->bound_http_port);
-	if (app->http_listen_fd < 0) {
+	if (app->http_listen_fd < 0 && errno != EADDRNOTAVAIL) {
 		fprintf(stderr, "w1700k-gpsd: cannot bind HTTP %s:%d: %s\n",
 			app->listen_ip, app->http_port, strerror(errno));
 		free(app->json_buf);
 		free(app);
 		return 1;
 	}
+	uint64_t last_bind_ms = now_ms();
 	if (app->raw_port > 0)
 		app->raw_listen_fd = tcp_listen(app->listen_ip, app->raw_port, NULL);
 	if (app->nmea_port > 0)
 		app->nmea_listen_fd = tcp_listen("127.0.0.1", app->nmea_port, NULL);
 
-	if (app->port_file[0]) {
+	if (app->http_listen_fd >= 0 && app->port_file[0]) {
 		char pbuf[32];
 
 		snprintf(pbuf, sizeof(pbuf), "%d\n", app->bound_http_port);
@@ -1394,6 +1400,26 @@ int main(int argc, char **argv)
 	while (!g_stop) {
 		uint64_t now = now_ms();
 
+		if (now - last_bind_ms >= 1000u) {
+			last_bind_ms = now;
+			if (app->http_listen_fd < 0) {
+				app->http_listen_fd = tcp_listen(app->listen_ip, app->http_port, &app->bound_http_port);
+				if (app->http_listen_fd >= 0 && app->port_file[0]) {
+					char pbuf[32];
+					snprintf(pbuf, sizeof(pbuf), "%d\n", app->bound_http_port);
+					write_file_atomic(app->port_file, pbuf);
+				}
+			}
+			if (app->raw_port > 0 && app->raw_listen_fd < 0)
+				app->raw_listen_fd = tcp_listen(app->listen_ip, app->raw_port, NULL);
+			if (app->nmea_port > 0 && app->nmea_listen_fd < 0)
+				app->nmea_listen_fd = tcp_listen("127.0.0.1", app->nmea_port, NULL);
+		}
+		for (int i = 0; i < MAX_HTTP_CLIENTS; i++) {
+			if (app->http[i].fd >= 0 && !app->http[i].is_sse && !app->http[i].is_rtcm_dl &&
+			    now - app->http[i].last_ms > 5000u)
+				close_http_client(&app->http[i]);
+		}
 		try_open_uart(app, now);
 		pair_queue_tick(app, now);
 
