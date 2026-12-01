@@ -171,6 +171,8 @@ def mirror(source, target, skip=OUTPUT_DIRS):
             if (after is None or before.st_size != after.st_size or
                     abs(before.st_mtime - after.st_mtime) > 2 or
                     not filecmp.cmp(here, there, shallow=False)):
+                if there.is_symlink():
+                    there.unlink()
                 shutil.copyfile(here, there)
                 os.utime(there, (before.st_atime, before.st_mtime))
                 copied += 1
