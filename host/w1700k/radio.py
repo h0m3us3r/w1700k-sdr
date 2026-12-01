@@ -21,7 +21,9 @@ SNIFFER = '/usr/sbin/w1700k-sniffer'   # the unit's own receiver of the radio, i
 ELRS = '/usr/sbin/w1700k-elrs'         # the unit's ExpressLRS sniffer, mutually exclusive with sniffer
 ESB = '/usr/sbin/w1700k-esb'           # the unit's nRF24/ESB sniffer, mutually exclusive with sniffer
 DRONEID = '/usr/sbin/w1700k-droneid'   # the unit's DJI DroneID tracker, mutually exclusive with sniffer
+SPECTRUM = '/usr/sbin/w1700k-spectrum' # the unit's on-unit spectrum analyzer, if active
 SDR = '/usr/sbin/w1700k-sdr'           # the unit's hub-launched wideband SDR stream, if active
+TX = '/usr/sbin/w1700k-tx'             # the unit's opt-in TX SDR daemon, if active
 
 RF_BAND = {0: '2g', 1: '5g', 2: '6g'}
 RF_BAND_CODE = {'2g': 0, '5g': 1, '6g': 2}
@@ -194,7 +196,7 @@ class Radio:
     def replace_module(self, module):
         """A fresh driver. The unit's own 802.11 sniffer, if it runs, is stopped first and stays
         stopped until the unit boots again or `w1700k-sniffer start` (the radio is one receiver;
-        sniffer/README.md). Any stream is stopped (its pump writes the stop word) and any control
+        docs/services.md). Any stream is stopped (its pump writes the stop word) and any control
         session closed, since both hold the device; RESET_MT quiesces DMA before the old module
         may go; then insmod. The status LED's program (w1700k-led) opens the device only for the
         instant of each change of the LED, so an rmmod that meets it is tried again."""
@@ -204,7 +206,9 @@ class Radio:
                   f'if [ -x {ELRS} ]; then {ELRS} stop; fi\n'
                   f'if [ -x {ESB} ]; then {ESB} stop; fi\n'
                   f'if [ -x {DRONEID} ]; then {DRONEID} stop; fi\n'
+                  f'if [ -x {SPECTRUM} ]; then {SPECTRUM} stop; fi\n'
                   f'if [ -x {SDR} ]; then {SDR} stop; fi\n'
+                  f'if [ -x {TX} ]; then {TX} stop; fi\n'
                   f'n=0\n'
                   f'while pids=$(pidof mt7996-stream 2>/dev/null); do\n'
                   f'  [ $n -lt 10 ] || {{ echo "a running stream did not stop" >&2; exit 1; }}\n'
