@@ -90,7 +90,15 @@ def sniffer():
     return ROOT / 'services/sniffer/build/unit/w1700k-sniffd'
 
 
-STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer}
+def hub():
+    env = environment()
+    env['CROSS_COMPILE'] = cross()
+    if subprocess.run([sys.executable, str(ROOT / 'services/hub/build.py'), 'unit'], env=env).returncode:
+        raise cbuild.BuildFailed('the hub did not build')
+    return [ROOT / 'services/hub/build/unit/w1700k-hubd', ROOT / 'services/hub/build/unit/w1700k-sdrd']
+
+
+STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'hub': hub}
 
 
 def main(argv=None):
