@@ -25,7 +25,8 @@ extern const size_t spec_web_index_html_len;
 
 #define HTTP_MAX_CLIENTS   16
 #define HTTP_REQ_MAX       4096
-#define HTTP_SSE_BUF_CAP   32768
+#define HTTP_SSE_BUF_CAP   65536
+#define HTTP_FRAME_MSG_CAP 8192
 #define HTTP_JSON_BUF_CAP  16384
 #define HTTP_PING_MS       15000
 
@@ -53,6 +54,7 @@ struct spec_http {
 	pthread_mutex_t lock;
 	struct http_client cli[HTTP_MAX_CLIENTS];
 	int sse_count;
+	char *frame_buf;
 };
 
 static uint64_t mono_ms(void)
@@ -105,6 +107,9 @@ struct spec_http *spec_http_new(const char *listen_ip, int port,
 	pthread_mutex_init(&s->lock, NULL);
 	for (int i = 0; i < HTTP_MAX_CLIENTS; i++)
 		s->cli[i].fd = -1;
+	s->frame_buf = malloc(HTTP_FRAME_MSG_CAP);
+	if (!s->frame_buf)
+		goto fail;
 	if (pipe(s->wake_pipe) == 0) {
 		set_nonblock(s->wake_pipe[0]);
 		set_nonblock(s->wake_pipe[1]);
@@ -163,6 +168,7 @@ void spec_http_free(struct spec_http *s)
 	if (s->wake_pipe[1] >= 0)
 		close(s->wake_pipe[1]);
 	pthread_mutex_destroy(&s->lock);
+	free(s->frame_buf);
 	free(s);
 }
 
@@ -224,33 +230,44 @@ static void sse_append_locked(struct http_client *c, const char *data, size_t le
 
 void spec_http_broadcast_frame(struct spec_http *s, const struct spec_frame *f)
 {
-	if (!s || !f || spec_http_client_count(s) == 0)
+	if (!s || !f || !s->frame_buf || spec_http_client_count(s) == 0)
 		return;
-	char msg[4096];
-	int pos = snprintf(msg, sizeof(msg),
-			   "event: frame\ndata: {\"band\":%u,\"seq\":%llu,\"ts_ms\":%llu,"
-			   "\"start_mhz\":%.2f,\"stop_mhz\":%.2f,\"bins\":%u,"
-			   "\"min_db\":%.1f,\"step_db\":%.1f,"
-			   "\"peak_db\":%.1f,\"floor_db\":%.1f,\"occ_pct\":%.1f,\"sweep_ms\":%.1f,\"q\":[",
-			   f->band, (unsigned long long)f->seq, (unsigned long long)f->ts_ms,
-			   f->start_mhz, f->stop_mhz, f->bins,
-			   (double)SPEC_MIN_DB, (double)SPEC_STEP_DB,
-			   (double)f->peak_db, (double)f->floor_db, (double)f->occ_pct, (double)f->sweep_ms);
+	char *msg = s->frame_buf;
+	int hlen = snprintf(msg, HTTP_FRAME_MSG_CAP,
+			    "event: frame\ndata: {\"band\":%u,\"seq\":%llu,\"ts_ms\":%llu,"
+			    "\"start_mhz\":%.2f,\"stop_mhz\":%.2f,\"bins\":%u,\"fft_n\":%u,\"perf\":%d,"
+			    "\"min_db\":%.1f,\"step_db\":%.1f,"
+			    "\"peak_db\":%.1f,\"floor_db\":%.1f,\"occ_pct\":%.1f,\"sweep_ms\":%.1f,\"q\":[",
+			    f->band, (unsigned long long)f->seq, (unsigned long long)f->ts_ms,
+			    f->start_mhz, f->stop_mhz, f->bins, f->fft_n, f->perf,
+			    (double)SPEC_MIN_DB, (double)SPEC_STEP_DB,
+			    (double)f->peak_db, (double)f->floor_db, (double)f->occ_pct, (double)f->sweep_ms);
 
-	if (pos < 0 || (size_t)pos >= sizeof(msg) - 32)
+	if (hlen < 0 || (size_t)hlen >= HTTP_FRAME_MSG_CAP - 32)
 		return;
-	for (uint32_t i = 0; i < f->bins && (size_t)pos < sizeof(msg) - 16; i++) {
-		int n = snprintf(msg + pos, sizeof(msg) - (size_t)pos, "%s%u", i ? "," : "", f->q[i]);
+	size_t pos = (size_t)hlen;
 
-		if (n <= 0)
-			break;
-		pos += n;
+	for (uint32_t i = 0; i < f->bins && pos + 8 < HTTP_FRAME_MSG_CAP; i++) {
+		if (i)
+			msg[pos++] = ',';
+		unsigned int q = f->q[i];
+
+		if (q >= 100u) {
+			msg[pos++] = (char)('0' + q / 100u);
+			q %= 100u;
+			msg[pos++] = (char)('0' + q / 10u);
+			msg[pos++] = (char)('0' + q % 10u);
+		} else if (q >= 10u) {
+			msg[pos++] = (char)('0' + q / 10u);
+			msg[pos++] = (char)('0' + q % 10u);
+		} else {
+			msg[pos++] = (char)('0' + q);
+		}
 	}
-	int tail = snprintf(msg + pos, sizeof(msg) - (size_t)pos, "]}\n\n");
-
-	if (tail <= 0 || (size_t)(pos + tail) >= sizeof(msg))
+	if (pos + 5 >= HTTP_FRAME_MSG_CAP)
 		return;
-	size_t total = (size_t)(pos + tail);
+	memcpy(msg + pos, "]}\n\n", 4);
+	size_t total = pos + 4;
 	uint64_t now = mono_ms();
 
 	pthread_mutex_lock(&s->lock);

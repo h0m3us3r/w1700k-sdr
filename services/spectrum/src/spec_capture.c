@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: MIT
 /*
  * Isolated spectrum capture backend:
- *   1. Hardware mode: locked-WM one-shot ICAP0 SYSRAM window capture (0x00464000),
- *      permitted by firmware/stream/guard.h with zero firmware or kernel edits and
- *      zero WFDMA / busy-polling CPU overhead on the AN7581 ARM cores.
- *   2. Demo mode (--demo): generates realistic synthetic 2.4 / 5 / 6 GHz IQ signals
- *      for host unit tests, offline UI development, and zero-PII screenshots.
+ *   1. Hardware mode: locked-WM one-shot ICAP0 SYSRAM window capture
+ *      (0x00464000..0x00464fff + 0x00466000..0x00466fff = 2048 path-0 samples
+ *      per trigger, repeated back-to-back without retune for up to 8192 samples),
+ *      permitted by firmware/stream/guard.h with zero firmware or kernel edits.
+ *   2. Demo mode (--demo): fast phasor-recurrence synthetic 2.4 / 5 / 6 GHz IQ
+ *      generator for host unit tests, offline UI development, and zero-PII screenshots.
  */
 #define _GNU_SOURCE
 #include <math.h>
+#include <sched.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "hw/mt7996/cap_route.h"
@@ -26,6 +29,14 @@
 
 #define CTL_IOCTL_WORDS 64u
 #define CTL_STATE_WORDS 12u
+
+static uint64_t cap_mono_us(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+}
 
 static int ctl_wr(const struct radio_io *io, const uint32_t *addr, const uint32_t *val, unsigned int n)
 {
@@ -51,9 +62,9 @@ static int ctl_rd(const struct radio_io *io, uint32_t addr, uint32_t *out, unsig
 	return 0;
 }
 
-/* Fast CTL program executor using sub-millisecond sleep (usleep 150 us) instead of 2 ms nap,
- * supporting CLEANUP jump targets so ICAP0 and the SYSRAM window grant are always released. */
-static int ctl_exec(const struct radio_io *io, const uint32_t (*ops)[4], unsigned int n,
+/* Fast CTL program executor supporting adaptive poll_us (150 us Eco down to 0 us
+ * sched_yield in Max mode) and CLEANUP jump targets so ICAP0 + SYSRAM grant always release. */
+static int ctl_exec(const struct radio_io *io, uint32_t poll_us, const uint32_t (*ops)[4], unsigned int n,
 		    uint32_t cleanup, uint32_t *res, unsigned int n_res, char *err, size_t err_cap)
 {
 	uint32_t st[CTL_STATE_WORDS];
@@ -95,7 +106,9 @@ static int ctl_exec(const struct radio_io *io, const uint32_t (*ops)[4], unsigne
 		snprintf(err, err_cap, "ctl_exec: post req failed");
 		return -1;
 	}
-	for (int waited_us = 0; waited_us < 500000; waited_us += 150) {
+	uint64_t deadline = cap_mono_us() + 500000ull;
+
+	for (;;) {
 		if (ctl_rd(io, MT7996_PROBE_CTL_REQ, st, 4)) {
 			snprintf(err, err_cap, "ctl_exec: poll mailbox failed");
 			return -1;
@@ -116,7 +129,12 @@ static int ctl_exec(const struct radio_io *io, const uint32_t (*ops)[4], unsigne
 			}
 			return 0;
 		}
-		usleep(150);
+		if (cap_mono_us() >= deadline)
+			break;
+		if (poll_us > 0u)
+			usleep(poll_us);
+		else
+			sched_yield();
 	}
 	snprintf(err, err_cap, "ctl_exec: timeout waiting for ack %u", req);
 	return -1;
@@ -132,6 +150,8 @@ void spec_capture_init(struct spec_capture *cap, const struct radio_io *io, int 
 	cap->cur_gain.agc = 1;
 	cap->cur_gain.lna = 4;
 	cap->cur_gain.lpf = 9;
+	cap->poll_us = 150u;
+	cap->settle_us = 400u;
 }
 
 int spec_capture_set_gain(struct spec_capture *cap, struct spec_gain gain, char *err, size_t err_cap)
@@ -186,6 +206,11 @@ struct demo_sig {
 	int duty_phase;
 };
 
+struct demo_tone {
+	float pr, pi;     /* current complex phasor */
+	float dr, di;     /* per-sample rotation step */
+};
+
 static void gen_demo_iq(struct spec_capture *cap, uint32_t band, uint64_t lo_hz, double fs_hz,
 			uint32_t n_words, uint32_t *out_words)
 {
@@ -220,38 +245,55 @@ static void gen_demo_iq(struct spec_capture *cap, uint32_t band, uint64_t lo_hz,
 								   (float)(cap->cur_gain.lpf - 9) * 1.8f) / 20.0f);
 	float noise_sigma = 14.0f * gain_scale;
 	uint64_t tick = cap->demo_tick++;
-
-	/* Add a hopping narrowband signal in 2.4 GHz so the waterfall shows dynamic FHSS motion. */
 	double hop_mhz = 2404.0 + (double)((tick * 13u) % 74u);
+
+	/* Precompute active tone phasors once per step (complex rotation avoids cos/sin per sample). */
+	struct demo_tone tones[64];
+	size_t ntones = 0;
+
+	for (size_t s = 0; s < nsigs; s++) {
+		if (sigs[s].duty_mod && ((int)(tick % (uint64_t)sigs[s].duty_mod) != sigs[s].duty_phase))
+			continue;
+		double off = sigs[s].center_mhz - lo_mhz;
+
+		if (fabs(off) > 0.48 * fs_mhz)
+			continue;
+		float a = sigs[s].amp * gain_scale * 0.34f;
+
+		for (int c = -4; c <= 4 && ntones < 63; c++) {
+			double fc = off + ((double)c / 9.0) * sigs[s].bw_mhz;
+			double w = 2.0 * M_PI * (fc / fs_mhz);
+			double p0 = (double)((s * 7u + (size_t)(c + 5) * 19u + tick) & 255u) * 0.02454;
+
+			tones[ntones].pr = a * (float)cos(p0);
+			tones[ntones].pi = a * (float)sin(p0);
+			tones[ntones].dr = (float)cos(w);
+			tones[ntones].di = (float)sin(w);
+			ntones++;
+		}
+	}
+	if (band == 0 && fabs(hop_mhz - lo_mhz) < 0.48 * fs_mhz && ntones < 64) {
+		double w = 2.0 * M_PI * ((hop_mhz - lo_mhz) / fs_mhz);
+		float a = 480.0f * gain_scale;
+
+		tones[ntones].pr = a;
+		tones[ntones].pi = 0.0f;
+		tones[ntones].dr = (float)cos(w);
+		tones[ntones].di = (float)sin(w);
+		ntones++;
+	}
 
 	for (uint32_t n = 0; n < n_words; n++) {
 		float re = rand_gauss(&cap->rng_state) * noise_sigma;
 		float im = rand_gauss(&cap->rng_state) * noise_sigma;
 
-		for (size_t s = 0; s < nsigs; s++) {
-			if (sigs[s].duty_mod && ((int)(tick % (uint64_t)sigs[s].duty_mod) != sigs[s].duty_phase))
-				continue;
-			double off = sigs[s].center_mhz - lo_mhz;
+		for (size_t t = 0; t < ntones; t++) {
+			float pr = tones[t].pr, pi = tones[t].pi;
 
-			if (fabs(off) > 0.48 * fs_mhz)
-				continue;
-			/* Multi-carrier OFDM-like comb of 9 tones across bw_mhz. */
-			float a = sigs[s].amp * gain_scale * 0.34f;
-			for (int c = -4; c <= 4; c++) {
-				double fc = off + ((double)c / 9.0) * sigs[s].bw_mhz;
-				double ph = 2.0 * M_PI * (fc / fs_mhz) * (double)n +
-					    (double)((s * 7u + (size_t)(c + 5) * 19u + tick) & 255u) * 0.02454;
-
-				re += a * (float)cos(ph);
-				im += a * (float)sin(ph);
-			}
-		}
-		if (band == 0 && fabs(hop_mhz - lo_mhz) < 0.48 * fs_mhz) {
-			double ph = 2.0 * M_PI * ((hop_mhz - lo_mhz) / fs_mhz) * (double)n;
-			float a = 480.0f * gain_scale;
-
-			re += a * (float)cos(ph);
-			im += a * (float)sin(ph);
+			re += pr;
+			im += pi;
+			tones[t].pr = pr * tones[t].dr - pi * tones[t].di;
+			tones[t].pi = pr * tones[t].di + pi * tones[t].dr;
 		}
 		int ii = (int)lrintf(re);
 		int qq = (int)lrintf(im);
@@ -262,6 +304,132 @@ static void gen_demo_iq(struct spec_capture *cap, uint32_t band, uint64_t lo_hz,
 		else if (qq < MT7996_IQ_MIN) qq = MT7996_IQ_MIN;
 		out_words[n] = MT7996_IQ_WORD(ii, qq);
 	}
+}
+
+/* Capture up to SPEC_WIN_SAMPLES (2048) contiguous path-0 samples from one ICAP0 trigger:
+ *   samples 0..1023    -> 0x00464000..0x00464ffc (beats 0..511 low half)
+ *   samples 1024..2047 -> 0x00466000..0x00466ffc (beats 512..1023 low half). */
+static int capture_one_window(struct spec_capture *cap, uint32_t n_words, uint32_t *out_words,
+			      char *err, size_t err_cap)
+{
+	const uint32_t poll_op = MT7996_PROBE_CTL_OP_POLL | (2000u << 12); /* 2000 us timeout */
+	const uint32_t ops[16][4] = {
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR0(0),          MT7996_ICAP_CR0_HELD,          0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR0(0),          MT7996_ICAP_CR0_IDLE,          0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_CAP_ROUTE_GRANT_B,    MT7996_CAP_ROUTE_GRANT_B_ALL,  0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_CAP_ROUTE_OWNER,      0u,                            0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_CAP_ROUTE_WINDOW,     MT7996_CAP_ROUTE_WINDOW_UPPER, 0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_CAP_ROUTE_WPATH,      MT7996_CAP_ROUTE_WPATH_ICAP0,  0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_CAP_ROUTE_WPATH2,     0u,                            0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR2(0),          MT7996_ICAP_WINDOW_START,      0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR3(0),          MT7996_ICAP_WINDOW_END,        0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR5(0),          1024u,                         0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR10(0),         0u,                            0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR0(0),          MT7996_ICAP_CR0_ARM,           0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR0(0),          MT7996_ICAP_CR0_TRIGGER,       0 },
+		{ poll_op,                 MT7996_ICAP_CR0(0),          MT7996_ICAP_CR0_CAPTURE,       0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR0(0),          MT7996_ICAP_CR0_IDLE,          0 },
+		{ MT7996_PROBE_CTL_OP_W32, MT7996_CAP_ROUTE_GRANT_B,    0u,                            0 },
+	};
+	const uint32_t cleanup = (2u << 16) | 14u;
+
+	if (ctl_exec(cap->io, cap->poll_us, ops, 16, cleanup, NULL, 0, err, err_cap) < 0)
+		return -1;
+
+	/* Fast SYSRAM window readback: OP_R32 only uses op[0] (opcode) and op[1] (address).
+	 * Program op[0]=OP_R32 once on chunk 0, then update only op[1] (2 ioctls/128 words
+	 * instead of 8) and reuse COUNT/CLEANUP across identical-size chunks. */
+	uint32_t st[4];
+
+	if (ctl_rd(cap->io, MT7996_PROBE_CTL_REQ, st, 2)) {
+		snprintf(err, err_cap, "win_rd: read mailbox state failed");
+		return -1;
+	}
+	if (st[0] != st[1]) {
+		snprintf(err, err_cap, "win_rd: mailbox busy (%u != %u)", st[0], st[1]);
+		return -1;
+	}
+	uint32_t req = st[0];
+	uint32_t prev_chunk = 0;
+	uint32_t waddr[2 * MT7996_PROBE_CTL_MAX];
+	uint32_t wval[2 * MT7996_PROBE_CTL_MAX];
+
+	for (uint32_t off = 0; off < n_words; off += MT7996_PROBE_CTL_MAX) {
+		uint32_t chunk = (n_words - off < MT7996_PROBE_CTL_MAX) ? (n_words - off) : MT7996_PROBE_CTL_MAX;
+		unsigned int nw = 0;
+
+		if (off == 0u) {
+			for (uint32_t k = 0; k < chunk; k++) {
+				uint32_t idx = off + k;
+				uint32_t page_ofs = (idx & 1024u) ? 0x2000u : 0u;
+
+				waddr[nw] = MT7996_PROBE_CTL_OP(k);
+				wval[nw++] = MT7996_PROBE_CTL_OP_R32;
+				waddr[nw] = MT7996_PROBE_CTL_OP(k) + 4u;
+				wval[nw++] = MT7996_IQ_WIN_BASE + page_ofs + 4u * (idx & 1023u);
+			}
+		} else {
+			for (uint32_t k = 0; k < chunk; k++) {
+				uint32_t idx = off + k;
+				uint32_t page_ofs = (idx & 1024u) ? 0x2000u : 0u;
+
+				waddr[nw] = MT7996_PROBE_CTL_OP(k) + 4u;
+				wval[nw++] = MT7996_IQ_WIN_BASE + page_ofs + 4u * (idx & 1023u);
+			}
+		}
+		if (ctl_wr(cap->io, waddr, wval, nw)) {
+			snprintf(err, err_cap, "win_rd: write ops failed");
+			return -1;
+		}
+		req = (req + 1u) ? (req + 1u) : 1u;
+		uint32_t ta[3], tv[3];
+		unsigned int nt = 0;
+
+		if (chunk != prev_chunk) {
+			ta[nt] = MT7996_PROBE_CTL_COUNT;
+			tv[nt++] = chunk;
+			if (prev_chunk == 0u) {
+				ta[nt] = MT7996_PROBE_CTL_CLEANUP;
+				tv[nt++] = 0u;
+			}
+			prev_chunk = chunk;
+		}
+		ta[nt] = MT7996_PROBE_CTL_REQ;
+		tv[nt++] = req;
+		if (ctl_wr(cap->io, ta, tv, nt)) {
+			snprintf(err, err_cap, "win_rd: post req failed");
+			return -1;
+		}
+		uint64_t deadline = cap_mono_us() + 500000ull;
+
+		for (;;) {
+			if (ctl_rd(cap->io, MT7996_PROBE_CTL_REQ, st, 4)) {
+				snprintf(err, err_cap, "win_rd: poll mailbox failed");
+				return -1;
+			}
+			if (st[1] == req) {
+				if (st[2]) {
+					snprintf(err, err_cap, "win_rd: op %u failed (code %u)",
+						 st[2] >> 8, st[2] & 0xffu);
+					return -1;
+				}
+				break;
+			}
+			if (cap_mono_us() >= deadline) {
+				snprintf(err, err_cap, "win_rd: timeout waiting for ack %u", req);
+				return -1;
+			}
+			if (cap->poll_us > 0u)
+				usleep(cap->poll_us);
+			else
+				sched_yield();
+		}
+		if (ctl_rd(cap->io, MT7996_PROBE_CTL_RES(0), out_words + off, chunk)) {
+			snprintf(err, err_cap, "win_rd: read results failed");
+			return -1;
+		}
+	}
+	return 0;
 }
 
 int spec_capture_step(struct spec_capture *cap, uint32_t band, uint64_t lo_hz, double fs_hz,
@@ -299,49 +467,15 @@ int spec_capture_step(struct spec_capture *cap, uint32_t band, uint64_t lo_hz, d
 		}
 		cap->cur_lo[band] = lo_hz;
 		cap->retunes++;
-		usleep(400); /* analog filter + AGC settle */
+		if (cap->settle_us > 0u)
+			usleep(cap->settle_us);
 	}
 
-	/* 3. One-shot ICAP0 SYSRAM window capture (exact tools/dsp/capture.py sequence, locked WM).
-	 *    CLEANUP jumps to op 14 (CR0 = IDLE, GRANT_B = 0) if POLL ever fails/times out. */
-	const uint32_t poll_op = MT7996_PROBE_CTL_OP_POLL | (2000u << 12); /* 2000 us timeout */
-	const uint32_t ops[16][4] = {
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR0(0),          MT7996_ICAP_CR0_HELD,          0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR0(0),          MT7996_ICAP_CR0_IDLE,          0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_CAP_ROUTE_GRANT_B,    MT7996_CAP_ROUTE_GRANT_B_ALL,  0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_CAP_ROUTE_OWNER,      0u,                            0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_CAP_ROUTE_WINDOW,     MT7996_CAP_ROUTE_WINDOW_UPPER, 0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_CAP_ROUTE_WPATH,      MT7996_CAP_ROUTE_WPATH_ICAP0,  0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_CAP_ROUTE_WPATH2,     0u,                            0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR2(0),          MT7996_ICAP_WINDOW_START,      0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR3(0),          MT7996_ICAP_WINDOW_END,        0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR5(0),          1024u,                         0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR10(0),         0u,                            0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR0(0),          MT7996_ICAP_CR0_ARM,           0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR0(0),          MT7996_ICAP_CR0_TRIGGER,       0 },
-		{ poll_op,                 MT7996_ICAP_CR0(0),          MT7996_ICAP_CR0_CAPTURE,       0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_ICAP_CR0(0),          MT7996_ICAP_CR0_IDLE,          0 },
-		{ MT7996_PROBE_CTL_OP_W32, MT7996_CAP_ROUTE_GRANT_B,    0u,                            0 },
-	};
-	const uint32_t cleanup = (2u << 16) | 14u;
+	/* 3. One or more back-to-back SYSRAM window captures (2048 path-0 samples each). */
+	for (uint32_t done = 0; done < n_words; done += SPEC_WIN_SAMPLES) {
+		uint32_t take = (n_words - done < SPEC_WIN_SAMPLES) ? (n_words - done) : SPEC_WIN_SAMPLES;
 
-	if (ctl_exec(cap->io, ops, 16, cleanup, NULL, 0, err, err_cap) < 0)
-		return -1;
-
-	/* 4. Read n_words contiguous path-0 samples from SYSRAM window page 0 (0x00464000),
-	 *    128 words per CTL program (4 CTL calls for 512 samples). */
-	uint32_t rops[MT7996_PROBE_CTL_MAX][4];
-
-	for (uint32_t off = 0; off < n_words; off += MT7996_PROBE_CTL_MAX) {
-		uint32_t chunk = (n_words - off < MT7996_PROBE_CTL_MAX) ? (n_words - off) : MT7996_PROBE_CTL_MAX;
-
-		for (uint32_t k = 0; k < chunk; k++) {
-			rops[k][0] = MT7996_PROBE_CTL_OP_R32;
-			rops[k][1] = MT7996_IQ_WIN_BASE + 4u * (off + k);
-			rops[k][2] = 0;
-			rops[k][3] = 0;
-		}
-		if (ctl_exec(cap->io, (const uint32_t (*)[4])rops, chunk, 0, out_words + off, chunk, err, err_cap) < 0)
+		if (capture_one_window(cap, take, out_words + done, err, err_cap) < 0)
 			return -1;
 	}
 	return 0;
