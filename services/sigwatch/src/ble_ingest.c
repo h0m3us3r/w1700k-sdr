@@ -370,7 +370,7 @@ static int bgapi_ask(int fd, struct bgapi_rx *rx, uint8_t cls, uint8_t cmd, cons
 
 	uint64_t deadline = sw_now_ms() + 1500u;
 
-	while (sw_now_ms() < deadline && !atomic_load(stopping)) {
+	while (sw_now_ms() < deadline && (!stopping || !atomic_load(stopping))) {
 		uint8_t rk = 0, rcls = 0, rid = 0;
 		size_t rlen = 0;
 

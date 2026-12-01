@@ -415,9 +415,9 @@ void sw_wifi_parser_feed(struct sw_wifi_parser *p, struct sw_engine *e, const ui
 			} else if (btype == 0x00000006u && blen >= 32) {
 				/* Enhanced Packet Block */
 				uint32_t caplen = rd_le32(p->buf + off + 20);
-				size_t pad_cap = (caplen + 3u) & ~3u;
+				size_t pad_cap = ((size_t)caplen + 3u) & ~(size_t)3u;
 
-				if (28u + pad_cap + 4u <= blen) {
+				if (caplen <= blen - 32u && 28u + pad_cap + 4u <= blen) {
 					struct sw_gps opt_gps = { 0 };
 					size_t opt_off = 28u + pad_cap;
 
