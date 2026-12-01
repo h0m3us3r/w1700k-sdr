@@ -39,10 +39,10 @@ ENTRY_POINTS = sorted(
      and re.search(r"^if __name__ == '__main__':", p.read_text(), re.M)]
     + [p for p in [ROOT / 'host/bin/w1700k', *(ROOT / 'init').iterdir()] if p.is_file() and p.read_bytes().startswith(b'#!/usr/bin/env python3')])
 # The build's own: these are started through uv.
-BUILD_SCRIPTS = {'build.py', 'host/build.py', 'firmware/build.py', 'platform/linux/sdr.py',
+BUILD_SCRIPTS = {'build.py', 'host/build.py', 'services/sniffer/build.py', 'firmware/build.py', 'platform/linux/sdr.py',
                  'platform/linux/build.py', 'platform/rootfs/build.py', 'platform/loader/build.py', 'platform/dumper/build.py',
                  'platform/restorer/build.py', 'platform/images.py', 'tools/test_report.py', 'tools/check_hw_names.py',
-                 'tools/r8152-rtl8159/build.py'}
+                 'tools/r8152-rtl8159/build.py', 'services/sniffer/tools/design_filters.py'}
 
 
 def script_block(text):
@@ -107,7 +107,7 @@ class MetadataTest(unittest.TestCase):
     def test_text_files_are_checked_out_with_unix_line_ends(self):
         attributes = (ROOT / '.gitattributes').read_text()
         self.assertRegex(attributes, r'(?m)^\* +text=auto +eol=lf$')
-        for path in [ROOT / 'build.py', ROOT / 'platform/rootfs/overlay/usr/sbin/system-update', ROOT / 'platform/docker/Dockerfile']:
+        for path in [ROOT / 'build.py', ROOT / 'platform/rootfs/overlay/usr/sbin/w1700k-sniffer', ROOT / 'platform/docker/Dockerfile']:
             self.assertNotIn(b'\r', path.read_bytes(), path.name)
 
 
@@ -121,7 +121,7 @@ class TargetsTest(unittest.TestCase):
                 seen.append(name)
             self.assertEqual(len(seen), len(set(seen)))
         self.assertEqual(build.order(['all']), ['toolchain', 'linux', 'sdr', 'firmware', 'rootfs', 'loader', 'images',
-                                                'dumper', 'restorer', 'host', 'all'])
+                                                'dumper', 'restorer', 'host', 'sniffer', 'all'])
         self.assertEqual(build.order(['rootfs', 'firmware']), ['toolchain', 'linux', 'sdr', 'firmware', 'rootfs'])
 
     def test_every_command_is_a_script_that_exists(self):
@@ -253,7 +253,7 @@ class ContainerTest(unittest.TestCase):
         # builds on Linux only
         handed = {t for t in build.TARGETS if set(build.order([t])) & build.LINUX_ONLY}
         self.assertEqual(handed, {'toolchain', 'linux', 'sdr', 'rootfs', 'loader', 'images', 'dumper', 'restorer', 'host', 'all'})
-        self.assertEqual(set(build.TARGETS) - handed, {'firmware', 'check', 'sweep', 'bench', 'clean', 'distclean'})
+        self.assertEqual(set(build.TARGETS) - handed, {'firmware', 'sniffer', 'check', 'sweep', 'bench', 'clean', 'distclean'})
 
     def test_no_container_program_is_said_plainly(self):
         env = dict(os.environ, PATH=str(self.tmp), W1700K_CONTAINER_ENGINE='')
@@ -467,6 +467,7 @@ class HostBuildTest(unittest.TestCase):
             self.assertIn(f"'{name}'", rootfs, name)
         for source in [*sdr.SDR_CLIENTS, *sdr.UNIT_PROGRAMS]:
             self.assertTrue((ROOT / 'kernel/w1700k_sdr' / f'{source}.c').is_file(), source)
+        self.assertIn("'services/sniffer/build/unit/w1700k-sniffd'", rootfs)
 
 
 if __name__ == '__main__':

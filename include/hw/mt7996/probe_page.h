@@ -128,6 +128,48 @@
 #define MT7996_PROBE_OCC_END              (MT7996_PROBE_OCC_BASE + 0x900u)
 
 /* ------------------------------------------------------------------------
+ * 0x0090b900: Hardware MAC monitor ring for bands 1 (5 GHz) and 2 (6 GHz)
+ *             (firmware/stream/mac_mon.h)
+ *
+ * Runs alongside Band 0 wideband ICAP0 streaming: receives 802.11 management
+ * frames on bands 1 and 2 via MT7996 hardware RMAC/MDP/PSE (receive-only,
+ * TX_DIS set), sweeps primary-20 subbands via 2.05 us digital switching, and
+ * writes compact 4-byte-aligned records into a lock-free SPSC byte ring in
+ * non-cacheable ULM1 patch SRAM, readable by the host through W1700K_SDR_CTL.
+ * ------------------------------------------------------------------------ */
+#define MT7996_PROBE_MACMON_BASE          0x0090b900u
+#define MT7996_PROBE_MACMON_ENABLE        (MT7996_PROBE_MACMON_BASE + 0x00u)	/* host: bit0=band1, bit1=band2 */
+#define   MT7996_PROBE_MACMON_EN_B1       HW_BIT(0)
+#define   MT7996_PROBE_MACMON_EN_B2       HW_BIT(1)
+#define MT7996_PROBE_MACMON_DWELL_MS      (MT7996_PROBE_MACMON_BASE + 0x04u)	/* host: subband dwell (ms) */
+#define MT7996_PROBE_MACMON_RD_IDX        (MT7996_PROBE_MACMON_BASE + 0x08u)	/* host: consumer byte offset */
+#define MT7996_PROBE_MACMON_WR_IDX        (MT7996_PROBE_MACMON_BASE + 0x0cu)	/* WM: producer byte offset */
+#define MT7996_PROBE_MACMON_STATE         (MT7996_PROBE_MACMON_BASE + 0x10u)	/* WM: 0=off, 1=running */
+#define MT7996_PROBE_MACMON_B1_LO_MHZ     (MT7996_PROBE_MACMON_BASE + 0x14u)	/* host: band 1 160 MHz LO (MHz) */
+#define MT7996_PROBE_MACMON_B2_LO_MHZ     (MT7996_PROBE_MACMON_BASE + 0x18u)	/* host: band 2 160 MHz LO (MHz) */
+#define MT7996_PROBE_MACMON_B1_PRI_MASK   (MT7996_PROBE_MACMON_BASE + 0x1cu)	/* host: band 1 primary-20 bitmask */
+#define MT7996_PROBE_MACMON_B2_PRI_MASK   (MT7996_PROBE_MACMON_BASE + 0x20u)	/* host: band 2 primary-20 bitmask */
+#define MT7996_PROBE_MACMON_B1_CUR_FREQ   (MT7996_PROBE_MACMON_BASE + 0x24u)	/* WM: band 1 current primary MHz */
+#define MT7996_PROBE_MACMON_B2_CUR_FREQ   (MT7996_PROBE_MACMON_BASE + 0x28u)	/* WM: band 2 current primary MHz */
+#define MT7996_PROBE_MACMON_RX_5G         (MT7996_PROBE_MACMON_BASE + 0x2cu)	/* WM: 5 GHz mgmt frames pushed */
+#define MT7996_PROBE_MACMON_RX_6G         (MT7996_PROBE_MACMON_BASE + 0x30u)	/* WM: 6 GHz mgmt frames pushed */
+#define MT7996_PROBE_MACMON_RING_DROPS    (MT7996_PROBE_MACMON_BASE + 0x34u)	/* WM: mgmt dropped (ring full) */
+#define MT7996_PROBE_MACMON_DATA_DROPS    (MT7996_PROBE_MACMON_BASE + 0x38u)	/* WM: non-mgmt released to RLS */
+#define MT7996_PROBE_MACMON_PSE_FREE      (MT7996_PROBE_MACMON_BASE + 0x3cu)	/* WM: live PSE free page count */
+#define MT7996_PROBE_MACMON_HOPS_5G       (MT7996_PROBE_MACMON_BASE + 0x40u)	/* WM: band 1 subband hops */
+#define MT7996_PROBE_MACMON_HOPS_6G       (MT7996_PROBE_MACMON_BASE + 0x44u)	/* WM: band 2 subband hops */
+#define MT7996_PROBE_MACMON_B1_PAUSE      (MT7996_PROBE_MACMON_BASE + 0x48u)	/* host: 1 while RF TUNE on band 1 */
+#define MT7996_PROBE_MACMON_B2_PAUSE      (MT7996_PROBE_MACMON_BASE + 0x4cu)	/* host: 1 while RF TUNE on band 2 */
+#define MT7996_PROBE_MACMON_HDR_WORDS     20u
+#define MT7996_PROBE_MACMON_RING_BASE     (MT7996_PROBE_MACMON_BASE + 0x80u)	/* 0x0090b980 */
+#define MT7996_PROBE_MACMON_RING_SIZE     0x1680u				/* 5760 bytes, to 0x0090d000 */
+#define MT7996_PROBE_MACMON_END           (MT7996_PROBE_MACMON_RING_BASE + MT7996_PROBE_MACMON_RING_SIZE)
+#define MT7996_PROBE_MACMON_REC_MAGIC     0xa5000000u				/* w0: magic[31:24] | band[23:16] | len[15:0] */
+#define MT7996_PROBE_MACMON_WRAP_MAGIC    0xa5ff0000u				/* sentinel: skip to byte 0 */
+#define MT7996_PROBE_MACMON_REC_HDR_BYTES 12u
+#define MT7996_PROBE_MACMON_MAX_FRAME     768u
+
+/* ------------------------------------------------------------------------
  * 0x0090f000: the stream producer's done word and results
  * ------------------------------------------------------------------------ */
 /* Done word, 16 bytes below the results: {magic, count or status}. */

@@ -4,12 +4,14 @@
 The built rootfs.squashfs is the same for every unit and lets nobody log in.
 This adds, for one unit, the public key allowed to log in as root, the unit's
 SSH host key (made once and kept in the unit directory, so the host key does
-not change between updates) and, if present, the unit's own network.conf. The
+not change between updates) and, if present, the unit's own network.conf and
+sniffer.conf. The
 result is written to UBI volume `rootfs` in place of the generic image.
 
     unit directory (see config.py)
       dropbear_ed25519_host_key   generated on first use, or imported
       network.conf                optional; replaces /etc/w1700k/network.conf
+      sniffer.conf                optional; replaces /etc/w1700k/sniffer.conf
       rootfs.squashfs             the unit's root, rebuilt by every install/update
 """
 import base64
@@ -30,6 +32,7 @@ HOST_KEY = 'dropbear_ed25519_host_key'
 LOGIN_KEY = 'login-key'         # in the unit directory: the fingerprint of the key in its root, or `none'
 KNOWN_HOSTS = 'known_hosts'
 NETWORK = 'network.conf'
+SNIFFER = 'sniffer.conf'
 IMAGE = 'rootfs.squashfs'
 # The options Buildroot uses for the generic image (128 KiB blocks, zstd).
 MKSQUASHFS_OPTIONS = ['-noappend', '-processors', '1', '-b', '128K', '-comp', 'zstd',
@@ -198,6 +201,9 @@ def private_files(unit_directory, public_key, dropbear_key):
     network = Path(unit_directory) / NETWORK
     if network.is_file():
         files['etc/w1700k/network.conf'] = (network.read_bytes(), 0o644)
+    sniffer = Path(unit_directory) / SNIFFER
+    if sniffer.is_file():
+        files['etc/w1700k/sniffer.conf'] = (sniffer.read_bytes(), 0o644)
     return files
 
 

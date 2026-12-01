@@ -25,6 +25,7 @@
 
 #include "stream.h"
 #include "ctl.h"
+#include "mac_mon.h"
 
 
 #define PIECE (CHUNK / PIECES)
@@ -96,6 +97,7 @@ __attribute__((used)) void producer(uint32_t packing)
 	uint64_t lap = 0, written = 0, chunks = 0, start = 0, lag;
 	uint64_t credit_waits = 0, wa_waits = 0, wm_waits = 0, wm_packs = 0, wm_cycles = 0;
 	struct ctl ctl;
+	struct mac_mon mm;
 	int i, ready;
 
 	asm volatile("csrr %0, mstatus\n\tcsrci mstatus, %1" : "=r"(mstatus) : "n"(MT7996_MCU_MSTATUS_MIE));
@@ -117,6 +119,7 @@ __attribute__((used)) void producer(uint32_t packing)
 	r->go_wait_cycles = rdcycle() - g0;
 	R32(GO_ADDR) = 0;
 	ctl_init(&ctl);
+	mac_mon_init(&mm);
 	cpu = R32(MT7996_MCU_DMA0_TX0_CIDX);
 	if (cpu != R32(MT7996_MCU_DMA0_TX0_DIDX)) {
 		status = 4;
@@ -218,6 +221,7 @@ __attribute__((used)) void producer(uint32_t packing)
 				status = 3;
 				break;
 			}
+			mac_mon_step(&mm);
 		}
 		if (wm_mask) {
 			if ((int32_t)(wc - inval_at) >= (int32_t)INVAL_EVERY) {
@@ -253,6 +257,7 @@ __attribute__((used)) void producer(uint32_t packing)
 		}
 	}
 
+	mac_mon_stop(&mm);
 	ctl_settle(&ctl);	/* a transaction of a program that is not going to be resumed */
 
 	/* 3., 4. */

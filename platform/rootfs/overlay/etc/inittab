@@ -5,5 +5,6 @@ console::respawn:/bin/sh
 # DHCP on the IQ export port (10.77.0.1) and management port (192.168.1.1).
 ::respawn:/usr/sbin/w1700k-dhcp
 ::respawn:/usr/sbin/w1700k-dhcp serve mgmt
+::respawn:/usr/sbin/w1700k-sniffer run
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/bin/umount -a -r

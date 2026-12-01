@@ -82,7 +82,15 @@ def clients():
     return built
 
 
-STEPS = {'module': module, 'clients': clients}
+def sniffer():
+    env = environment()
+    env['CROSS_COMPILE'] = cross()
+    if subprocess.run([sys.executable, str(ROOT / 'services/sniffer/build.py'), 'unit'], env=env).returncode:
+        raise cbuild.BuildFailed('the sniffer did not build')
+    return ROOT / 'services/sniffer/build/unit/w1700k-sniffd'
+
+
+STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer}
 
 
 def main(argv=None):
