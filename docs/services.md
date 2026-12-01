@@ -7,6 +7,7 @@ All on-unit user-space services live under [`services/`](../services/) and share
 | **Control Hub** | [`services/hub/`](../services/hub/) | `w1700k-hubd` | `w1700k-hub` / `hub.conf` | `http://10.77.0.1/` (`:80`) | Enabled |
 | **Wideband SDR Stream** | [`services/hub/`](../services/hub/) | `w1700k-sdrd` | `w1700k-sdr` / `sdr.conf` | `UDP 10.77.0.10:7700` | On-demand |
 | **802.11 Wi-Fi Sniffer** | [`services/sniffer/`](../services/sniffer/) | `w1700k-sniffd` | `w1700k-sniffer` / `sniffer.conf` | `TCP@10.77.0.1:57012` | Enabled |
+| **Full-Duplex TX SDR** *(`--with-tx`)* | [`services/tx/`](../services/tx/) | `w1700k-txd` | `w1700k-tx` / `tx.conf` | `TCP/UDP :7701` (IQ), `TCP :7702` (JSON) | Disabled (`TX_ENABLE=0`, loopback ePA OFF) |
 
 ---
 
@@ -84,3 +85,9 @@ kismet -c /tmp/w1700k.pcapng:type=pcapfile,name=w1700k --override wardrive
 ### Configuration (`/etc/w1700k/sniffer.conf`)
 
 Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`, `SNIFFER_HEADER=ppi`, `SNIFFER_FRAMES=mgmt`, `SNIFFER_RATE=160` (`80` or `40` Msps reduces CPU load for fewer channels), `SNIFFER_LO=2442e6`, `SNIFFER_CHANNELS=1-13`, `SNIFFER_GAIN=auto`, `SNIFFER_NOISE_DBM=-95`, `SNIFFER_WORKERS=2`, `SNIFFER_PUMP_CPU=1`, `SNIFFER_BEACON_DEDUP_MS=250`, `SNIFFER_TRIBAND=1`, `SNIFFER_MAC_DWELL_MS=110`, `SNIFFER_GPS=1`, `SNIFFER_GPS_CLOCK=1`, `SNIFFER_GPS_BAUD=921600`, `SNIFFER_BAD_FCS=0`, `SNIFFER_PHY_RECORDS=1`, `SNIFFER_EXTRA=""`.
+
+---
+
+## 4. Full-Duplex TX SDR (`services/tx/`, opt-in `--with-tx`)
+
+Default builds (`uv run build.py` / `--without-tx`) omit `w1700k-txd`, `w1700k-tx`, `tx.conf`, and all TX firmware code, keeping standard images strictly receive-only. Passing `--with-tx` (or `W1700K_TX=1`) builds and stages the 3-band TX SDR service (`TCP/UDP :7701` IQ, `TCP :7702` JSON control, SoapySDR `SOAPY_SDR_TX`), which remains disabled at boot (`TX_ENABLE=0`) and defaults to non-radiating internal loopback with ePA OFF. See [tx-sdr.md](tx-sdr.md) for architecture, hardware safety guards, and SoapySDR usage.
