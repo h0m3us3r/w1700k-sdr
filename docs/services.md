@@ -13,6 +13,7 @@ All on-unit user-space services live under [`services/`](../services/) and share
 | **nRF24 / ESB / XN297** | [`services/esb/`](../services/esb/) | `w1700k-esbd` | `w1700k-esb` / `esb.conf` | `TCP@10.77.0.1:57014`, `unix:///tmp/esb.sock`, `http://10.77.0.1:57015/` | On-demand |
 | **ESB Video Monitor** | [`services/esb-video/`](../services/esb-video/) | `w1700k-esb-videod` | `w1700k-esb-video` / `esb-video.conf` | `http://10.77.0.1:57017/` | On-demand (companion to `esb`) |
 | **DJI OcuSync DroneID** | [`services/droneid/`](../services/droneid/) | `w1700k-droneidd` | `w1700k-droneid` / `droneid.conf` | `http://10.77.0.1:57016/` | On-demand |
+| **RF Spectrum Analyzer** | [`services/spectrum/`](../services/spectrum/) | `w1700k-specd` | `w1700k-spectrum` / `spectrum.conf` | `http://10.77.0.1:57022/` | On-demand |
 | **Full-Duplex TX SDR** *(`--with-tx`)* | [`services/tx/`](../services/tx/) | `w1700k-txd` | `w1700k-tx` / `tx.conf` | `TCP/UDP :7701` (IQ), `TCP :7702` (JSON) | Disabled (`TX_ENABLE=0`, loopback ePA OFF) |
 
 ---
@@ -31,7 +32,7 @@ To eliminate cross-service coupling, every shared C module and vendored library 
 
 ### Radio Ownership & Mutual Exclusion
 
-Because the MT7996 has one capture ring, only one radio-owning service (`sniffer`, `elrs`, `esb`, `droneid`, `sdr`, opt-in `--with-tx` `tx`, or a host `w1700k load` session) runs at a time:
+Because the MT7996 has one capture ring, only one radio-owning service (`sniffer`, `elrs`, `esb`, `droneid`, `spectrum`, `sdr`, opt-in `--with-tx` `tx`, or a host `w1700k load` session) runs at a time:
 
 - **`w1700k-hubd`** never opens `/dev/w1700k-sdr` and stays running permanently.
 - Starting any radio service via the Control Hub or `w1700k-<svc> start` stops the other radio services before taking `/dev/w1700k-sdr` and writes its ownership record to `/tmp/w1700k-state.json`.
@@ -53,8 +54,8 @@ Single-threaded `poll()` HTTP/1.1 portal listening on `http://10.77.0.1/` (confi
 - **5-second System CPU Meter:** Samples `/proc/stat` (aggregate + per-core active ticks) and `/proc/loadavg` every 5 seconds (with an initial 1-second warm-up sample) and exposes `system: {cpu_pct, ncpus, cores, load1, sample_s}` in `/api/services`, rendered as a live bar + per-core chips on the Hub dashboard.
 - **HTTP API:**
   - `GET /` — Embedded Control Hub SPA.
-  - `GET /api/services` (alias `GET /api/status`) — Live JSON status of all managed services (`sniffer`, `sigwatch`, `gpsview`, `elrs`, `esb`, `esb-video`, `droneid`, `sdr`, plus opt-in `tx`), active radio owner, GPS hardware/port state, and `system` CPU telemetry.
-  - `POST /api/action` — JSON control endpoint supporting service `start` / `stop` (with optional SDR/TX runtime overrides), `stop-all` (stops every service and releases `/dev/w1700k-sdr`), live TX `config`, `gps` hardware power & `--keep` boot switch toggling, and `reboot`.
+  - `GET /api/services` (alias `GET /api/status`) — Live JSON status of all managed services (`sniffer`, `sigwatch`, `gpsview`, `elrs`, `esb`, `esb-video`, `droneid`, `spectrum`, `sdr`, plus opt-in `tx`), active radio owner, GPS hardware/port state, and `system` CPU telemetry.
+  - `POST /api/action` — JSON control endpoint supporting service `start` / `stop` (with optional SDR/TX runtime overrides), `{"service":"all","action":"stop"}` (stops every service and releases `/dev/w1700k-sdr`), and `gps` hardware power & `--keep` boot switch toggling.
 
 ### Wideband SDR Launcher (`w1700k-sdrd`)
 
@@ -117,7 +118,7 @@ Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`,
 ### Detection Categories & Scoring
 
 - **ALPR & Acoustic / Surveillance Sensors (`ALPR`):** Flock Safety, Raven acoustic detectors, Motorola/Vigilant, and related BLE/Wi-Fi signatures.
-- **Law Enforcement / Bodycam & Fleet (`LE_GOV`):** Axon Signal / bodycam & in-car wireless beacons.
+- **Law Enforcement / Bodycam & Fleet (`LE_GEAR`):** Axon Signal / bodycam & in-car wireless beacons.
 - **Smart Glasses & Covert Cameras (`GLASSES_CAM`):** Ray-Ban Meta / EssilorLuxottica, Snap Spectacles, and covert Wi-Fi/BLE camera OUIs & manufacturer IDs.
 - **Personal Trackers (`TRACKER`):** Apple AirTag / FindMy, Google FMDN / DULT (`0xFCB2`), Samsung SmartTag, Tile, and Chipolo.
 - **Drone Remote ID (`DRONE_RID`):** ASTM F3411 Wi-Fi NAN / Beacon and BLE Legacy/Extended Remote ID broadcasts.
@@ -177,7 +178,7 @@ Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`,
 - `GET /api/status` — Daemon state, RF/gain state, GPS status, burst/packet counters, and active links.
 - `GET /events` — SSE JSON stream of decoded packets and link updates.
 - `POST /api/control` — Runtime gain, filter, and mode controls.
-- Config keys (`elrs.conf`): `ELRS_ENABLE=0`, `ELRS_PORT=57013`, `ELRS_RATE=160`, `ELRS_LO=2437.9e6`, `ELRS_GAIN=auto`, `ELRS_NOISE_DBM=-95`, `ELRS_MODE=all`, `ELRS_SHED_MS=400`, `ELRS_WORKERS=2`, `ELRS_PUMP_CPU=1`, `ELRS_GPS=1`, `ELRS_GPS_CLOCK=1`, `ELRS_GPS_BAUD=921600`, `ELRS_LI_TABLE=""`, `ELRS_EXTRA=""`.
+- Config keys (`elrs.conf`): `ELRS_ENABLE=0`, `ELRS_PORT=57013`, `ELRS_RATE=160`, `ELRS_LO=2437.9e6`, `ELRS_GAIN=auto`, `ELRS_NOISE_DBM=-95`, `ELRS_MODE=tlm`, `ELRS_SHED_MS=400`, `ELRS_WORKERS=3`, `ELRS_PUMP_CPU=1`, `ELRS_GPS=1`, `ELRS_GPS_CLOCK=1`, `ELRS_GPS_BAUD=921600`, `ELRS_LI_TABLE=""`, `ELRS_EXTRA=""`.
 
 ---
 
@@ -265,7 +266,7 @@ Config keys (`esb.conf`): `ESB_ENABLE=0`, `ESB_PORT=57014`, `ESB_PCAP_UNIX=/tmp/
 ### HTTP/SSE Endpoints & Configuration (`/etc/w1700k/droneid.conf`)
 
 - `GET /` — Embedded radar & aircraft telemetry SPA.
-- `GET /api/status`, `GET /events` (SSE), `POST /api/control` (live band/gain/filter controls).
+- `GET /api/status`, `GET /api/drones`, `GET /events` (SSE), `POST /api/control` (live band/gain/filter controls).
 - Config keys (`droneid.conf`): `DRONEID_ENABLE=0`, `DRONEID_PORT=57016`, `DRONEID_BAND=auto` (auto-hops 2.4 & 5.8 GHz; set `0` for 2.4 GHz or `1` for 5.8 GHz), `DRONEID_RATE=160`, `DRONEID_LO` (blank = band default), `DRONEID_FILTER=320`, `DRONEID_GAIN=auto`, `DRONEID_NOISE_DBM=-95`, `DRONEID_ICFO_BINS=10`, `DRONEID_TURBO_ITERS=8`, `DRONEID_WORKERS=3`, `DRONEID_PUMP_CPU=1`, `DRONEID_GPS=1`, `DRONEID_GPS_BAUD=921600`, `DRONEID_GPS_CLOCK=1`.
 
 ---
@@ -297,7 +298,7 @@ Included in unit images **only** when built with `--with-tx` (or `W1700K_TX=1`);
 - **Binary & Firmware:** `services/tx/build.py` compiles the RV32 DSP TX kernel (`dsp_tx.bin`, 7.1 KiB) and WM `MEM_DMA` helper (`wm_helper.bin`, 980 B) into C headers and embeds them into a single static `w1700k-txd` binary (`/usr/sbin/w1700k-txd`).
 - **Service Wrapper & Config:** `/usr/sbin/w1700k-tx` (`start|stop|status|args|bench|autocal|vna|radar|relay|tx|bringup|serve`) and `/etc/w1700k/tx.conf` (`TX_ENABLE=0`, `TX_BAND=0`, `TX_MODE=loopback`, `TX_IQ_PORT=7701`, `TX_CTL_PORT=7702`).
 - **Network API & Hub Tile:** `w1700k-tx start` stops any active RX service and runs a two-thread server: a dedicated TX IQ feeder thread on **TCP/UDP `:7701`** (raw `cs8` / `cs16` / `cf32` complex IQ stream, using `W1700K_SDR_STREAM_TX` + WM DMA bridge when available with seamless `CTL`+`MEM_DMA` fallback) and a dedicated JSON control/RX thread on **TCP `:7702`** (`config`, `tone`, `gfsk`, `lora`, `rx_cap`, `status`, `stop`). On `--with-tx` images, `w1700k-hubd` dynamically exposes a TX control tile with a prominent `INTERLOCK: LOOPBACK · ePA OFF (0 mW external)` badge and copyable SoapySDR arg string (completely hidden on RX-only images). `w1700k-tx stop` halts the daemon and disarms all 3 bands cleanly.
-- Full hardware architecture, benchmarks (`17.81 Msps` DSP TX, `857 MB/s` MEM_DMA), closed-loop autocal, VNA, FMCW radar, and cross-band relay details are in [tx-sdr.md](tx-sdr.md).
+- Full hardware architecture, benchmarks (`17.78 Msps` DSP TX, `857 MB/s` MEM_DMA), closed-loop autocal, VNA, FMCW radar, and cross-band relay details are in [tx-sdr.md](tx-sdr.md).
 
 ---
 
