@@ -8,6 +8,7 @@ All on-unit user-space services live under [`services/`](../services/) and share
 | **Wideband SDR Stream** | [`services/hub/`](../services/hub/) | `w1700k-sdrd` | `w1700k-sdr` / `sdr.conf` | `UDP 10.77.0.10:7700` | On-demand |
 | **802.11 Wi-Fi Sniffer** | [`services/sniffer/`](../services/sniffer/) | `w1700k-sniffd` | `w1700k-sniffer` / `sniffer.conf` | `TCP@10.77.0.1:57012` | Enabled |
 | **nRF24 / ESB / XN297** | [`services/esb/`](../services/esb/) | `w1700k-esbd` | `w1700k-esb` / `esb.conf` | `TCP@10.77.0.1:57014`, `unix:///tmp/esb.sock`, `http://10.77.0.1:57015/` | On-demand |
+| **ESB Video Monitor** | [`services/esb-video/`](../services/esb-video/) | `w1700k-esb-videod` | `w1700k-esb-video` / `esb-video.conf` | `http://10.77.0.1:57017/` | On-demand (companion to `esb`) |
 
 ---
 
@@ -93,3 +94,11 @@ Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`,
 ![nRF24 / ESB dashboard](images/ui-esb.png)
 
 `w1700k-esbd` (`ESB_ENABLE=0` at boot, started via Control Hub or `w1700k-esb start`) captures all 126 2.4 GHz ISM channels (2400–2525 MHz) simultaneously at 160 Msps and demodulates 250 kbps, 1 Mbps, and 2 Mbps GFSK Enhanced ShockBurst, XN297, and wireless HID/keyboard frames. It streams PCAPng over `TCP@10.77.0.1:57014` and `unix:///tmp/esb.sock` (with Wireshark Lua dissector `services/esb/tools/esb.lua`) and serves a live Web UI on `http://10.77.0.1:57015/`.
+
+---
+
+## 5. ESB Video Monitor (`services/esb-video/`)
+
+![ESB Video Monitor dashboard](images/ui-esb-video.png)
+
+`w1700k-esb-videod` (`ESB_VIDEO_ENABLE=0` at boot, companion to `esb`) is a zero-dependency Go binary with an embedded Angular SPA that attaches to `w1700k-esbd` over `unix:///tmp/esb.sock` (or TCP), classifies ESB/nRF24 transmitters, and reassembles live MJPEG wireless video streams on `http://10.77.0.1:57017/`.
