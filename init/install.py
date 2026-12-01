@@ -19,7 +19,7 @@ asked. On macOS and Windows it defaults to `--uart auto` and `--stock-transport 
 (no root, port 69, or firewall redirect needed); rootfs provisioning uses local
 squashfs-tools when available and falls back to Docker/Podman otherwise.
 
-See init/README.md and docs/quickstart.md.
+See docs/quickstart.md and docs/quickstart.md.
 """
 import argparse
 from pathlib import Path
