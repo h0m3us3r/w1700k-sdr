@@ -93,6 +93,27 @@ class HubServerTest(unittest.TestCase):
         )
         self.gps_script.chmod(0o755)
 
+        self.efr32_script = self.tmp / 'w1700k-efr32'
+        self.efr32_state = self.tmp / 'efr32.state'
+        self.efr32_state.write_text('efr32=off\nstart=off\nport=off\n')
+        self.efr32_script.write_text(
+            '#!/bin/sh\n'
+            f'SF={self.efr32_state}\n'
+            'case "$1" in\n'
+            '  status) cat "$SF" ;;\n'
+            '  on)\n'
+            '    cur_start=$(sed -n "s/^start=//p" "$SF")\n'
+            '    [ "$2" = "--keep" ] && cur_start=on\n'
+            '    printf "efr32=on\\nstart=%s\\nport=off\\n" "$cur_start" > "$SF" ;;\n'
+            '  off)\n'
+            '    cur_start=$(sed -n "s/^start=//p" "$SF")\n'
+            '    [ "$2" = "--keep" ] && cur_start=off\n'
+            '    printf "efr32=off\\nstart=%s\\nport=off\\n" "$cur_start" > "$SF" ;;\n'
+            '  *) exit 2 ;;\n'
+            'esac\n'
+        )
+        self.efr32_script.chmod(0o755)
+
         self.proc = subprocess.Popen(
             [
                 str(HUB_BIN),
@@ -101,6 +122,7 @@ class HubServerTest(unittest.TestCase):
                 '--status', str(self.status_file),
                 '--port-file', str(self.port_file),
                 '--gps-script', str(self.gps_script),
+                '--efr32-script', str(self.efr32_script),
                 '--sniffer-script', str(self.scripts['sniffer']),
                 '--sniffer-run', str(self.run_dirs['sniffer']),
                 '--sniffer-port', '57012',
@@ -244,6 +266,35 @@ class HubServerTest(unittest.TestCase):
         self.assertEqual(code, 200, raw)
         _, sraw3 = self.request('GET', '/api/services')
         self.assertEqual(json.loads(sraw3)['gps_hw'], {'available': True, 'gps': 'off', 'start': 'off', 'port': 'off'})
+
+    def test_efr32_toggle_and_boot_keep_controls(self):
+        code, raw = self.request(
+            'POST', '/api/action',
+            body=json.dumps({'service': 'efr32', 'action': 'on', 'keep': True}),
+            headers={'Content-Type': 'application/json'},
+        )
+        self.assertEqual(code, 200, raw)
+        self.assertTrue(json.loads(raw)['ok'])
+        _, sraw = self.request('GET', '/api/services')
+        self.assertEqual(json.loads(sraw)['efr32_hw'], {'available': True, 'efr32': 'on', 'start': 'on', 'port': 'off'})
+
+        code, raw = self.request(
+            'POST', '/api/action',
+            body=json.dumps({'service': 'efr32', 'action': 'off', 'keep': False}),
+            headers={'Content-Type': 'application/json'},
+        )
+        self.assertEqual(code, 200, raw)
+        _, sraw2 = self.request('GET', '/api/services')
+        self.assertEqual(json.loads(sraw2)['efr32_hw'], {'available': True, 'efr32': 'off', 'start': 'on', 'port': 'off'})
+
+        code, raw = self.request(
+            'POST', '/api/action',
+            body=json.dumps({'service': 'efr32', 'action': 'off', 'keep': True}),
+            headers={'Content-Type': 'application/json'},
+        )
+        self.assertEqual(code, 200, raw)
+        _, sraw3 = self.request('GET', '/api/services')
+        self.assertEqual(json.loads(sraw3)['efr32_hw'], {'available': True, 'efr32': 'off', 'start': 'off', 'port': 'off'})
 
     def test_launch_stop_all_six_services_and_stale_state_resilience(self):
         for svc_id in ('sigwatch', 'gpsview', 'elrs', 'esb', 'esb-video', 'droneid', 'sniffer', 'sdr'):
