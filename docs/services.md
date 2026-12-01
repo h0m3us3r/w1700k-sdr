@@ -10,6 +10,7 @@ All on-unit user-space services live under [`services/`](../services/) and share
 | **Counter-Surveillance (SigWatch)** | [`services/sigwatch/`](../services/sigwatch/) | `w1700k-sigwatchd` | `w1700k-sigwatch` / `sigwatch.conf` | `http://10.77.0.1:57018/` | On-demand (companion to `sniffer`) |
 | **GNSS / GPS Viewer** | [`services/gps/`](../services/gps/) | `w1700k-gpsd` | `w1700k-gpsview` / `gpsview.conf` | `http://10.77.0.1:57019/`, `TCP :57020`, `127.0.0.1:57021` | On-demand (independent of MT7996) |
 | **ExpressLRS 2.4 GHz** | [`services/elrs/`](../services/elrs/) | `w1700k-elrsd` | `w1700k-elrs` / `elrs.conf` | `http://10.77.0.1:57013/` | On-demand |
+| **nRF24 / ESB / XN297** | [`services/esb/`](../services/esb/) | `w1700k-esbd` | `w1700k-esb` / `esb.conf` | `TCP@10.77.0.1:57014`, `unix:///tmp/esb.sock`, `http://10.77.0.1:57015/` | On-demand |
 
 ---
 
@@ -111,10 +112,19 @@ Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`,
 - **Volatile Operating Modes (never writes flash):** `waas`, `standard`, `rtk_msm4`, `rtk_msm7`, `rtk_base` (with `.rtcm3` capture download at `/api/rtcm/download`).
 - **RF Interference & L1 Jamming Monitor:** 1 Hz L1 AGC gain telemetry (`$PAIR357,1`), live 12-tone Active Interference Cancellation (`$PAIR074`/`$PAIR075`), and on-demand 10-sweep 200-bin L1 Jamming Spectrum Scanner (`$PAIR392`).
 - **Full hardware & `$PAIR` reference:** see [ag3352.md](ag3352.md) and [ble-zigbee-and-gps.md](ble-zigbee-and-gps.md).
-=======
-## 4. ExpressLRS 2.4 GHz Sniffer (`services/elrs/`)
+
+---
+
+## 6. ExpressLRS 2.4 GHz Sniffer (`services/elrs/`)
 
 ![ExpressLRS 2.4 GHz dashboard](images/ui-elrs.png)
 
 `w1700k-elrsd` (`ELRS_ENABLE=0` at boot, started via Control Hub or `w1700k-elrs start`) captures the entire 2400–2483.5 MHz ISM band simultaneously at 160 Msps and decodes ExpressLRS 2.4 GHz LoRa (50/150/250/333/500 Hz) and FLRC (D500/F500/F1000) RC and telemetry packets with optional bind-phrase decoding, serving an embedded live Web UI + SSE feed on `http://10.77.0.1:57013/`.
->>>>>>> feat/service-elrs
+
+---
+
+## 7. nRF24 / ESB / XN297 Sniffer (`services/esb/`)
+
+![nRF24 / ESB dashboard](images/ui-esb.png)
+
+`w1700k-esbd` (`ESB_ENABLE=0` at boot, started via Control Hub or `w1700k-esb start`) captures all 126 2.4 GHz ISM channels (2400–2525 MHz) simultaneously at 160 Msps and demodulates 250 kbps, 1 Mbps, and 2 Mbps GFSK Enhanced ShockBurst, XN297, and wireless HID/keyboard frames. It streams PCAPng over `TCP@10.77.0.1:57014` and `unix:///tmp/esb.sock` (with Wireshark Lua dissector `services/esb/tools/esb.lua`) and serves a live Web UI on `http://10.77.0.1:57015/`.

@@ -122,7 +122,15 @@ def elrs():
     return ROOT / 'services/elrs/build/unit/w1700k-elrsd'
 
 
-STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'elrs': elrs, 'hub': hub}
+def esb():
+    env = environment()
+    env['CROSS_COMPILE'] = cross()
+    if subprocess.run([sys.executable, str(ROOT / 'services/esb/build.py'), 'unit'], env=env).returncode:
+        raise cbuild.BuildFailed('the esb sniffer did not build')
+    return ROOT / 'services/esb/build/unit/w1700k-esbd'
+
+
+STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'elrs': elrs, 'esb': esb, 'hub': hub}
 
 
 def main(argv=None):
