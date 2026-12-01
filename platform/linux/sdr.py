@@ -98,7 +98,15 @@ def hub():
     return [ROOT / 'services/hub/build/unit/w1700k-hubd', ROOT / 'services/hub/build/unit/w1700k-sdrd']
 
 
-STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'hub': hub}
+def gps():
+    env = environment()
+    env['CROSS_COMPILE'] = cross()
+    if subprocess.run([sys.executable, str(ROOT / 'services/gps/build.py'), 'unit'], env=env).returncode:
+        raise cbuild.BuildFailed('the gps service did not build')
+    return ROOT / 'services/gps/build/unit/w1700k-gpsd'
+
+
+STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'gps': gps, 'hub': hub}
 
 
 def main(argv=None):
