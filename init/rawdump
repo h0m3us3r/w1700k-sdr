@@ -10,7 +10,7 @@ of the chip with the ECC off, main area and OOB, and sends it to this host.
 Nothing is written to the unit, which is reset afterwards and boots as before.
 nand-raw.json beside the image describes it. The image holds the unit's stock
 credentials: send it to the maintainers only. It is not a backup; see
-init/README.md.
+docs/platform-and-firmware.md.
 """
 import argparse
 from pathlib import Path
