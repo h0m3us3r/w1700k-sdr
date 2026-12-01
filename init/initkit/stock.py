@@ -128,7 +128,7 @@ def load_tftp(console, log, settings, image, served_dir):
         if not moved or int(moved.group(1)) != length:
             raise StepFailed(f'{name} did not arrive ({length} bytes expected). Check '
                              'that the stock-port TFTP redirect is active (see '
-                             'init/README.md) and retry, or send it over the serial line '
+                             'docs/quickstart.md) and retry, or send it over the serial line '
                              f'instead (--stock-transport serial).\n{text[-400:]}')
     return len(pieces)
 
