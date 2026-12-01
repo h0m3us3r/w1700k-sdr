@@ -7,6 +7,7 @@ All on-unit user-space services live under [`services/`](../services/) and share
 | **Control Hub** | [`services/hub/`](../services/hub/) | `w1700k-hubd` | `w1700k-hub` / `hub.conf` | `http://10.77.0.1/` (`:80`) | Enabled |
 | **Wideband SDR Stream** | [`services/hub/`](../services/hub/) | `w1700k-sdrd` | `w1700k-sdr` / `sdr.conf` | `UDP 10.77.0.10:7700` | On-demand |
 | **802.11 Wi-Fi Sniffer** | [`services/sniffer/`](../services/sniffer/) | `w1700k-sniffd` | `w1700k-sniffer` / `sniffer.conf` | `TCP@10.77.0.1:57012` | Enabled |
+| **Counter-Surveillance (SigWatch)** | [`services/sigwatch/`](../services/sigwatch/) | `w1700k-sigwatchd` | `w1700k-sigwatch` / `sigwatch.conf` | `http://10.77.0.1:57018/` | On-demand (companion to `sniffer`) |
 
 ---
 
@@ -84,3 +85,15 @@ kismet -c /tmp/w1700k.pcapng:type=pcapfile,name=w1700k --override wardrive
 ### Configuration (`/etc/w1700k/sniffer.conf`)
 
 Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`, `SNIFFER_HEADER=ppi`, `SNIFFER_FRAMES=mgmt`, `SNIFFER_RATE=160` (`80` or `40` Msps reduces CPU load for fewer channels), `SNIFFER_LO=2442e6`, `SNIFFER_CHANNELS=1-13`, `SNIFFER_GAIN=auto`, `SNIFFER_NOISE_DBM=-95`, `SNIFFER_WORKERS=2`, `SNIFFER_PUMP_CPU=1`, `SNIFFER_BEACON_DEDUP_MS=250`, `SNIFFER_TRIBAND=1`, `SNIFFER_MAC_DWELL_MS=110`, `SNIFFER_GPS=1`, `SNIFFER_GPS_CLOCK=1`, `SNIFFER_GPS_BAUD=921600`, `SNIFFER_BAD_FCS=0`, `SNIFFER_PHY_RECORDS=1`, `SNIFFER_EXTRA=""`.
+
+---
+
+## 4. Counter-Surveillance — SigWatch (`services/sigwatch/`)
+
+![SigWatch dashboard](images/ui-sigwatch.png)
+
+`w1700k-sigwatchd` is a lightweight companion service (`SIGWATCH_ENABLE=0` at boot, toggled from the Control Hub or `w1700k-sigwatch start`) that fuses live tri-band 802.11 management frames from `w1700k-sniffd` (`TCP :57012`, including embedded PPI/Kismet GPS coordinates) with strictly passive BLE advertisement scanning on the onboard **EFR32MG21** (`/dev/ttyS1`, Silicon Labs BGAPI at 115200 baud, zero RF transmit) and serves a live counter-surveillance SPA on `http://10.77.0.1:57018/`.
+
+- **Detection Categories:** ALPR & acoustic sensors (`ALPR`), law enforcement/bodycam beacons (`LE_GOV`), smart glasses & covert cameras (`GLASSES_CAM`), personal trackers (`TRACKER`), ASTM F3411 Drone Remote ID (`DRONE_RID`), skimmers/RF attacks/custom watchlist & allowlist rules persisted to `/tmp/w1700k-sigwatch-rules.jsonl`.
+- **HTTP/SSE Endpoints:** `GET /`, `GET /api/status`, `GET /api/sightings`, `GET /api/alerts`, `GET /api/events` (SSE), `GET /api/rules`, `POST /api/rules`, `POST /api/clear`.
+- **Configuration (`/etc/w1700k/sigwatch.conf`):** `SIGWATCH_ENABLE=0`, `SIGWATCH_PORT=57018`, `SIGWATCH_BLE=1`, `SIGWATCH_BLE_DEV=/dev/ttyS1`, `SIGWATCH_BLE_BAUD=115200`, `SIGWATCH_RULES=/tmp/w1700k-sigwatch-rules.jsonl`.
