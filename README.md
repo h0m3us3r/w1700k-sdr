@@ -34,6 +34,7 @@ register against a trace of MediaTek's own firmware, and takes its commands
 | Host | `w1700k-stream` receives the export and serves the IQ stream to every consumer on the host (shared memory, complex int16, gap-tagged), with an optional correction ("flatten") of the decimation's roll-off applied to the samples themselves; `w1700k-spectrum`: 262,144-point FFT at 100 frames/s over every sample, browser UI, live controls; `sdr-recv` records the stream; a SoapySDR module (`driver=w1700k`) gives it to GNU Radio and other SoapySDR programs |
 | On-unit 802.11 sniffer | `w1700k-sniffd` (`services/sniffer/`) decodes all 13 2.4 GHz channels simultaneously at 160 Msps plus 5/6 GHz hardware MAC monitor offload directly on the unit, streaming GPS-tagged `pcapng` over `TCP@10.77.0.1:57012` ([docs/services.md](docs/services.md), [docs/wifi-silicon-offload.md](docs/wifi-silicon-offload.md)) |
 | Control Hub & Wideband SDR | `w1700k-hubd` (`http://10.77.0.1/`) provides a single-portal Web UI and JSON API for switching mutually exclusive radio services, toggling GPS power, and monitoring live 5 s per-core CPU load; `w1700k-sdrd` launches unit-side Wideband SDR IQ export ([docs/services.md](docs/services.md)) |
+| On-unit Spectrum Analyzer | `w1700k-specd` (`http://10.77.0.1:57022/`) computes live wideband FFT spectrum & waterfall directly on the unit across 2.4/5/6 GHz over 1 GbE ([docs/services.md](docs/services.md)) |
 
 ## Links slower than 10 GbE
 
