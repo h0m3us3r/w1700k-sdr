@@ -9,7 +9,7 @@
 """Back up a unit running stock firmware and install the SDR system on it.
 
 Connect the unit's console (115200 8N1) and its lan3 port to this host, then run
-this and power the unit on when asked. See init/README.md.
+this and power the unit on when asked. See docs/quickstart.md.
 """
 import argparse
 from pathlib import Path

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """The W1700K's GPS receiver from the host: an Airoha AG3352 on the unit's high-speed serial
-port, which the unit hands to the host over ssh (`w1700k-gps link` there: platform/README.md,
+port, which the unit hands to the host over ssh (`w1700k-gps link` there: docs/ble-zigbee-and-gps.md,
 "The GPS receiver").
 
     w1700k gps status          whether it runs, what start-up does with it, whether its port is there

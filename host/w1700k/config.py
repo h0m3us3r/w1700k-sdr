@@ -209,4 +209,4 @@ def saved_eeprom():
     if len(found) == 1:
         return found[0]
     where = 'several units have a saved one; set "eeprom"' if found else 'run init/install or init/eeprom'
-    raise ConfigError(f'no calibration EEPROM: the unit gave none, and {where} (see host/w1700k/README.md)')
+    raise ConfigError(f'no calibration EEPROM: the unit gave none, and {where} (see docs/host-tools.md)')

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The receiver's controller for one caller at a time: a child process (by default `w1700k serve`)
-// speaking newline-delimited JSON, as host/w1700k/README.md describes it. A request is written and
+// speaking newline-delimited JSON, as docs/host-tools.md describes it. A request is written and
 // its reply waited for; the state and log events that arrive meanwhile are taken in passing.
 #pragma once
 
