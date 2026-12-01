@@ -116,13 +116,13 @@ static void write_file_atomic(const char *path, const char *text)
 	f = fopen(tmp, "w");
 	if (!f)
 		return;
-	fputs(text, f);
-	if (fflush(f) == 0 && fclose(f) == 0)
+	int werr = (fputs(text, f) == EOF) || ferror(f);
+	int cerr = fclose(f);
+
+	if (!werr && cerr == 0)
 		rename(tmp, path);
-	else {
-		fclose(f);
+	else
 		unlink(tmp);
-	}
 }
 
 /* ---- Device I/O (W1700K_SDR_CTL only; zero WFDMA / STREAM_RX) -------------------------------- */
@@ -276,13 +276,30 @@ static int build_status_json(void *ctx, char *buf, size_t cap)
 	else
 		snprintf(gain_s, sizeof(gain_s), "%d,%d", cfg.gain.lna, cfg.gain.lpf);
 
+	char err_esc[256];
+	size_t eo = 0;
+
+	for (size_t ei = 0; err_str[ei] && eo + 2 < sizeof(err_esc); ei++) {
+		unsigned char ch = (unsigned char)err_str[ei];
+
+		if (ch == '"' || ch == '\\') {
+			err_esc[eo++] = '\\';
+			err_esc[eo++] = (char)ch;
+		} else if (ch >= 0x20) {
+			err_esc[eo++] = (char)ch;
+		} else {
+			err_esc[eo++] = ' ';
+		}
+	}
+	err_esc[eo] = '\0';
+
 	int pos = snprintf(buf, cap,
 			   "{\"state\":\"%s\",\"demo\":%s,\"error\":\"%s\",\"viewers\":%d,"
 			   "\"config\":{\"bands_mask\":%u,\"rate_hz\":%d,\"avg_blocks\":%d,"
 			   "\"paused\":%s,\"gain\":\"%s\",\"agc\":%s,\"lna\":%d,\"lpf\":%d},"
 			   "\"stats\":{\"sweeps_total\":%llu,\"capture_errors\":%llu,\"retunes\":%llu,"
 			   "\"last_sweep_ms\":%.2f,\"avg_sweep_ms\":%.2f},\"bands\":[",
-			   state_str, app->o.demo ? "true" : "false", err_str, viewers,
+			   state_str, app->o.demo ? "true" : "false", err_esc, viewers,
 			   cfg.bands_mask, cfg.rate_hz, cfg.avg_blocks,
 			   cfg.paused ? "true" : "false", gain_s,
 			   cfg.gain.agc ? "true" : "false", cfg.gain.lna, cfg.gain.lpf,
@@ -795,7 +812,13 @@ int main(int argc, char **argv)
 	if (app.sweep_started)
 		pthread_join(app.sweep_thr, NULL);
 	snprintf(app.state_str, sizeof(app.state_str), "stopped");
-	write_status_and_state(&app);
+	if (app.o.status_path[0]) {
+		char sbuf[4096];
+		if (build_status_json(&app, sbuf, sizeof(sbuf)) > 0)
+			write_file_atomic(app.o.status_path, sbuf);
+	}
+	if (app.o.state_path[0])
+		unlink(app.o.state_path);
 	if (app.dev.fd >= 0)
 		close(app.dev.fd);
 	spec_http_free(app.http);

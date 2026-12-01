@@ -1989,6 +1989,7 @@ static int usage(void)
 		"       [--esb-script PATH] [--esb-run DIR] [--esb-pcap-port N] [--esb-http-port N]\n"
 		"       [--esb-video-script PATH] [--esb-video-run DIR] [--esb-video-port N]\n"
 		"       [--droneid-script PATH] [--droneid-run DIR] [--droneid-port N]\n"
+"       [--spectrum-script PATH] [--spectrum-run DIR] [--spectrum-port N]\n"
 		"       [--sdr-script PATH] [--sdr-run DIR] [--sdr-port N]\n"
 		"       [--tx-script PATH] [--tx-run DIR] [--tx-iq-port N] [--tx-ctl-port N]\n");
 	return 2;

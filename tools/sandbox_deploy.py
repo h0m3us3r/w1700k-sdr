@@ -32,6 +32,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import paramiko
 
@@ -40,37 +41,47 @@ ROOTFS_LIMIT = 7_618_560
 
 DEFAULT_SCRATCH = Path(os.environ.get('W1700K_SANDBOX_SCRATCH', '/tmp/w1700k-sandbox-scratch'))
 
-SERVICES = {
-    'sniffer':  ('services/sniffer/build.py',  ['services/sniffer/build/unit/w1700k-sniffd']),
-    'sigwatch': ('services/sigwatch/build.py', ['services/sigwatch/build/unit/w1700k-sigwatchd']),
-    'gps':      ('services/gps/build.py',      ['services/gps/build/unit/w1700k-gpsd']),
-    'spectrum': ('services/spectrum/build.py', ['services/spectrum/build/unit/w1700k-specd']),
-    'elrs':     ('services/elrs/build.py',     ['services/elrs/build/unit/w1700k-elrsd']),
-    'esb':      ('services/esb/build.py',      ['services/esb/build/unit/w1700k-esbd']),
-    'droneid':  ('services/droneid/build.py',  ['services/droneid/build/unit/w1700k-droneidd']),
-    'hub':      ('services/hub/build.py',      ['services/hub/build/unit/w1700k-hubd',
-                                                'services/hub/build/unit/w1700k-sdrd']),
-    'tx':       ('services/tx/build.py',       ['services/tx/build/unit/w1700k-txd']),
+RX_SERVICES = {
+    'sniffer':   ('services/sniffer/build.py',   ['services/sniffer/build/unit/w1700k-sniffd']),
+    'sigwatch':  ('services/sigwatch/build.py',  ['services/sigwatch/build/unit/w1700k-sigwatchd']),
+    'gps':       ('services/gps/build.py',       ['services/gps/build/unit/w1700k-gpsd']),
+    'spectrum':  ('services/spectrum/build.py',  ['services/spectrum/build/unit/w1700k-specd']),
+    'elrs':      ('services/elrs/build.py',      ['services/elrs/build/unit/w1700k-elrsd']),
+    'esb':       ('services/esb/build.py',       ['services/esb/build/unit/w1700k-esbd']),
+    'esb-video': ('services/esb-video/build.py', ['services/esb-video/build/unit/w1700k-esb-videod']),
+    'droneid':   ('services/droneid/build.py',   ['services/droneid/build/unit/w1700k-droneidd']),
+    'hub':       ('services/hub/build.py',       ['services/hub/build/unit/w1700k-hubd',
+                                                  'services/hub/build/unit/w1700k-sdrd']),
 }
+TX_SERVICES = {
+    'tx':        ('services/tx/build.py',        ['services/tx/build/unit/w1700k-txd']),
+}
+SERVICES = {**RX_SERVICES, **TX_SERVICES}
 
 OVERLAY_SCRIPTS = (
     'w1700k-dhcp', 'w1700k-droneid', 'w1700k-efr32', 'w1700k-elrs', 'w1700k-esb',
     'w1700k-esb-video', 'w1700k-gps', 'w1700k-gpsview', 'w1700k-hub', 'w1700k-keyslot',
     'w1700k-network', 'w1700k-sdr', 'w1700k-sigwatch', 'w1700k-sniffer',
-    'w1700k-spectrum', 'w1700k-tx',
+    'w1700k-spectrum',
 )
+TX_OVERLAY_SCRIPTS = ('w1700k-tx',)
 
 OVERLAY_CONFS = (
     'droneid.conf', 'elrs.conf', 'esb.conf', 'esb-video.conf', 'gpsview.conf',
-    'hub.conf', 'sdr.conf', 'sigwatch.conf', 'spectrum.conf', 'tx.conf',
+    'hub.conf', 'sdr.conf', 'sigwatch.conf', 'spectrum.conf',
 )
+TX_OVERLAY_CONFS = ('tx.conf',)
+TX_INITTAB_LINE = '::respawn:/usr/sbin/w1700k-tx run'
 
 
-def cmd_build(names):
-    targets = names or list(SERVICES.keys())
+def cmd_build(names, with_tx=False):
+    active = SERVICES if with_tx else RX_SERVICES
+    targets = names or [k for k in active if (ROOT / active[k][0]).is_file()]
     for name in targets:
         if name not in SERVICES:
             raise SystemExit(f'Unknown service "{name}". Choices: {", ".join(SERVICES)}')
+        if name in TX_SERVICES and not with_tx:
+            raise SystemExit('Service "tx" requires --with-tx (default builds are receive-only).')
         script, bins = SERVICES[name]
         print(f'==> Building {name} (unit)...')
         env = os.environ.copy()
@@ -81,7 +92,7 @@ def cmd_build(names):
             print(f'    {p.name}: {p.stat().st_size:,} B')
 
 
-def cmd_pack(scratch):
+def cmd_pack(scratch, with_tx=False):
     sq = scratch / 'sqtools/mksquashfs'
     unsq = scratch / 'sqtools/unsquashfs'
     unit_dir = scratch / 'rootfs_new_unit'
@@ -92,8 +103,9 @@ def cmd_pack(scratch):
         if not req.exists():
             raise SystemExit(f'Missing required sandbox asset: {req}')
 
-    # Copy all built unit binaries that exist
-    for _, (_, bins) in SERVICES.items():
+    # Copy all built unit binaries that exist (respecting --with-tx / --without-tx)
+    active = SERVICES if with_tx else RX_SERVICES
+    for _, (_, bins) in active.items():
         for b in bins:
             src = ROOT / b
             if src.is_file():
@@ -103,19 +115,26 @@ def cmd_pack(scratch):
 
     # Copy overlay scripts, configs, and inittab (never overwriting unit's network.conf / sniffer.conf / SSH keys)
     ov = ROOT / 'platform/rootfs/overlay'
-    for s in OVERLAY_SCRIPTS:
+    scripts = OVERLAY_SCRIPTS + (TX_OVERLAY_SCRIPTS if with_tx else ())
+    confs = OVERLAY_CONFS + (TX_OVERLAY_CONFS if with_tx else ())
+    for s in scripts:
         src = ov / 'usr/sbin' / s
         if src.is_file():
             dst = unit_dir / 'usr/sbin' / s
             shutil.copy2(src, dst)
             dst.chmod(0o755)
-    for c in OVERLAY_CONFS:
+    for c in confs:
         src = ov / 'etc/w1700k' / c
         if src.is_file():
             dst = unit_dir / 'etc/w1700k' / c
             shutil.copy2(src, dst)
             dst.chmod(0o644)
-    shutil.copy2(ov / 'etc/inittab', unit_dir / 'etc/inittab')
+    inittab_lines = (ov / 'etc/inittab').read_text().splitlines()
+    if not with_tx:
+        inittab_lines = [ln for ln in inittab_lines if ln.strip() != TX_INITTAB_LINE]
+        for stale in ('usr/sbin/w1700k-txd', 'usr/sbin/w1700k-tx', 'etc/w1700k/tx.conf'):
+            (unit_dir / stale).unlink(missing_ok=True)
+    (unit_dir / 'etc/inittab').write_text('\n'.join(inittab_lines) + '\n')
 
     # Ensure provisioned unit credentials are intact
     for rel, prov_name, mode in (
@@ -160,12 +179,17 @@ def cmd_pack(scratch):
 
 
 def ssh_connect(ip, key_path, timeout=5):
-    tmp_key = Path('/tmp/w1700k_key')
-    shutil.copy2(key_path, tmp_key)
-    tmp_key.chmod(0o600)
     c = paramiko.SSHClient()
     c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    c.connect(ip, username='root', key_filename=str(tmp_key), timeout=timeout)
+    with tempfile.TemporaryDirectory(prefix='w1700k-ssh-') as td:
+        os.chmod(td, 0o700)
+        tmp_key = Path(td) / 'id'
+        fd = os.open(tmp_key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, Path(key_path).read_bytes())
+        finally:
+            os.close(fd)
+        c.connect(ip, username='root', key_filename=str(tmp_key), timeout=timeout)
     return c
 
 
@@ -267,34 +291,42 @@ def cmd_push(scratch, ip, key_path, no_reboot=False):
 
 
 def main():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument('--scratch', type=Path, default=argparse.SUPPRESS)
+    common.add_argument('--ip', default=argparse.SUPPRESS)
+    common.add_argument('--key', type=Path, default=argparse.SUPPRESS)
+    common.add_argument('--with-tx', action='store_true', default=argparse.SUPPRESS)
+
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--scratch', type=Path, default=DEFAULT_SCRATCH)
     p.add_argument('--ip', default='10.77.0.1')
     p.add_argument('--key', type=Path, default=ROOT / '.ssh/id_ed25519')
+    p.add_argument('--with-tx', action='store_true', default=False,
+                   help='Include opt-in TX service (w1700k-txd / w1700k-tx); omitted by default')
     sub = p.add_subparsers(dest='cmd', required=True)
 
-    pb = sub.add_parser('build', help='Cross-compile unit services')
+    pb = sub.add_parser('build', parents=[common], help='Cross-compile unit services')
     pb.add_argument('services', nargs='*')
 
-    sub.add_parser('pack', help='Repack and verify -all-root SquashFS')
+    sub.add_parser('pack', parents=[common], help='Repack and verify -all-root SquashFS')
 
-    pp = sub.add_parser('push', help='Upload, stage, reboot, and confirm over SSH')
+    pp = sub.add_parser('push', parents=[common], help='Upload, stage, reboot, and confirm over SSH')
     pp.add_argument('--no-reboot', action='store_true')
 
-    pa = sub.add_parser('all', help='Build, pack, and push in one guarded flow')
+    pa = sub.add_parser('all', parents=[common], help='Build, pack, and push in one guarded flow')
     pa.add_argument('services', nargs='*')
     pa.add_argument('--no-reboot', action='store_true')
 
     args = p.parse_args()
     if args.cmd == 'build':
-        cmd_build(args.services)
+        cmd_build(args.services, with_tx=args.with_tx)
     elif args.cmd == 'pack':
-        cmd_pack(args.scratch)
+        cmd_pack(args.scratch, with_tx=args.with_tx)
     elif args.cmd == 'push':
         cmd_push(args.scratch, args.ip, args.key, no_reboot=args.no_reboot)
     elif args.cmd == 'all':
-        cmd_build(args.services)
-        cmd_pack(args.scratch)
+        cmd_build(args.services, with_tx=args.with_tx)
+        cmd_pack(args.scratch, with_tx=args.with_tx)
         cmd_push(args.scratch, args.ip, args.key, no_reboot=args.no_reboot)
 
 
