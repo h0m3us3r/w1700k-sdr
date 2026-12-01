@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Driver ABI layout, the unit-side clients, and source hygiene."""
-import ast
 import json
+import ast
 import re
 import subprocess
 import tempfile
@@ -23,17 +23,19 @@ LAYOUT = {
     'w1700k_sdr_mem_read': 24,
     'w1700k_sdr_stream_ring': 64, 'w1700k_sdr_stream_export': 32, 'w1700k_sdr_led': 4,
     'w1700k_sdr_export_header': 16, 'w1700k_sdr_stream_rx': 208, 'w1700k_sdr_ctl': 800,
+    'w1700k_sdr_stream_tx': 40,
     'w1700k_sdr_info.bar0_size': 24, 'w1700k_sdr_download.result': 56,
     'w1700k_sdr_stream_ring.ctrl': 64, 'w1700k_sdr_stream_rx.export': 32,
     'w1700k_sdr_stream_rx.buffers': 64, 'w1700k_sdr_stream_rx.export_slices': 168,
     'w1700k_sdr_stream_export.dst_mac': 18, 'w1700k_sdr_stream_export.drain_ms': 28,
     'w1700k_sdr_stream_export.flags': 26, 'w1700k_sdr_led.white': 3,
     'w1700k_sdr_export_header.seq': 8, 'w1700k_sdr_ctl.read': 528,
-    'w1700k_sdr_ctl.result': 784,
+    'w1700k_sdr_ctl.result': 784, 'w1700k_sdr_stream_tx.result': 36,
     'W1700K_SDR_GET_INFO': 0x80205100, 'W1700K_SDR_ACQUIRE_HOST': 0x5111,
     'W1700K_SDR_DOWNLOAD': 0xc0405115, 'W1700K_SDR_RESET_MT': 0x80205116,
     'W1700K_SDR_READ_MEM': 0x40185117, 'W1700K_SDR_STREAM_RX': 0xc0d0511f,
-    'W1700K_SDR_CTL': 0xc3205120, 'W1700K_SDR_LED': 0x40045121, 'abi': 5,
+    'W1700K_SDR_CTL': 0xc3205120, 'W1700K_SDR_LED': 0x40045121,
+    'W1700K_SDR_STREAM_TX': 0xc0285122, 'abi': 5,
 }
 
 

@@ -20,9 +20,15 @@ int main(int argc, char **argv)
 		{ "SAR", MT7996_PROBE_CTL_OP_SAR }, { "DELAY", MT7996_PROBE_CTL_OP_DELAY },
 	};
 
-	if (argc < 5 || (argc - 1) % 4)
+	int loopback = 0, start = 1;
+
+	if (argc >= 2 && strcmp(argv[1], "--loopback") == 0) {
+		loopback = 1;
+		start = 2;
+	}
+	if (argc - start < 4 || (argc - start) % 4)
 		return 2;
-	for (int i = 1; i + 3 < argc; i += 4) {
+	for (int i = start; i + 3 < argc; i += 4) {
 		unsigned int k;
 
 		for (k = 0; k < sizeof(ops) / sizeof(ops[0]) && strcmp(argv[i], ops[k].name); k++)
@@ -30,8 +36,9 @@ int main(int argc, char **argv)
 		if (k == sizeof(ops) / sizeof(ops[0]))
 			return 2;
 		/* the op word as a program holds it: the code, with flags and an argument above it */
-		puts(ctl_denied(ops[k].code | 0x12345u << 12, (uint32_t)strtoul(argv[i + 1], NULL, 16),
-				(uint32_t)strtoul(argv[i + 2], NULL, 16), (uint32_t)strtoul(argv[i + 3], NULL, 16))
+		puts(ctl_denied_mode(ops[k].code | 0x12345u << 12, (uint32_t)strtoul(argv[i + 1], NULL, 16),
+				     (uint32_t)strtoul(argv[i + 2], NULL, 16), (uint32_t)strtoul(argv[i + 3], NULL, 16),
+				     loopback)
 		     ? "denied" : "run");
 	}
 	return 0;

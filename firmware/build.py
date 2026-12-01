@@ -6,21 +6,21 @@
 # ///
 """Build our MT7996 firmware set into one directory, with firmware.json describing it.
 
-    uv run firmware/build.py [--out build]
+    python3 build.py [--out build]
 
 Containers, in download order: our ROM patch (only our hooks, rom_patch/patch.py), our WM (the
 radio code, the stream producer), our DSP image (spectrum occupancy) and our WA (the stream
 packer), own.py. No MediaTek byte.
 
-The compiler is clang 17 or newer, with its RISC-V target (or zig / ziglang as fallback): the
-firmware is built for rv32ima_zicsr, a name older ones refuse.
+The compiler is clang 17 or newer, with its RISC-V target: the firmware is built for
+rv32ima_zicsr, a name older ones refuse.
 """
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -40,6 +40,7 @@ ARCHITECTURES = (('rv32ima_zicsr', 'ilp32'), ('rv32imaf_zicsr_zifencei', 'ilp32f
 def check_clang():
     """Say what is wrong with a clang that cannot build the firmware, before it fails on the
     first file with a message that does not."""
+    import tempfile
     tools = toolchain.find_tools(('clang',))
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp, 'probe.c')
@@ -61,11 +62,11 @@ def _entry(role, name, data, flags=()):
             'flags': list(flags)}
 
 
-def build(out):
+def build(out, with_tx=False):
     # The ROM the set is for: the host loads it onto no other (rom_patch/patch.py).
     manifest = {'schema': SCHEMA, 'rom': {'base': patch.ROM_BASE, 'size': patch.ROM_BYTES, 'sha256': list(patch.ROM_SHA256)},
                 'containers': []}
-    for role, name, data, flags in [('patch', 'w1700k_rom_patch.bin', patch.build_own(), ())] + own.build():
+    for role, name, data, flags in [('patch', 'w1700k_rom_patch.bin', patch.build_own(), ())] + own.build(with_tx=with_tx):
         (out / name).write_bytes(data)
         manifest['containers'].append(_entry(role, name, data, flags))
     (out / 'firmware.json').write_text(json.dumps(manifest, indent=2) + '\n')
@@ -73,15 +74,22 @@ def build(out):
 
 
 def main(argv=None):
+    import os
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', type=Path, default=HERE / 'build')
+    tx_mode = ap.add_mutually_exclusive_group()
+    tx_mode.add_argument('--with-tx', action='store_true',
+                         help='include co-resident DSP TX engine, WM MEM_DMA/RX0 bridge, and guarded loopback ops')
+    tx_mode.add_argument('--without-tx', action='store_true',
+                         help='build strictly receive-only firmware (default)')
     args = ap.parse_args(argv)
+    with_tx = True if args.with_tx else (False if args.without_tx else os.environ.get('W1700K_TX') == '1')
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     for stale in out.glob('*.bin'):
         stale.unlink()
     check_clang()
-    manifest = build(out)
+    manifest = build(out, with_tx=with_tx)
     for entry in manifest['containers']:
         print(f"{entry['file']:<24} {entry['size']:>8}  {entry['sha256']}")
     return 0

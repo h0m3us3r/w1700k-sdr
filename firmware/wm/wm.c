@@ -21,6 +21,9 @@
 #include "../radio/stream_arm.h"
 #include "../wa/wa.h"
 #include "wm.h"
+#ifdef WM_WITH_TX
+#include "tx_bridge.h"
+#endif
 
 #define ST(off) R32(WM_STATUS + (off))
 
@@ -201,11 +204,18 @@ void wm_main(void)
 	asm volatile("csrw mie, zero" ::: "memory");
 	ctl_init(&c);
 	c.chunk = 0;
+#ifdef WM_WITH_TX
+	tx_bridge_init();
+#endif
 	ST(WM_STATE_AT) = WM_STATE_RUNNING;
 	asm volatile("fence" ::: "memory");
 	ST(WM_MAGIC_AT) = WM_MAGIC;
 	for (;;) {
 		ctl_step(&c);
+#ifdef WM_WITH_TX
+		if (!c.active)
+			tx_bridge_step();
+#endif
 		if (!(++n & 1023))
 			ST(WM_BEATS_AT) = n >> 10;
 		/* The ROM starts only us; the WA image is in its ILM (the ROM's download put it there). */

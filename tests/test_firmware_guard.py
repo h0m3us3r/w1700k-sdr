@@ -31,10 +31,11 @@ class Guard(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def judge(self, *ops):
+    def judge(self, *ops, loopback=False):
         """For each (name, a, b, c): True when the guard denies it."""
         words = [word if n == 0 else f'{word:x}' for op in ops for n, word in enumerate((*op, 0, 0, 0)[:4])]
-        out = subprocess.run([str(self.tool), *words], capture_output=True, text=True, check=True).stdout.split()
+        cmd = [str(self.tool), *(['--loopback'] if loopback else []), *words]
+        out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.split()
         self.assertEqual(len(out), len(ops))
         return [line == 'denied' for line in out]
 
@@ -104,6 +105,23 @@ class Guard(unittest.TestCase):
                   ('SAR', 1), ('DELAY', 0), ('AR', areg(1, 0, 0x004)), ('AW', areg(1, 0, 0x050), 0x1234),
                   ('ARMW', areg(0, 3, 0x100), 0xFF, 0x12), ('APOLL', areg(2, 4, 0x003), 1, 1), ('R32', 0x18060010),
                   ('POLL', 0x820E0000, 1, 1))
+
+    def test_guarded_loopback_mode_allows_on_die_loop_only(self):
+        """In loopback mode (WM_WITH_TX + WM_LOOPBACK_MAGIC), exact ADIE_CHAIN_EN_LOOP is allowed
+        while external TX, FEM/ePA pins, eFuses, MAC ARB_SCR, and all HAZARD accesses stay denied."""
+        for die in range(3):
+            enable = areg(die, 0, 0x010)
+            self.assertEqual(self.judge(('AW', enable, 0x40FBFBCF), loopback=True), [False])
+            self.assertEqual(self.judge(('AW', enable, 0x40FBFBCF), loopback=False), [True])
+            self.assertEqual(
+                self.judge(('AW', enable, 0x01F823C5),     # ADIE_CHAIN_EN_TX (external TX)
+                           ('ARMW', enable, 0, 0x40FBFBCF), # partial ARMW rejected
+                           ('AW', areg(die, TOP, 0x490), 1),
+                           ('AW', areg(die, TOP, 0x744), 3),
+                           ('W32', 0x70021008, 0x400000C0),
+                           ('W32', 0x820E3000, 0),
+                           loopback=True),
+                [True, True, True, True, True, True])
 
 
 if __name__ == '__main__':

@@ -41,6 +41,7 @@ register against a trace of MediaTek's own firmware, and takes its commands
 | ESB Video Monitor | `w1700k-esb-videod` (`http://10.77.0.1:57017/`) attaches to `w1700k-esbd` over Unix socket to classify devices and reassemble live wireless MJPEG video streams ([docs/services.md](docs/services.md)) |
 | DJI OcuSync DroneID tracker | `w1700k-droneidd` (`http://10.77.0.1:57016/`) decodes wideband 10 MHz DJI OcuSync DroneID telemetry bursts directly on the unit ([docs/services.md](docs/services.md)) |
 | On-unit Spectrum Analyzer | `w1700k-specd` (`http://10.77.0.1:57022/`) computes live wideband FFT spectrum & waterfall directly on the unit across 2.4/5/6 GHz over 1 GbE ([docs/services.md](docs/services.md)) |
+| Opt-in TX SDR (`--with-tx`) | Default images remain strictly receive-only; `uv run build.py --with-tx` adds `w1700k-txd` (`services/tx/`) and SoapySDR TX support (disabled at boot, internal loopback ePA OFF by default; [docs/tx-sdr.md](docs/tx-sdr.md)) |
 
 ## Links slower than 10 GbE
 

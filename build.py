@@ -76,6 +76,7 @@ TARGETS = {
     'droneid': ((), [['services/droneid/build.py', 'host']]),
     'spectrum': ((), [['services/spectrum/build.py', 'host']]),
     'hub': ((), [['services/hub/build.py', 'host']]),
+    'tx': ((), [['services/tx/build.py', 'host']]),
     'all': (('images', 'dumper', 'restorer', 'firmware', 'host', 'sniffer', 'sigwatch', 'gps', 'elrs', 'esb', 'esb-video', 'droneid', 'spectrum', 'hub'), []),
     'check': ((), [['tools/check_hw_names.py'], ['tools/test_report.py']]),
     'sweep': ((), [['tools/unit_sweep.py']]),
@@ -83,17 +84,18 @@ TARGETS = {
     'clean': ((), []),
     'distclean': ((), []),
 }
+TX_AWARE_TARGETS = {'firmware', 'sdr', 'rootfs'}
 # Targets that build only on Linux: elsewhere they are a container's work.
 LINUX_ONLY = {'toolchain', 'linux', 'sdr', 'rootfs', 'loader', 'images', 'dumper', 'restorer', 'host'}
 CLEAN = ('platform/build/buildroot', 'platform/build/linux', 'platform/build/loader', 'platform/build/dumper',
          'platform/build/restorer', 'platform/build/mkimage', 'platform/build/bootstrap', 'platform/build/images',
          'platform/build/rootfs-overlay', 'platform/build/logs', 'firmware/build', 'kernel/w1700k_sdr/build',
          'host/stream/build', 'host/spectrum/build', 'host/recv/build', 'host/soapy/build',
-         'services/sniffer/build', 'services/sigwatch/build', 'services/gps/build', 'services/elrs/build', 'services/esb/build', 'services/esb-video/build', 'services/droneid/build', 'services/spectrum/build', 'services/hub/build',
+         'services/sniffer/build', 'services/sigwatch/build', 'services/gps/build', 'services/elrs/build', 'services/esb/build', 'services/esb-video/build', 'services/droneid/build', 'services/spectrum/build', 'services/hub/build', 'services/tx/build',
          'tools/dsp/build', 'tests/build')
 DISTCLEAN = ('platform/build', 'firmware/build', 'kernel/w1700k_sdr/build',
              'host/stream/build', 'host/spectrum/build', 'host/recv/build', 'host/soapy/build',
-             'services/sniffer/build', 'services/sigwatch/build', 'services/gps/build', 'services/elrs/build', 'services/esb/build', 'services/esb-video/build', 'services/droneid/build', 'services/spectrum/build', 'services/hub/build',
+             'services/sniffer/build', 'services/sigwatch/build', 'services/gps/build', 'services/elrs/build', 'services/esb/build', 'services/esb-video/build', 'services/droneid/build', 'services/spectrum/build', 'services/hub/build', 'services/tx/build',
              'tools/dsp/build', 'tests/build')
 
 # ---- the container ---------------------------------------------------------------------------
@@ -116,6 +118,7 @@ ARTIFACTS = (('platform/build/images', None), ('firmware/build', None), ('tests/
              ('services/droneid/build/host', ('w1700k-droneidd',)), ('services/droneid/build/unit', ('w1700k-droneidd',)),
              ('services/spectrum/build/host', ('w1700k-specd',)), ('services/spectrum/build/unit', ('w1700k-specd',)),
              ('services/hub/build/host', ('w1700k-hubd', 'w1700k-sdrd')), ('services/hub/build/unit', ('w1700k-hubd', 'w1700k-sdrd')),
+             ('services/tx/build/host', ('w1700k-txd',)), ('services/tx/build/unit', ('w1700k-txd',)),
              ('kernel/w1700k_sdr/build', ('w1700k_sdr.ko',)), ('platform/build/logs', None))
 
 
@@ -123,12 +126,15 @@ class Failed(RuntimeError):
     pass
 
 
-def order(targets):
+def order(targets, with_tx=False):
     """`targets` and everything they need, each once, what is needed first."""
     out = []
 
     def visit(name):
-        for needed in TARGETS[name][0]:
+        needs = TARGETS[name][0]
+        if name == 'all' and with_tx:
+            needs = (*needs, 'tx')
+        for needed in needs:
             visit(needed)
         if name not in out:
             out.append(name)
@@ -151,14 +157,16 @@ def remove(paths):
         shutil.rmtree(ROOT / path, ignore_errors=True)
 
 
-def build(targets, env):
-    for target in order(targets):
+def build(targets, env, with_tx=False):
+    tx_flag = '--with-tx' if with_tx else '--without-tx'
+    for target in order(targets, with_tx=with_tx):
         if target == 'clean':
             remove(CLEAN)
         elif target == 'distclean':
             remove(DISTCLEAN)
         for command in TARGETS[target][1]:
-            run(command, env)
+            cmd = [*command, tx_flag] if target in TX_AWARE_TARGETS else command
+            run(cmd, env)
 
 
 # ---- copying between the checkout and the container's tree -----------------------------------
@@ -246,7 +254,7 @@ def image_tag():
     return f'{IMAGE}:{hashlib.sha256(DOCKERFILE.read_bytes()).hexdigest()[:12]}'
 
 
-def container_command(tool, targets, jobs, interactive, posix_user=None):
+def container_command(tool, targets, jobs, interactive, posix_user=None, with_tx=False):
     """The command that runs `targets` in the container."""
     command = [tool, 'run', '--rm', '--init', '-v', f'{ROOT}:{INSIDE_SOURCE}', '-v', f'{VOLUME}:{INSIDE_WORK}',
                '-e', f'HOME={INSIDE_WORK}/home']
@@ -260,6 +268,8 @@ def container_command(tool, targets, jobs, interactive, posix_user=None):
     command += [image_tag(), 'python3', f'{INSIDE_SOURCE}/build.py', '--inside']
     if jobs:
         command += ['--jobs', str(jobs)]
+    if with_tx:
+        command.append('--with-tx')
     return command + list(targets)
 
 
@@ -267,7 +277,7 @@ def volume_exists(tool):
     return subprocess.run([tool, 'volume', 'inspect', VOLUME], capture_output=True).returncode == 0
 
 
-def in_container(targets, jobs):
+def in_container(targets, jobs, with_tx=False):
     tool = engine()
     tag = image_tag()
     if subprocess.run([tool, 'image', 'inspect', tag], capture_output=True).returncode:
@@ -275,14 +285,14 @@ def in_container(targets, jobs):
         if subprocess.run([tool, 'build', '-t', tag, '-f', str(DOCKERFILE), str(DOCKERFILE.parent)]).returncode:
             raise Failed('the build image could not be made')
     user = f'{os.getuid()}:{os.getgid()}' if hasattr(os, 'getuid') and platform.system() == 'Linux' else None
-    command = container_command(tool, targets, jobs, sys.stdout.isatty(), user)
+    command = container_command(tool, targets, jobs, sys.stdout.isatty(), user, with_tx=with_tx)
     if subprocess.run(command).returncode:
         raise Failed('the build in the container failed')
 
 
 # ---- inside: copy in, build, copy out --------------------------------------------------------
 
-def inside(targets, jobs):
+def inside(targets, jobs, with_tx=False):
     """In the container: the checkout (mounted at /src) is copied into the volume, built there
     (a Linux filesystem, with the modes and the letter cases the build needs), and what was
     built is copied back."""
@@ -290,7 +300,8 @@ def inside(targets, jobs):
     Path(INSIDE_WORK, 'home').mkdir(parents=True, exist_ok=True)
     copied, removed = mirror(INSIDE_SOURCE, tree)
     print(f'build.py: {copied} files into the build tree, {removed} removed', flush=True)
-    command = [sys.executable, str(tree / 'build.py'), '--native',
+    tx_arg = ['--with-tx'] if with_tx else ['--without-tx']
+    command = [sys.executable, str(tree / 'build.py'), '--native', *tx_arg,
                *(['--jobs', str(jobs)] if jobs else []), *targets]
     status = subprocess.run(command, cwd=tree).returncode
     files = export(tree, INSIDE_SOURCE)
@@ -304,13 +315,21 @@ def main(argv=None):
     parser.add_argument('targets', nargs='*', metavar='TARGET', help='what to build (default: all)')
     parser.add_argument('--jobs', '-j', type=int, help='parallel compile jobs (default: JOBS, or all CPUs)')
     parser.add_argument('--list', action='store_true', help='print the targets and what each needs')
+    tx_mode = parser.add_mutually_exclusive_group()
+    tx_mode.add_argument('--with-tx', action='store_true',
+                         help='include the 3-band TX SDR service (services/tx) in sdr, rootfs, images, and all')
+    tx_mode.add_argument('--without-tx', action='store_true',
+                         help='build the receive-only image without services/tx (default; overrides W1700K_TX=1)')
     where = parser.add_mutually_exclusive_group()
     where.add_argument('--docker', action='store_true', help='run every target in the container')
     where.add_argument('--native', action='store_true', help='run every target here, whatever the system')
     where.add_argument('--inside', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    with_tx = True if args.with_tx else (False if args.without_tx else os.environ.get('W1700K_TX') == '1')
     if args.list:
         for name, (needs, _) in TARGETS.items():
+            if name == 'all' and with_tx:
+                needs = (*needs, 'tx')
             print(f'{name:<10} {" ".join(needs)}')
         return 0
     targets = args.targets or ['all']
@@ -319,17 +338,17 @@ def main(argv=None):
         parser.error('unknown target: ' + ', '.join(unknown) + ' (see --list)')
     if args.jobs is not None and args.jobs < 1:
         parser.error('--jobs: at least 1')
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', W1700K_TX='1' if with_tx else '0')
     if args.jobs:
         env['JOBS'] = str(args.jobs)
     try:
         if args.inside:
-            inside(targets, args.jobs)
+            inside(targets, args.jobs, with_tx=with_tx)
             return 0
         # Where each target given runs: in the container when asked to, or when this is not
         # Linux and the target or something it needs builds on Linux only.
         elsewhere = not args.native and (args.docker or platform.system() != 'Linux')
-        contained = [t for t in targets if elsewhere and (args.docker or set(order([t])) & LINUX_ONLY)]
+        contained = [t for t in targets if elsewhere and (args.docker or set(order([t], with_tx=with_tx)) & LINUX_ONLY)]
         cleaning = [t for t in targets if t in ('clean', 'distclean')]
         if elsewhere and cleaning:
             # the container's tree is build output too
@@ -338,13 +357,13 @@ def main(argv=None):
                 if 'distclean' in cleaning:
                     subprocess.run([tool, 'volume', 'rm', '-f', VOLUME], capture_output=True)
                 else:
-                    in_container(['clean'], args.jobs)
+                    in_container(['clean'], args.jobs, with_tx=with_tx)
             contained = [t for t in contained if t not in cleaning]
         if contained:
-            in_container(contained, args.jobs)
+            in_container(contained, args.jobs, with_tx=with_tx)
         here = [t for t in targets if t not in contained]
         if here:
-            build(here, env)
+            build(here, env, with_tx=with_tx)
     except Failed as failure:
         print(f'build.py: {failure}', file=sys.stderr)
         return 1

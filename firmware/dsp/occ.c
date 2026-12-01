@@ -354,6 +354,10 @@ void occ_serve(uint32_t req)
 }
 
 #ifndef OCC_NATIVE
+#ifdef DSP_WITH_TX
+#include "dsp_tx.h"
+#endif
+
 /* From start.S, its memory cleared, and for good. The request the core finds at its start is not
  * one for it: the WM asks with a number it has not seen answered. */
 void occ_main(void)
@@ -362,9 +366,15 @@ void occ_main(void)
 
 	W(OCC_REPORTS) = 0;
 	W(OCC_DONE) = last;
+#ifdef DSP_WITH_TX
+	dsp_tx_init();
+#endif
 	W(OCC_BOX_MAGIC) = OCC_MAGIC;
 	W(OCC_BOX_STATE) = OCC_STATE_RUNNING;
 	for (;;) {
+#ifdef DSP_WITH_TX
+		dsp_tx_poll();
+#endif
 		req = W(OCC_REQ);
 		if (req == last)
 			continue;

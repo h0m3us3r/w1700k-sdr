@@ -14,6 +14,7 @@ All on-unit user-space services live under [`services/`](../services/) and share
 | **ESB Video Monitor** | [`services/esb-video/`](../services/esb-video/) | `w1700k-esb-videod` | `w1700k-esb-video` / `esb-video.conf` | `http://10.77.0.1:57017/` | On-demand (companion to `esb`) |
 | **DJI OcuSync DroneID** | [`services/droneid/`](../services/droneid/) | `w1700k-droneidd` | `w1700k-droneid` / `droneid.conf` | `http://10.77.0.1:57016/` | On-demand |
 | **On-Unit Spectrum Analyzer** | [`services/spectrum/`](../services/spectrum/) | `w1700k-specd` | `w1700k-spectrum` / `spectrum.conf` | `http://10.77.0.1:57022/` | On-demand |
+| **Full-Duplex TX SDR** *(`--with-tx`)* | [`services/tx/`](../services/tx/) | `w1700k-txd` | `w1700k-tx` / `tx.conf` | `TCP/UDP :7701` (IQ), `TCP :7702` (JSON) | Disabled (`TX_ENABLE=0`, loopback ePA OFF) |
 
 ---
 
@@ -155,3 +156,9 @@ Key settings: `SNIFFER_ENABLE=1`, `SNIFFER_PORT=57012`, `SNIFFER_FORMAT=pcapng`,
 ![On-unit Spectrum Analyzer dashboard](images/ui-spectrum.png)
 
 `w1700k-specd` (`SPECTRUM_ENABLE=0` at boot, started via Control Hub or `w1700k-spectrum start`) computes live wideband FFT spectra and waterfalls directly on the AN7581 from the 1 GiB DMA ring (up to 320 Msps across 2.4 / 5 / 6 GHz) and streams compact binary spectrum frames to an embedded browser Web UI on `http://10.77.0.1:57022/` over standard 1 GbE Ethernet.
+
+---
+
+## 11. Full-Duplex TX SDR (`services/tx/`, opt-in `--with-tx`)
+
+Default builds (`uv run build.py` / `--without-tx`) omit `w1700k-txd`, `w1700k-tx`, `tx.conf`, and all TX firmware code, keeping standard images strictly receive-only. Passing `--with-tx` (or `W1700K_TX=1`) builds and stages the 3-band TX SDR service (`TCP/UDP :7701` IQ, `TCP :7702` JSON control, SoapySDR `SOAPY_SDR_TX`), which remains disabled at boot (`TX_ENABLE=0`) and defaults to non-radiating internal loopback with ePA OFF. See [tx-sdr.md](tx-sdr.md) for architecture, hardware safety guards, and SoapySDR usage.

@@ -134,6 +134,47 @@ void read(SoapySDR::Device *d, const std::string &format, long long want, const 
                 expected - first, rate, seconds);
 }
 
+void tx_state(SoapySDR::Device *d)
+{
+    const int tx = SOAPY_SDR_TX;
+    const size_t nch = d->getNumChannels(tx);
+    double full = 0;
+    const std::string native = nch ? d->getNativeStreamFormat(tx, 0, full) : "";
+    const SoapySDR::Range gr = nch ? d->getGainRange(tx, 0, "TX_DIGITAL") : SoapySDR::Range();
+    std::printf("{\"tx_channels\":%zu,\"full_duplex\":%s,\"antenna\":%s,\"freq\":%.3f,\"rate\":%.0f,"
+                "\"gain\":%.3f,\"gain_range\":[%.3f,%.3f,%.3f],\"formats\":%s,\"native\":%s,\"full_scale\":%.0f}\n",
+                nch, d->getFullDuplex(tx, 0) ? "true" : "false",
+                nch ? quote(d->getAntenna(tx, 0)).c_str() : "\"\"",
+                nch ? d->getFrequency(tx, 0) : 0.0,
+                nch ? d->getSampleRate(tx, 0) : 0.0,
+                nch ? d->getGain(tx, 0, "TX_DIGITAL") : 0.0,
+                gr.minimum(), gr.maximum(), gr.step(),
+                nch ? list(d->getStreamFormats(tx, 0)).c_str() : "[]",
+                quote(native).c_str(), full);
+}
+
+void write_tx(SoapySDR::Device *d, const std::string &format, long long total)
+{
+    const size_t elem = format == SOAPY_SDR_CF32 ? 8 : format == SOAPY_SDR_CS8 ? 2 : 4;
+    SoapySDR::Stream *stream = d->setupStream(SOAPY_SDR_TX, format, std::vector<size_t>{0});
+    const size_t mtu = d->getStreamMTU(stream);
+    std::vector<uint8_t> buf(mtu * elem, 0x5Au);
+    const int activated = d->activateStream(stream);
+    long long written = 0;
+    while (written < total) {
+        const size_t n = size_t(std::min<long long>(total - written, (long long)mtu));
+        const void *buffs[1] = {buf.data()};
+        int flags = 0;
+        const int r = d->writeStream(stream, buffs, n, flags, 0, 200000);
+        if (r < 0) throw std::runtime_error("writeStream returned " + std::to_string(r));
+        written += r;
+    }
+    d->deactivateStream(stream);
+    d->closeStream(stream);
+    std::printf("{\"activated\":%s,\"mtu\":%zu,\"written\":%lld}\n",
+                activated == 0 ? "true" : "false", mtu, written);
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -155,6 +196,11 @@ int main(int argc, char **argv)
         try {
             if (op == "state") {
                 state(d);
+            } else if (op == "tx_state") {
+                tx_state(d);
+            } else if (key.rfind("write:", 0) == 0) {
+                const size_t a = op.find(':', 6);
+                write_tx(d, op.substr(6, a - 6), std::atoll(op.substr(a + 1).c_str()));
             } else if (key.rfind("read:", 0) == 0) {
                 const size_t a = op.find(':', 5), b = op.find(':', a + 1);
                 read(d, op.substr(5, a - 5), std::atoll(op.substr(a + 1, b - a - 1).c_str()), op.substr(b + 1));
@@ -162,6 +208,7 @@ int main(int argc, char **argv)
                 const size_t a = op.find(':', 6), b = op.find(':', a + 1);
                 read(d, op.substr(6, a - 6), std::atoll(op.substr(a + 1, b - a - 1).c_str()), op.substr(b + 1), 2);
             } else {
+                const int tx = SOAPY_SDR_TX;
                 if (key == "antenna") d->setAntenna(rx, 0, value);
                 else if (key == "freq") d->setFrequency(rx, 0, std::atof(value.c_str()));
                 else if (key == "rate") d->setSampleRate(rx, 0, std::atof(value.c_str()));
@@ -169,6 +216,10 @@ int main(int argc, char **argv)
                 else if (key == "agc") d->setGainMode(rx, 0, value == "1");
                 else if (key.rfind("gain:", 0) == 0) d->setGain(rx, 0, key.substr(5), std::atof(value.c_str()));
                 else if (key == "gain") d->setGain(rx, 0, std::atof(value.c_str()));
+                else if (key == "tx_antenna") d->setAntenna(tx, 0, value);
+                else if (key == "tx_freq") d->setFrequency(tx, 0, std::atof(value.c_str()));
+                else if (key == "tx_rate") d->setSampleRate(tx, 0, std::atof(value.c_str()));
+                else if (key == "tx_gain") d->setGain(tx, 0, "TX_DIGITAL", std::atof(value.c_str()));
                 else if (key.rfind("setting:", 0) == 0) d->writeSetting(key.substr(8), value);
                 else throw std::runtime_error("unknown op " + op);
                 std::printf("{\"ok\":true}\n");

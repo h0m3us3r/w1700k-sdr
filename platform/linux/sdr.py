@@ -152,18 +152,33 @@ def spectrum():
     return ROOT / 'services/spectrum/build/unit/w1700k-specd'
 
 
-STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'elrs': elrs, 'esb': esb, 'esb-video': esb_video, 'droneid': droneid, 'spectrum': spectrum, 'hub': hub}
+def tx():
+    env = environment()
+    env['CROSS_COMPILE'] = cross()
+    if subprocess.run([sys.executable, str(ROOT / 'services/tx/build.py'), 'unit'], env=env).returncode:
+        raise cbuild.BuildFailed('the TX SDR service did not build')
+    return ROOT / 'services/tx/build/unit/w1700k-txd'
+
+
+RX_STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'sigwatch': sigwatch, 'gps': gps, 'elrs': elrs, 'esb': esb, 'esb-video': esb_video, 'droneid': droneid, 'spectrum': spectrum, 'hub': hub}
+TX_STEPS = {'tx': tx}
+STEPS = {**RX_STEPS, **TX_STEPS}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('steps', nargs='*', metavar='STEP', help=', '.join(STEPS) + ' (default: all)')
+    parser.add_argument('steps', nargs='*', metavar='STEP', help=', '.join(STEPS) + ' (default: RX-only; add --with-tx for tx)')
+    tx_mode = parser.add_mutually_exclusive_group()
+    tx_mode.add_argument('--with-tx', action='store_true', help='include the TX SDR service (services/tx) in default steps')
+    tx_mode.add_argument('--without-tx', action='store_true', help='exclude the TX SDR service from default steps (default)')
     args = parser.parse_args(argv)
     unknown = [step for step in args.steps if step not in STEPS]
     if unknown:
         parser.error('unknown step: ' + ', '.join(unknown))
+    with_tx = True if args.with_tx else (False if args.without_tx else os.environ.get('W1700K_TX') == '1')
+    default_steps = list(STEPS) if with_tx else list(RX_STEPS)
     try:
-        for step in args.steps or list(STEPS):
+        for step in args.steps or default_steps:
             STEPS[step]()
     except cbuild.BuildFailed as error:
         print(f'platform/linux/sdr.py: {error}', file=sys.stderr)

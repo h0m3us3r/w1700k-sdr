@@ -39,7 +39,7 @@ ENTRY_POINTS = sorted(
      and re.search(r"^if __name__ == '__main__':", p.read_text(), re.M)]
     + [p for p in [ROOT / 'host/bin/w1700k', *(ROOT / 'init').iterdir()] if p.is_file() and p.read_bytes().startswith(b'#!/usr/bin/env python3')])
 # The build's own: these are started through uv.
-BUILD_SCRIPTS = {'build.py', 'host/build.py', 'services/sniffer/build.py', 'services/sigwatch/build.py', 'services/gps/build.py', 'services/elrs/build.py', 'services/esb/build.py', 'services/esb-video/build.py', 'services/droneid/build.py', 'services/spectrum/build.py', 'services/hub/build.py', 'firmware/build.py', 'platform/linux/sdr.py',
+BUILD_SCRIPTS = {'build.py', 'host/build.py', 'services/sniffer/build.py', 'services/sigwatch/build.py', 'services/gps/build.py', 'services/elrs/build.py', 'services/esb/build.py', 'services/esb-video/build.py', 'services/droneid/build.py', 'services/spectrum/build.py', 'services/hub/build.py', 'services/tx/build.py', 'firmware/build.py', 'platform/linux/sdr.py',
                  'platform/linux/build.py', 'platform/rootfs/build.py', 'platform/loader/build.py', 'platform/dumper/build.py',
                  'platform/restorer/build.py', 'platform/images.py', 'tools/test_report.py', 'tools/check_hw_names.py',
                  'tools/r8152-rtl8159/build.py', 'services/sniffer/tools/design_filters.py'}
@@ -122,6 +122,10 @@ class TargetsTest(unittest.TestCase):
             self.assertEqual(len(seen), len(set(seen)))
         self.assertEqual(build.order(['all']), ['toolchain', 'linux', 'sdr', 'firmware', 'rootfs', 'loader', 'images',
                                                 'dumper', 'restorer', 'host', 'sniffer', 'sigwatch', 'gps', 'elrs', 'esb', 'esb-video', 'droneid', 'spectrum', 'hub', 'all'])
+        self.assertEqual(build.order(['all'], with_tx=True), ['toolchain', 'linux', 'sdr', 'firmware', 'rootfs',
+                                                              'loader', 'images', 'dumper', 'restorer', 'host',
+                                                              'sniffer', 'sigwatch', 'gps', 'elrs', 'esb',
+                                                              'esb-video', 'droneid', 'spectrum', 'hub', 'tx', 'all'])
         self.assertEqual(build.order(['rootfs', 'firmware']), ['toolchain', 'linux', 'sdr', 'firmware', 'rootfs'])
 
     def test_every_command_is_a_script_that_exists(self):
@@ -145,10 +149,32 @@ class TargetsTest(unittest.TestCase):
         listed = self.cli('--list')
         self.assertEqual(listed.returncode, 0)
         self.assertEqual([line.split()[0] for line in listed.stdout.splitlines()], list(build.TARGETS))
+        self.assertNotIn(' tx', [l for l in listed.stdout.splitlines() if l.startswith('all ')][0])
+        listed_tx = self.cli('--list', '--with-tx')
+        self.assertEqual(listed_tx.returncode, 0)
+        self.assertIn(' tx', [l for l in listed_tx.stdout.splitlines() if l.startswith('all ')][0])
         self.assertEqual(self.cli('nonsense').returncode, 2)
         self.assertEqual(self.cli('--jobs', '0', 'firmware').returncode, 2)
         self.assertEqual(self.cli('--docker', '--native', 'firmware').returncode, 2)
+        self.assertEqual(self.cli('--with-tx', '--without-tx', 'firmware').returncode, 2)
         self.assertIn('uv run build.py check', self.cli('--help').stdout)
+
+    def test_dual_tx_build_paths_in_sdr_and_rootfs(self):
+        self.assertNotIn('tx', sdr.RX_STEPS)
+        self.assertIn('tx', sdr.STEPS)
+        rootfs_mod = load('rootfs_build_script', ROOT / 'platform/rootfs/build.py')
+        rx_files = rootfs_mod.overlay_files(with_sdr=False, with_tx=False)
+        tx_files = rootfs_mod.overlay_files(with_sdr=False, with_tx=True)
+        for rel in ('usr/sbin/w1700k-tx', 'etc/w1700k/tx.conf'):
+            self.assertNotIn(rel, rx_files)
+            self.assertIn(rel, tx_files)
+        self.assertNotIn('w1700k-tx', rx_files['etc/inittab'][0].decode())
+        self.assertIn('::respawn:/usr/sbin/w1700k-tx run', tx_files['etc/inittab'][0].decode())
+        self.assertIn('firmware', build.TX_AWARE_TARGETS)
+        tx_cmd = build.container_command('docker', ['images'], 2, False, with_tx=True)
+        self.assertIn('--with-tx', tx_cmd)
+        rx_cmd = build.container_command('docker', ['images'], 2, False, with_tx=False)
+        self.assertNotIn('--with-tx', rx_cmd)
 
     def test_a_failing_step_stops_the_build_and_says_which(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -156,12 +182,12 @@ class TargetsTest(unittest.TestCase):
             shutil.copy(ROOT / 'build.py', tmp)
             (Path(tmp) / 'firmware').mkdir()
             (Path(tmp) / 'firmware/build.py').write_text('import sys\nsys.exit(3)\n')
-            (Path(tmp) / 'host').mkdir()
-            (Path(tmp) / 'host/build.py').write_text('open("ran", "w")\n')
-            result = subprocess.run([sys.executable, str(Path(tmp) / 'build.py'), '--native', 'firmware', 'host'],
+            (Path(tmp) / 'services/sniffer').mkdir(parents=True)
+            (Path(tmp) / 'services/sniffer/build.py').write_text('open("ran", "w")\n')
+            result = subprocess.run([sys.executable, str(Path(tmp) / 'build.py'), '--native', 'firmware', 'sniffer'],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 1)
-            self.assertIn('firmware/build.py --out firmware/build failed (3)', result.stderr)
+            self.assertIn('firmware/build.py --out firmware/build --without-tx failed (3)', result.stderr)
             self.assertFalse((Path(tmp) / 'ran').exists())
 
 
@@ -253,7 +279,7 @@ class ContainerTest(unittest.TestCase):
         # builds on Linux only
         handed = {t for t in build.TARGETS if set(build.order([t])) & build.LINUX_ONLY}
         self.assertEqual(handed, {'toolchain', 'linux', 'sdr', 'rootfs', 'loader', 'images', 'dumper', 'restorer', 'host', 'all'})
-        self.assertEqual(set(build.TARGETS) - handed, {'firmware', 'sniffer', 'sigwatch', 'gps', 'elrs', 'esb', 'esb-video', 'droneid', 'spectrum', 'hub', 'check', 'sweep', 'bench', 'clean', 'distclean'})
+        self.assertEqual(set(build.TARGETS) - handed, {'firmware', 'sniffer', 'sigwatch', 'gps', 'elrs', 'esb', 'esb-video', 'droneid', 'spectrum', 'hub', 'tx', 'check', 'sweep', 'bench', 'clean', 'distclean'})
 
     def test_no_container_program_is_said_plainly(self):
         env = dict(os.environ, PATH=str(self.tmp), W1700K_CONTAINER_ENGINE='')

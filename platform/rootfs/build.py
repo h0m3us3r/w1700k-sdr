@@ -51,6 +51,10 @@ DRONEID = ROOT / 'services/droneid/build/unit/w1700k-droneidd'
 SPECTRUM = ROOT / 'services/spectrum/build/unit/w1700k-specd'
 HUB = ROOT / 'services/hub/build/unit/w1700k-hubd'
 SDRD = ROOT / 'services/hub/build/unit/w1700k-sdrd'
+TX = ROOT / 'services/tx/build/unit/w1700k-txd'
+# Overlay files and inittab line included only when building the --with-tx path.
+TX_OVERLAY_FILES = {'usr/sbin/w1700k-tx', 'etc/w1700k/tx.conf'}
+TX_INITTAB_LINE = '::respawn:/usr/sbin/w1700k-tx run'
 SNIFFER_LICENSES = {'kissfft/COPYING': ROOT / 'services/common/third_party/kissfft/COPYING',
                     'minmea/LICENSE.MIT': ROOT / 'services/common/third_party/minmea/LICENSE.MIT',
                     'minmea/LICENSE.grants': ROOT / 'services/common/third_party/minmea/LICENSE.grants'}
@@ -171,20 +175,29 @@ def firmware_files(directory=FIRMWARE):
     return files
 
 
-def overlay_files(with_sdr):
+def overlay_files(with_sdr, with_tx=False):
     """Every overlay file as {relative path: (bytes, mode)}."""
     files = {}
     templates = UNIT / 'overlay'
     for path in sorted(templates.rglob('*')):
         if path.is_file():
             name = path.relative_to(templates).as_posix()
-            files[name] = (path.read_bytes(), overlay_mode(name))
+            if not with_tx and name in TX_OVERLAY_FILES:
+                continue
+            data = path.read_bytes()
+            if not with_tx and name == 'etc/inittab':
+                lines = [line for line in data.decode().splitlines(keepends=True)
+                         if line.strip() != TX_INITTAB_LINE]
+                data = ''.join(lines).encode()
+            files[name] = (data, overlay_mode(name))
     files['etc/fw_env.config'] = (fw_env_config().encode(), 0o644)
     if with_sdr:
-        missing = [path for path in [MODULE, *(CLIENT_DIR / name for name in CLIENTS), SNIFFER, SIGWATCH, GPS, ELRS, ESB, ESB_VIDEO, DRONEID, SPECTRUM, HUB, SDRD]
-                   if not path.is_file()]
-        require(not missing, 'missing ' + ', '.join(str(p.relative_to(ROOT)) for p in missing)
-                + '; run uv run platform/linux/sdr.py')
+        needed = [MODULE, *(CLIENT_DIR / name for name in CLIENTS), SNIFFER, SIGWATCH, GPS, ELRS, ESB, ESB_VIDEO, DRONEID, SPECTRUM, HUB, SDRD]
+        if with_tx:
+            needed.append(TX)
+        missing = [path for path in needed if not path.is_file()]
+        hint = '; run uv run platform/linux/sdr.py' + (' --with-tx' if with_tx else '')
+        require(not missing, 'missing ' + ', '.join(str(p.relative_to(ROOT)) for p in missing) + hint)
         files['lib/modules/w1700k_sdr.ko'] = (MODULE.read_bytes(), 0o644)
         for name in CLIENTS:
             files[f'usr/sbin/{name}'] = ((CLIENT_DIR / name).read_bytes(), 0o755)
@@ -199,6 +212,8 @@ def overlay_files(with_sdr):
         files[f'usr/sbin/{SPECTRUM.name}'] = (SPECTRUM.read_bytes(), 0o755)
         files[f'usr/sbin/{HUB.name}'] = (HUB.read_bytes(), 0o755)
         files[f'usr/sbin/{SDRD.name}'] = (SDRD.read_bytes(), 0o755)
+        if with_tx:
+            files[f'usr/sbin/{TX.name}'] = (TX.read_bytes(), 0o755)
         for name, path in SNIFFER_LICENSES.items():
             files[f'usr/share/licenses/{name}'] = (path.read_bytes(), 0o644)
         files.update(firmware_files())
@@ -283,9 +298,9 @@ def toolchain():
     print(f'rootfs: toolchain and packages built in {BUILDROOT_OUT}')
 
 
-def image():
+def image(with_tx=False):
     configure()
-    files = overlay_files(with_sdr=True)
+    files = overlay_files(with_sdr=True, with_tx=with_tx)
     inputs = [DEFCONFIG.read_text()] + [name.encode() + mode.to_bytes(2, 'little') + data
                                         for name, (data, mode) in sorted(files.items())]
     marker = BUILDROOT_OUT / '.w1700k-image'
@@ -294,16 +309,26 @@ def image():
         buildroot_make()
         marker.write_text(digest(*inputs))
     size = check_image()
-    print(f'rootfs: {ROOTFS_IMAGE} ({size} bytes)')
+    variant = 'with TX' if with_tx else 'RX-only (no TX)'
+    print(f'rootfs: {ROOTFS_IMAGE} ({size} bytes, {variant})')
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('step', choices=('toolchain', 'image'))
-    args = parser.parse_args()
+    tx_mode = parser.add_mutually_exclusive_group()
+    tx_mode.add_argument('--with-tx', action='store_true',
+                         help='include w1700k-txd, w1700k-tx, tx.conf, and its inittab entry')
+    tx_mode.add_argument('--without-tx', action='store_true',
+                         help='omit TX files from the rootfs (default RX-only path)')
+    args = parser.parse_args(argv)
     os.umask(0o022)
-    {'toolchain': toolchain, 'image': image}[args.step]()
+    with_tx = True if args.with_tx else (False if args.without_tx else os.environ.get('W1700K_TX') == '1')
+    if args.step == 'toolchain':
+        toolchain()
+    else:
+        image(with_tx=with_tx)
     return 0
 
 
