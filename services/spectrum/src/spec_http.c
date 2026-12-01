@@ -81,8 +81,8 @@ static void close_client_locked(struct spec_http *s, int idx)
 	}
 	if (c->is_sse) {
 		c->is_sse = 0;
-		if (s->sse_count > 0)
-			s->sse_count--;
+		if (__atomic_load_n(&s->sse_count, __ATOMIC_RELAXED) > 0)
+			__atomic_sub_fetch(&s->sse_count, 1, __ATOMIC_RELAXED);
 	}
 	free(c->heap_buf);
 	free(c->sse_buf);
@@ -192,6 +192,8 @@ static void queue_static_resp(struct http_client *c, int code, const char *statu
 			    "Access-Control-Allow-Headers: Content-Type\r\n"
 			    "Connection: close\r\n\r\n",
 			    code, status, ctype, body_len);
+	if (hlen < 0 || (size_t)hlen >= sizeof(hdr))
+		return;
 	uint8_t *buf = malloc((size_t)hlen + body_len);
 
 	if (!buf)
@@ -305,16 +307,20 @@ static void handle_request(struct spec_http *s, int idx)
 			"Access-Control-Allow-Origin: *\r\n"
 			"Connection: keep-alive\r\n\r\n"
 			": connected\n\n";
-		c->sse_buf = malloc(HTTP_SSE_BUF_CAP);
-		if (!c->sse_buf) {
+		char *sse_buf = malloc(HTTP_SSE_BUF_CAP);
+		pthread_mutex_lock(&s->lock);
+		if (!sse_buf) {
 			close_client_locked(s, idx);
+			pthread_mutex_unlock(&s->lock);
 			return;
 		}
-		c->is_sse = 1;
-		__atomic_add_fetch(&s->sse_count, 1, __ATOMIC_RELAXED);
+		c->sse_buf = sse_buf;
 		c->sse_len = 0;
 		c->last_tx_ms = mono_ms();
 		sse_append_locked(c, sse_hdr, sizeof(sse_hdr) - 1, c->last_tx_ms);
+		c->is_sse = 1;
+		__atomic_add_fetch(&s->sse_count, 1, __ATOMIC_RELEASE);
+		pthread_mutex_unlock(&s->lock);
 		return;
 	}
 	if (!strcmp(method, "POST") && !strcmp(path, "/api/control")) {
@@ -466,7 +472,7 @@ int spec_http_poll(struct spec_http *s, int timeout_ms)
 					size_t clen = parse_content_length(c->req, hdr_end);
 					size_t hlen = (size_t)((hdr_end + 4) - c->req);
 
-					if (hlen + clen > sizeof(c->req) - 1) {
+					if (clen > sizeof(c->req) - 1 - hlen) {
 						queue_static_resp(c, 413, "Payload Too Large", "text/plain",
 								  "too large\n", 10);
 					} else if (c->req_len >= hlen + clen) {
