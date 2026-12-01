@@ -88,6 +88,8 @@ sudo sysctl -w net.core.rmem_max=67108864
 # Linux, macOS, or Windows (uv resolves pyserial automatically via PEP 723):
 uv run init/install.py --list-ports       # see detected COMx / /dev/cu.* / /dev/ttyUSB* ports
 uv run init/install.py                    # power the unit on when prompted (~5 minutes)
+# Optional opt-in: enable EFR32 BLE (/dev/ttyS1) and/or AG3352 GPS (/dev/ttyS2) during install:
+uv run init/install.py --enable-ble --enable-gps
 ```
 
 - **Windows & macOS:**
@@ -135,7 +137,7 @@ Once the unit boots, the **Control Hub** (`w1700k-hubd`) is always listening on 
 
 | Service | URL / Command | Notes |
 | --- | --- | --- |
-| **Control Hub (Launcher)** | `http://10.77.0.1/` | Launch/stop any service or Wideband SDR stream, monitor live status & 5 s CPU usage, toggle GPS power/boot, jump to each SPA, or free the radio |
+| **Control Hub (Launcher)** | `http://10.77.0.1/` | Launch/stop any service or Wideband SDR stream, monitor live status & 5 s CPU usage, toggle GPS and EFR32 BLE power/boot (`--keep`), jump to each SPA, or free the radio |
 | **802.11 Wi-Fi Sniffer** | `nc 10.77.0.1 57012 \| wireshark -k -i -` | Active at boot by default (`w1700k-sniffer`); simultaneous tri-band 2.4/5/6 GHz PCAPng (PPI/radiotap + GPS) |
 | **Counter-Surveillance (SigWatch)** | `http://10.77.0.1:57018/` | Companion to `sniffer` + passive EFR32MG21 BLE (`w1700k-sigwatch start`); ALPR, LE, smart glasses, trackers, Drone Remote ID & custom rules |
 | **GNSS / GPS Viewer** | `http://10.77.0.1:57019/` | Independent of MT7996 (`w1700k-gpsview start`); AG3352Q skyplot, WAAS/SBAS, RTK RTCM3 (`TCP :57020`), NMEA mirror (`127.0.0.1:57021`), 1 Hz AGC & L1 Jamming scanner |
