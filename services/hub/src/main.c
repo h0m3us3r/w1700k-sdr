@@ -89,6 +89,7 @@ struct hub_cfg {
 	const char *status_file;
 	const char *port_file;
 	const char *gps_script;
+	const char *efr32_script;
 	struct service_cfg svcs[NUM_SERVICES];
 };
 
@@ -115,6 +116,7 @@ struct action_job {
 	int client_idx;
 	int is_all;
 	int is_gps;
+	int is_efr32;		/* 1 when running w1700k-efr32 on|off [--keep] */
 	int svc_idx;		/* single service index, or current index in all-stop */
 	const char *cmd;	/* "start", "stop", "on", or "off" */
 	const char *arg2;	/* optional second arg (e.g. "--keep" for w1700k-gps) */
@@ -164,6 +166,7 @@ struct hub_server {
 	struct action_job job;
 	struct cpu_meter cpu;
 	struct gps_hw_state gps_hw;
+	struct gps_hw_state efr32_hw;
 	uint64_t requests;
 	char *radio_buf;
 	char *svc_buf;
@@ -389,13 +392,13 @@ static int json_get_bool(const char *body, const char *key, int *out)
 	return 0;
 }
 
-/* Query `w1700k-gps status` (cached 5s, forced after GPS control actions). */
-static void gps_hw_poll(struct hub_server *h, int force)
+/* Query `w1700k-gps status` or `w1700k-efr32 status` (cached 5s, forced after control actions). */
+static void hw_switch_poll(const char *script, const char *key_prefix, struct gps_hw_state *g, int force)
 {
-	struct gps_hw_state *g = &h->gps_hw;
 	uint64_t now = now_ms();
+	size_t klen = strlen(key_prefix);
 
-	if (!h->cfg.gps_script || access(h->cfg.gps_script, X_OK) != 0) {
+	if (!script || access(script, X_OK) != 0) {
 		g->available = 0;
 		g->valid = 0;
 		return;
@@ -430,9 +433,9 @@ static void gps_hw_poll(struct hub_server *h, int force)
 		dup2(pfd[1], STDERR_FILENO);
 		close(pfd[0]);
 		close(pfd[1]);
-		char *argv[3] = { (char *)h->cfg.gps_script, "status", NULL };
+		char *argv[3] = { (char *)script, "status", NULL };
 
-		execv(h->cfg.gps_script, argv);
+		execv(script, argv);
 		_exit(127);
 	}
 	close(pfd[1]);
@@ -463,14 +466,24 @@ static void gps_hw_poll(struct hub_server *h, int force)
 	char *save = NULL;
 
 	for (char *tok = strtok_r(buf, " \t\r\n", &save); tok; tok = strtok_r(NULL, " \t\r\n", &save)) {
-		if (!strncmp(tok, "gps=", 4))
-			snprintf(g->gps, sizeof(g->gps), "%s", tok + 4);
+		if (!strncmp(tok, key_prefix, klen))
+			snprintf(g->gps, sizeof(g->gps), "%s", tok + klen);
 		else if (!strncmp(tok, "start=", 6))
 			snprintf(g->start, sizeof(g->start), "%s", tok + 6);
 		else if (!strncmp(tok, "port=", 5))
 			snprintf(g->port, sizeof(g->port), "%s", tok + 5);
 	}
 	g->valid = 1;
+}
+
+static void gps_hw_poll(struct hub_server *h, int force)
+{
+	hw_switch_poll(h->cfg.gps_script, "gps=", &h->gps_hw, force);
+}
+
+static void efr32_hw_poll(struct hub_server *h, int force)
+{
+	hw_switch_poll(h->cfg.efr32_script, "efr32=", &h->efr32_hw, force);
 }
 
 /* ---- /proc scanner (skipping zombies), JSON reader, atomic file writer ----------------------- */
@@ -783,11 +796,13 @@ static void job_finish(struct hub_server *h)
 	char resp[8192];
 	struct sb sb;
 	int rc = j->any_fail;
-	const char *svc_name = j->is_gps ? "gps" : (j->is_all ? "all" : h->cfg.svcs[j->svc_idx].id);
+	const char *svc_name = j->is_gps ? "gps" : (j->is_efr32 ? "efr32" : (j->is_all ? "all" : h->cfg.svcs[j->svc_idx].id));
 	const char *out_text = j->is_all ? j->agg_out : j->step_out;
 
 	if (j->is_gps)
 		gps_hw_poll(h, 1);
+	else if (j->is_efr32)
+		efr32_hw_poll(h, 1);
 
 	sb_init(&sb, resp, sizeof(resp));
 	sb_printf(&sb, "{\"ok\":%s,\"service\":", rc == 0 ? "true" : "false");
@@ -824,7 +839,7 @@ static int job_spawn_step(struct hub_server *h)
 		return 0;
 	}
 
-	const char *script = j->is_gps ? h->cfg.gps_script : h->cfg.svcs[j->svc_idx].script;
+	const char *script = j->is_gps ? h->cfg.gps_script : (j->is_efr32 ? h->cfg.efr32_script : h->cfg.svcs[j->svc_idx].script);
 
 	if (!script || access(script, X_OK) != 0) {
 		snprintf(j->step_out, sizeof(j->step_out), "%s: %s", script ? script : "(null)", strerror(errno));
@@ -1260,6 +1275,18 @@ static int build_services_json(struct hub_server *h, char *buf, size_t cap)
 	} else {
 		sb_puts(&sb, ",\"gps_hw\":{\"available\":false}");
 	}
+	efr32_hw_poll(h, 0);
+	if (h->efr32_hw.available && h->efr32_hw.valid) {
+		sb_puts(&sb, ",\"efr32_hw\":{\"available\":true,\"efr32\":");
+		sb_put_json_str(&sb, h->efr32_hw.gps);
+		sb_puts(&sb, ",\"start\":");
+		sb_put_json_str(&sb, h->efr32_hw.start);
+		sb_puts(&sb, ",\"port\":");
+		sb_put_json_str(&sb, h->efr32_hw.port);
+		sb_puts(&sb, "}");
+	} else {
+		sb_puts(&sb, ",\"efr32_hw\":{\"available\":false}");
+	}
 	sb_printf(&sb, ",\"requests\":%llu}\n", (unsigned long long)h->requests);
 
 	if (sb.truncated)
@@ -1671,6 +1698,31 @@ static void handle_action(struct hub_server *h, int cidx, const char *body)
 		job_spawn_step(h);
 		return;
 	}
+	if (strcmp(svc, "efr32") == 0) {
+		int is_on = (strcmp(action, "on") == 0);
+		int is_off = (strcmp(action, "off") == 0);
+		int keep = 0;
+
+		if (!is_on && !is_off) {
+			const char *err = "{\"ok\":false,\"error\":\"action must be on or off for service=efr32\"}\n";
+
+			set_response(c, 400, "Bad Request", "application/json", (const uint8_t *)err, strlen(err));
+			return;
+		}
+		json_get_bool(body, "keep", &keep);
+		memset(&h->job, 0, sizeof(h->job));
+		h->job.active = 1;
+		h->job.client_idx = cidx;
+		h->job.is_efr32 = 1;
+		h->job.cmd = is_on ? "on" : "off";
+		h->job.arg2 = keep ? "--keep" : NULL;
+		h->job.pid = -1;
+		h->job.pipe_fd = -1;
+		c->mode = CLI_WAIT_ACTION;
+		c->mode_start_ms = now_ms();
+		job_spawn_step(h);
+		return;
+	}
 
 	int is_start = (strcmp(action, "start") == 0);
 	int is_stop = (strcmp(action, "stop") == 0);
@@ -1984,7 +2036,7 @@ static int usage(void)
 		"usage: w1700k-hubd [--listen ADDRESS] [--port N] [--state FILE] [--status FILE] [--port-file FILE]\n"
 		"       [--sniffer-script PATH] [--sniffer-run DIR] [--sniffer-port N]\n"
 		"       [--sigwatch-script PATH] [--sigwatch-run DIR] [--sigwatch-port N]\n"
-		"       [--gps-script PATH] [--gpsview-script PATH] [--gpsview-run DIR] [--gpsview-port N] [--gpsview-raw-port N]\n"
+		"       [--gps-script PATH] [--efr32-script PATH] [--gpsview-script PATH] [--gpsview-run DIR] [--gpsview-port N] [--gpsview-raw-port N]\n"
 		"       [--elrs-script PATH] [--elrs-run DIR] [--elrs-port N]\n"
 		"       [--esb-script PATH] [--esb-run DIR] [--esb-pcap-port N] [--esb-http-port N]\n"
 		"       [--esb-video-script PATH] [--esb-video-run DIR] [--esb-video-port N]\n"
@@ -2021,6 +2073,8 @@ static int parse_args(int argc, char **argv, struct hub_cfg *c)
 			c->port_file = v;
 		} else if (!strcmp(a, "--gps-script")) {
 			c->gps_script = v;
+		} else if (!strcmp(a, "--efr32-script")) {
+			c->efr32_script = v;
 		} else if (!strcmp(a, "--sniffer-script")) {
 			c->svcs[SVC_SNIFFER].script = v;
 		} else if (!strcmp(a, "--sniffer-run")) {
@@ -2122,6 +2176,7 @@ int main(int argc, char **argv)
 		.port = 80,
 		.state_file = "/tmp/w1700k-state.json",
 		.gps_script = "/usr/sbin/w1700k-gps",
+		.efr32_script = "/usr/sbin/w1700k-efr32",
 		.svcs = {
 			[SVC_SNIFFER] = {
 				.id = "sniffer",
