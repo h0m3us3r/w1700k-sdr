@@ -106,7 +106,10 @@ func TestHTTPAPIFiltersToVideoTXByDefault(t *testing.T) {
 }
 
 func BenchmarkFullPipeline(b *testing.B) {
-	const samplePath = "/home/node/.gemini/antigravity-cli/brain/6ceca73f-d110-4eba-bdf6-81e8869b1fab/scratch/live_debug.pcap"
+	samplePath := os.Getenv("ESB_BENCH_PCAP")
+	if samplePath == "" {
+		b.Skip("ESB_BENCH_PCAP not set")
+	}
 	pcapBytes, err := os.ReadFile(samplePath)
 	if err != nil {
 		b.Skipf("sample pcap not available: %v", err)
@@ -119,7 +122,10 @@ func BenchmarkFullPipeline(b *testing.B) {
 }
 
 func BenchmarkFullPipelineWithViewer(b *testing.B) {
-	const samplePath = "/home/node/.gemini/antigravity-cli/brain/6ceca73f-d110-4eba-bdf6-81e8869b1fab/scratch/live_debug.pcap"
+	samplePath := os.Getenv("ESB_BENCH_PCAP")
+	if samplePath == "" {
+		b.Skip("ESB_BENCH_PCAP not set")
+	}
 	pcapBytes, err := os.ReadFile(samplePath)
 	if err != nil {
 		b.Skipf("sample pcap not available: %v", err)
