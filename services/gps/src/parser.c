@@ -432,6 +432,8 @@ static void handle_pair(struct gnss_state *st, char *f[], int nf, uint64_t now_m
 			st->jam_sweeps_total = atoi(f[4]);
 			if (st->jam_sweeps_total < 1)
 				st->jam_sweeps_total = 10;
+			else if (st->jam_sweeps_total > 100)
+				st->jam_sweeps_total = 100;
 			st->jam_step_hz = (uint32_t)strtoul(f[5], NULL, 10);
 			st->jam_bw_hz = (uint32_t)strtoul(f[6], NULL, 10);
 			if (st->jam_start_hz > 0) {
