@@ -98,7 +98,15 @@ def hub():
     return [ROOT / 'services/hub/build/unit/w1700k-hubd', ROOT / 'services/hub/build/unit/w1700k-sdrd']
 
 
-STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'hub': hub}
+def droneid():
+    env = environment()
+    env['CROSS_COMPILE'] = cross()
+    if subprocess.run([sys.executable, str(ROOT / 'services/droneid/build.py'), 'unit'], env=env).returncode:
+        raise cbuild.BuildFailed('the droneid tracker did not build')
+    return ROOT / 'services/droneid/build/unit/w1700k-droneidd'
+
+
+STEPS = {'module': module, 'clients': clients, 'sniffer': sniffer, 'droneid': droneid, 'hub': hub}
 
 
 def main(argv=None):
