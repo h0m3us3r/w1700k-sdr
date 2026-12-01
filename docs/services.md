@@ -54,8 +54,8 @@ Single-threaded `poll()` HTTP/1.1 portal listening on `http://10.77.0.1/` (confi
 - **5-second System CPU Meter:** Samples `/proc/stat` (aggregate + per-core active ticks) and `/proc/loadavg` every 5 seconds (with an initial 1-second warm-up sample) and exposes `system: {cpu_pct, ncpus, cores, load1, sample_s}` in `/api/services`, rendered as a live bar + per-core chips on the Hub dashboard.
 - **HTTP API:**
   - `GET /` — Embedded Control Hub SPA.
-  - `GET /api/services` (alias `GET /api/status`) — Live JSON status of all managed services (`sniffer`, `sigwatch`, `gpsview`, `elrs`, `esb`, `esb-video`, `droneid`, `spectrum`, `sdr`, plus opt-in `tx`), active radio owner, GPS hardware/port state, and `system` CPU telemetry.
-  - `POST /api/action` — JSON control endpoint supporting service `start` / `stop` (with optional SDR/TX runtime overrides), `{"service":"all","action":"stop"}` (stops every service and releases `/dev/w1700k-sdr`), and `gps` hardware power & `--keep` boot switch toggling.
+  - `GET /api/services` (alias `GET /api/status`) — Live JSON status of all managed services (`sniffer`, `sigwatch`, `gpsview`, `elrs`, `esb`, `esb-video`, `droneid`, `spectrum`, `sdr`, plus opt-in `tx`), active radio owner, GPS & EFR32 BLE hardware/port state, and `system` CPU telemetry.
+  - `POST /api/action` — JSON control endpoint supporting service `start` / `stop` (with optional SDR/TX runtime overrides), `{"service":"all","action":"stop"}` (stops every service and releases `/dev/w1700k-sdr`), and `gps` / `efr32` hardware power & `--keep` boot switch toggling.
 
 ### Wideband SDR Launcher (`w1700k-sdrd`)
 
