@@ -21,6 +21,8 @@
 #define PACKED MT7996_IQ_CHUNK_PACKED_BYTES
 #define REDUCED MT7996_IQ_CHUNK_RADIO14_BYTES		/* a radio-reduced chunk: its data, then the trailer */
 #define REDUCED_DATA MT7996_IQ_RADIO14_DATA_BYTES
+#define REDUCED16 MT7996_IQ_CHUNK_RADIO16_BYTES		/* the same at 8 bits (the schedule's reduce is 2) */
+#define REDUCED16_DATA MT7996_IQ_RADIO16_DATA_BYTES
 
 /* The producer's results (RES_ADDR; host/w1700k/stream.py RES32 / RES64 mirror the order). */
 struct res {
@@ -53,7 +55,8 @@ struct shared {
 struct sched {
 	uint32_t wa_mask, wm_mask;	/* the positions (bit k % PERIOD) the WA and the WM pack */
 	uint32_t wa_n, wm_n;		/* how many each */
-	uint32_t reduce;		/* 1: those chunks are reduced to 14 bits (REDUCED bytes), 0: packed to 28 */
+	uint32_t reduce;		/* 1: those chunks are reduced to 14 bits (REDUCED bytes), 2: to 16 (REDUCED16),
+					 * 0: packed to 28 */
 	uint8_t slot[PERIOD];		/* a packed position's index among its packer's */
 };
 
@@ -155,6 +158,7 @@ static inline void cache_wbinval_all(void)
 
 void pack_words(uint32_t src, uint32_t dst, uint32_t bytes);
 void reduce14_words(uint32_t src, uint32_t dst, uint32_t bytes, uint32_t shift);
+void reduce16_words(uint32_t src, uint32_t dst, uint32_t bytes, uint32_t shift);
 
 /* The host's shift for reduced chunks (the mailbox word, 0..7). */
 static inline uint32_t host_shift(void)
@@ -166,4 +170,15 @@ static inline uint32_t host_shift(void)
 static inline void reduced_trailer(uint32_t buffer, uint32_t shift)
 {
 	R32(buffer + REDUCED_DATA) = MT7996_IQ_RADIO14_TRAILER | shift;
+}
+
+static inline void reduced16_trailer(uint32_t buffer, uint32_t shift)
+{
+	R32(buffer + REDUCED16_DATA) = MT7996_IQ_RADIO16_TRAILER | shift;
+}
+
+/* A packed or reduced chunk's bytes under the schedule. */
+static inline uint32_t packed_bytes(const struct sched *s)
+{
+	return s->reduce == 2 ? REDUCED16 : s->reduce ? REDUCED : PACKED;
 }

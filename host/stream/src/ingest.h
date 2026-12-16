@@ -30,6 +30,7 @@ public:
     void put_packed(uint64_t run, uint64_t index, const uint8_t *packed);
     void put_reduced(uint64_t run, uint64_t index, unsigned format, unsigned scale, const uint8_t *reduced);
     bool put_radio14(uint64_t run, uint64_t index, const uint8_t *chunk);
+    bool put_radio16(uint64_t run, uint64_t index, const uint8_t *chunk);
     // After slot `index` was filed reduced: whether a radio chunk here or beside it was cut under
     // a shift too small for what the unit measured in the slice next to it (its samples may wrap).
     bool suspect(uint64_t run, uint64_t index) const;
@@ -47,7 +48,7 @@ private:
     void claim(uint64_t index);
     // What a reduced slot was cut under, for the check of a split stream's radio chunks against
     // their neighbours: kRadio | shift, or the unit's scale code; kNone otherwise.
-    static constexpr uint16_t kNone = 0xffff, kRadio = 0x8000;
+    static constexpr uint16_t kNone = 0xffff, kRadio = 0x8000, kWide = 0x4000;  // kWide: of a 16-bit stream
     std::unique_ptr<std::atomic<uint16_t>[]> cut_;
     unsigned slices_;
     std::vector<uint32_t> words_;

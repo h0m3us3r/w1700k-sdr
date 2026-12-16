@@ -21,7 +21,8 @@ namespace {
 // bits [55:48] of the last and its scale code in [63:56], above a 48-bit seq. A datagram holds one
 // such record, or several whole slices back to back; a record shorter than the rest of its slice
 // is a piece of it and ends the datagram. A completion of 3588 bytes under "SDR1" whose last word
-// is the radio-reduced trailer is a chunk the radio reduced itself (a split stream).
+// is the radio-reduced trailer is a chunk the radio reduced itself (a split stream), and one of 4100
+// bytes with its trailer the same at 8 bits of I and of Q (a split16 stream).
 constexpr uint32_t kMagic = 0x31524453, kMagicReduced = 0x32524453;
 constexpr size_t kHeader = 16;
 constexpr unsigned kPartials = 4;                // slices a receiver assembles from pieces at once
@@ -142,7 +143,8 @@ void SampleRing::put_reduced(uint64_t run, uint64_t index, unsigned format, unsi
 {
     claim(index);
     iq_reduce_decode(format, scale, reduced, &words_[(index & (slices_ - 1)) * kSliceSamples]);
-    cut_[index & (slices_ - 1)].store(format == 14 ? uint16_t(scale) : kNone, std::memory_order_relaxed);
+    cut_[index & (slices_ - 1)].store(format == 14 ? uint16_t(scale) : format == 16 ? uint16_t(kWide | scale) : kNone,
+                                      std::memory_order_relaxed);
     tags_[index & (slices_ - 1)].store(tag_of(run, index), std::memory_order_release);
 }
 
@@ -154,8 +156,10 @@ bool SampleRing::suspect(uint64_t run, uint64_t index) const
         return tag(i) == tag_of(run, i) ? cut_[i & (slices_ - 1)].load(std::memory_order_relaxed) : kNone;
     };
     auto wraps = [](uint16_t radio, uint16_t unit) {
-        return radio != kNone && unit != kNone && (radio & kRadio) && !(unit & kRadio) &&
-               iq_reduce_peak_floor(14, unit) > iq_radio14_range(radio & 7);
+        if (radio == kNone || unit == kNone || !(radio & kRadio) || (unit & kRadio) || ((radio ^ unit) & kWide))
+            return false;       // not a radio chunk beside a unit's of the same stream format
+        return radio & kWide ? iq_reduce_peak_floor(16, unit & 0xff) > iq_radio16_range(radio & 7)
+                             : iq_reduce_peak_floor(14, unit) > iq_radio14_range(radio & 7);
     };
     const uint16_t here = cut(index), before = index ? cut(index - 1) : kNone, after = cut(index + 1);
     if (here == kNone) return false;
@@ -169,6 +173,17 @@ bool SampleRing::put_radio14(uint64_t run, uint64_t index, const uint8_t *chunk)
     const int shift = iq_radio14_decode(chunk, &words_[(index & (slices_ - 1)) * kSliceSamples]);
     if (shift < 0) return false;
     cut_[index & (slices_ - 1)].store(uint16_t(kRadio | shift), std::memory_order_relaxed);
+    tags_[index & (slices_ - 1)].store(tag_of(run, index), std::memory_order_release);
+    return true;
+}
+
+// The same at 8 bits of I and of Q (iq_radio16_*): the radio's chunks of a split16 stream.
+bool SampleRing::put_radio16(uint64_t run, uint64_t index, const uint8_t *chunk)
+{
+    claim(index);
+    const int shift = iq_radio16_decode(chunk, &words_[(index & (slices_ - 1)) * kSliceSamples]);
+    if (shift < 0) return false;
+    cut_[index & (slices_ - 1)].store(uint16_t(kRadio | kWide | shift), std::memory_order_relaxed);
     tags_[index & (slices_ - 1)].store(tag_of(run, index), std::memory_order_release);
     return true;
 }
@@ -340,7 +355,8 @@ size_t Ingest::record(Worker &w, const uint8_t *data, size_t n, uint64_t t)
     const bool event = !reduced && slice_bytes < kMinSliceBytes;
     if ((magic != kMagic && !reduced) || offset + len > slice_bytes ||
         (reduced ? slice_bytes != iq_reduce_bytes(format)
-                 : !event && slice_bytes != kRawBytes && slice_bytes != kPackedBytes)) {
+                 : !event && slice_bytes != kRawBytes && slice_bytes != kPackedBytes &&
+                       slice_bytes != IQ_RADIO16_BYTES)) {
         w.bad.fetch_add(1, std::memory_order_relaxed);
         return taken;
     }
@@ -457,6 +473,15 @@ size_t Ingest::record(Worker &w, const uint8_t *data, size_t n, uint64_t t)
     } else if (event) {
         ring_.put_event(run, index);
         w.events.fetch_add(1, std::memory_order_relaxed);
+    } else if (!reduced && slice_bytes == IQ_RADIO16_BYTES) {
+        // of a split16 stream: the radio's own chunks, at 8 bits
+        if (ring_.put_radio16(run, index, payload)) {
+            w.slices.fetch_add(1, std::memory_order_relaxed);
+            w.reduced.fetch_add(1, std::memory_order_relaxed);
+            if (ring_.suspect(run, index)) w.suspect.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            w.bad.fetch_add(1, std::memory_order_relaxed);
+        }
     } else if (reduced) {
         ring_.put_reduced(run, index, format, scale, payload);
         w.slices.fetch_add(1, std::memory_order_relaxed);

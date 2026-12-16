@@ -103,7 +103,12 @@ of its own, sending through sockets); at 320 Msps neither the SoC nor the
 radio's two cores can touch every sample, so the radio reduces 10 of every 16
 chunks itself (they still leave zero-copy) and the SoC the 6 between: 14 bits
 per sample pair, 4.6 Gbit/s, on a 5 Gbit/s link. The host puts both back as
-14-bit samples in one stream; see the top-level README's table.
+14-bit samples in one stream; see the top-level README's table. At 16 bits per
+sample pair (`split16`, by hand, for a link that carries 5.2 Gbit/s) the
+radio's cores cut their chunks to 8 bits of I and of Q, which costs each core
+12 to 15 % less a chunk than 7 bits do [measured on a W1700K before this was
+brought to this tree; not yet rerun], so they take 11
+of every 16 (the WA 12 of 32, the WM 10) and the SoC reduces 5.
 
 What holds the SoC's memory to that [measured on a W1700K, 2026-11-25;
 [`an7581/memmap.h`](../include/hw/an7581/memmap.h) has the numbers and

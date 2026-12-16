@@ -24,6 +24,15 @@ one it runs (radio/radio_cmd.h RADIO_PACKING_*, in PACKINGS' order). Over each P
   stream. At 9 and 11 a retune takes what it takes at 160 Msps (1.9 ms), the capture is at most
   74K ahead where it was 78K to 142K, and the WA, which only packs, is 97 % busy. One chunk
   more to the WA (6 and 4 of 16) is more than it can do. [measured]
+- split16: the same at 16 bits, 22 of every 32 reduced to 8 bits of I and of Q (reduce16.S), the 10
+  between left raw for the SoC to reduce to 16: 320 Msps in 5.2 Gbit/s, for a link faster than
+  5 Gbit/s. A chunk costs the WA 11,250 to 11,500 cycles and the WM 11,500 to 11,800, where 7 bits
+  cost them 13,000 and 13,500, so the WA takes 12 and the WM 10: the WA is then 95 to 97 % busy,
+  the capture at most 78 to 82K ahead, and every stream of 84, after 28 loads, ran. A 13th for
+  the WA, or an 11th for the WM, overran within a second of every start, and so did the same 12
+  and 10 dealt so that neither core ever has two chunks in a row (the WA's then cost it some 400
+  cycles more each). [measured on a W1700K, 2026-11-27, with the firmware of the branch this
+  schedule was brought over from; not yet with this tree's]
 The positions of the chunks a packing leaves raw are the same as when the period was 16: what
 changed is which core packs which of the others, and that is the cores' own affair.
 Raising the WA (half, full) leaves the firmware command path dead until the next firmware load.
@@ -52,7 +61,8 @@ class Packing:
     name: str
     wa: int                       # chunks of each period the WA packs
     wm: int                       # chunks of each period the WM packs
-    reduce: bool = False          # packed chunks are reduced to 14 bits (reduce14.S), not packed to 28
+    reduce: int = 0               # packed chunks are reduced, not packed to 28: 1 (True) to 14 bits (reduce14.S),
+                                  # 2 to 16 (reduce16.S)
 
 
 PERIOD = 32
@@ -60,7 +70,8 @@ RAW = Packing('raw', 0, 0)
 HALF = Packing('half', 8, 8)
 FULL = Packing('full', 16, 16)
 SPLIT = Packing('split', 11, 9, True)
-PACKINGS = (RAW, HALF, FULL, SPLIT)   # index = the RADIO_PACKING_* code
+SPLIT16 = Packing('split16', 12, 10, 2)
+PACKINGS = (RAW, HALF, FULL, SPLIT, SPLIT16)   # index = the RADIO_PACKING_* code
 
 
 def schedule(packing, period=PERIOD):
@@ -130,4 +141,5 @@ def compile_blob(sources, defines, base, limit):
 
 
 def wa_packer():
-    return compile_blob(['wa_lead.S', 'packer.c', 'pack.S', 'reduce14.S'], schedule_defines(), WA_CODE, WA_LIMIT)
+    return compile_blob(['wa_lead.S', 'packer.c', 'pack.S', 'reduce14.S', 'reduce16.S'], schedule_defines(), WA_CODE,
+                        WA_LIMIT)

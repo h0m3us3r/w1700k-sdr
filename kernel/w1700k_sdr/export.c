@@ -4,7 +4,9 @@
  * is the slice's own pages, so the only read of the samples after the device
  * wrote them is the MAC's DMA. A datagram is a 58-byte linear head (Ethernet,
  * IPv4, UDP, struct w1700k_sdr_export_header) plus one fragment per page of
- * the slice, each holding a page reference. The MAC computes the UDP checksum.
+ * the slice, each holding a page reference (but a few bytes past a page, which
+ * ride in the fragment before them: SDR_EXPORT_TAIL_JOIN). The MAC computes the
+ * UDP checksum.
  *
  * Sends use __dev_direct_xmit, bypassing the qdisc: a full device queue
  * refuses the datagram and the slice is offered again, so the device's
@@ -55,6 +57,15 @@
 #define SDR_EXPORT_MARGIN 64
 /* A short-completions export that fell too far behind resumes this close to the newest. */
 #define SDR_EXPORT_RESUME 256
+/* A slice's last bytes that are no more than this past a page ride in the fragment before
+ * them, which then spans two pages (a slice's pages are one allocation, dma-ring.c; the page
+ * they are in keeps a reference of its own until the datagram is freed). That is the radio's
+ * 8-bit chunk of a split16 stream, a page of samples and its 4-byte trailer: as one fragment it
+ * takes the MAC two transmit descriptors where it would take three, so the device's 1024 hold
+ * half as many again of them and the export falls less far behind (README.md, "Split
+ * streams", has the figures). No other completion is so long: a raw slice is two whole pages,
+ * a packed one 7168 bytes. */
+#define SDR_EXPORT_TAIL_JOIN 64u
 
 /* Module-wide: the driver binds the one MT7996 primary interface. */
 static atomic_t sdr_export_queued = ATOMIC_INIT(0);
@@ -66,6 +77,14 @@ int sdr_export_inflight(void)
 
 static void sdr_export_skb_free(struct sk_buff *skb)
 {
+	const struct skb_shared_info *s = skb_shinfo(skb);
+	int i;
+
+	/* The second page of a fragment that spans two (SDR_EXPORT_TAIL_JOIN); the fragments'
+	 * own references go after this. */
+	for (i = 0; i < s->nr_frags; i++)
+		if (skb_frag_size(&s->frags[i]) > PAGE_SIZE)
+			put_page(skb_frag_page(&s->frags[i]) + 1);
 	atomic_dec(&sdr_export_queued);
 }
 
@@ -222,7 +241,8 @@ static struct sdr_export_path *sdr_export_path_for(struct sdr_export *x, u64 now
 	return pick < 0 ? NULL : &x->path[pick];
 }
 
-/* Attach the slice's bytes, one fragment and one page reference per page. */
+/* Attach the slice's bytes, one fragment and one page reference per page; a few bytes past a
+ * page in that page's fragment, their page referenced too (SDR_EXPORT_TAIL_JOIN). */
 static void sdr_export_attach(struct sk_buff *skb, struct page **pages, u32 len)
 {
 	u32 at = 0, n;
@@ -230,6 +250,11 @@ static void sdr_export_attach(struct sk_buff *skb, struct page **pages, u32 len)
 
 	while (at < len) {
 		n = min_t(u32, len - at, PAGE_SIZE);
+		if (n == PAGE_SIZE && len - at > n && len - at - n <= SDR_EXPORT_TAIL_JOIN &&
+		    pages[(at >> PAGE_SHIFT) + 1] == pages[at >> PAGE_SHIFT] + 1) {
+			get_page(pages[(at >> PAGE_SHIFT) + 1]);	/* given back by sdr_export_skb_free */
+			n = len - at;
+		}
 		get_page(pages[at >> PAGE_SHIFT]);
 		skb_fill_page_desc(skb, frag++, pages[at >> PAGE_SHIFT], 0, n);
 		at += n;

@@ -67,7 +67,9 @@
  * magnitude the senders saw in the last second (they read the chunks in
  * between), writing the mailbox word when it changes. A level that more than
  * doubles within a millisecond wraps in the radio's chunks until the next
- * write; the receiver counts the chunks whose neighbours say so.
+ * write; the receiver counts the chunks whose neighbours say so. With
+ * --format 16 the same for the split16 schedule: the radio's chunks at 8 bits
+ * of I and of Q, under the shift 8 bits need, the senders' at 16.
  *
  * Reading the slices costs the SoC's memory bus: with the capture running at
  * 320 Msps one sender reads 0.60 GB/s, two 1.0 and three 0.93, so the senders
@@ -186,6 +188,7 @@ static const char *snap_path;
 static struct send_options sending;
 static _Atomic uint64_t send_next;	/* the first completion no sender has taken */
 static _Atomic uint32_t send_peak;	/* the largest magnitude reduced since the shifter last looked */
+static int shift_for_16;	/* --split --format 16: the radio's chunks hold 8 bits of I and of Q, not 7 */
 static int device_fd = -1;
 static pthread_t shifter_tid;
 static struct { uint32_t writes, errors, last, lowest, highest; } shifting;
@@ -429,7 +432,7 @@ static void *shifter(void *arg)
 			spans[span] = peak;
 		for (held = 0, k = 0; k < SHIFT_SPANS; k++)
 			held = spans[k] > held ? spans[k] : held;
-		shift = iq_radio14_shift_for(held);
+		shift = shift_for_16 ? iq_radio16_shift_for(held) : iq_radio14_shift_for(held);
 		if (shift == shifting.last && shifting.writes)
 			continue;
 		if (mailbox_write(MT7996_PROBE_WM_SHIFT, shift)) {
@@ -872,13 +875,17 @@ static int parse(int argc, char **argv, struct options *o)
 		return -1;
 	}
 	/* Either the driver's export or the senders carry the stream; --split has both, the
-	 * export the short completions and the senders the raw ones at 14 bits. */
-	if (o->send.split ? !o->send.set || !req->export.ifindex || o->send.format != 14 || o->send.piece
+	 * export the short completions and the senders the raw ones at 14 bits, or at 16 where
+	 * the radio cuts its own to 8 bits of I and of Q (split16). */
+	if (o->send.split ? !o->send.set || !req->export.ifindex ||
+			    (o->send.format != 14 && o->send.format != 16) || o->send.piece
 			  : o->send.set ? req->export.ifindex != 0
 					: o->send.format || o->send.piece || o->send.datagram || o->send.senders)
 		return -1;
-	if (o->send.split)
+	if (o->send.split) {
 		req->export.flags |= W1700K_SDR_EXPORT_SHORT;
+		shift_for_16 = o->send.format == 16;
+	}
 	if (o->ports && !req->export.ifindex && !o->send.set)
 		return -1;
 	req->export.src_ports = req->export.ifindex ? (uint16_t)o->ports : 0;
@@ -1050,7 +1057,7 @@ int main(int argc, char **argv)
 	pump_cpu_known = o.cpu_set;
 	if (o.send.split) {
 		/* Until the senders have seen the signal: the shift that cannot wrap. */
-		shifting.last = shifting.lowest = shifting.highest = IQ_RADIO14_SHIFT_MAX;
+		shifting.last = shifting.lowest = shifting.highest = shift_for_16 ? IQ_RADIO16_SHIFT_MAX : IQ_RADIO14_SHIFT_MAX;
 		if (mailbox_write(MT7996_PROBE_WM_SHIFT, shifting.last))
 			return client_fail("the shift word");
 		shifting.writes = 1;

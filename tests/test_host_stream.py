@@ -7,7 +7,7 @@ from fractions import Fraction
 
 import host_fake
 from host_fake import ROOT
-from w1700k import radio, stream
+from w1700k import radio, stream, wm
 from w1700k.config import ExportConfig, ExportPath
 from w1700k.radio import BandConfig
 
@@ -130,6 +130,19 @@ class Pump(unittest.TestCase):
         argv = stream.stream_argv('/usr/sbin/mt7996-stream', ExportConfig(), '02:00:00:00:00:02', '14', 9216)
         self.assertIn('--format 14 --datagram 9188 --cpu 3', ' '.join(argv))
 
+    def test_command_line_of_a_split_stream(self):
+        """split and split16: the driver's export (the radio's chunks) and the senders (the raw ones,
+        at 14 or 16 bits) both, the radio's own schedule by its code."""
+        for packing, fmt, code in (('split', '14', 3), ('split16', '16', 4)):
+            text = ' '.join(stream.stream_argv('/usr/sbin/mt7996-stream', ExportConfig(), '02:00:00:00:00:02', packing, 9216))
+            self.assertIn('--export eth1 10.77.0.1 10.77.0.10 02:00:00:00:00:02 7700 --ports 8 --drain-ms 3000 '
+                          '--send 10.77.0.1 10.77.0.10 7700 --ports 8 --senders 2 '
+                          f'--format {fmt} --split --datagram 9188 --cpu 3', text)
+            self.assertNotIn('--export-cpu', text)
+            self.assertEqual(stream.firmware_packing(packing), packing)
+            self.assertEqual(wm.RADIO_PACKING[packing], code)
+            self.assertTrue(stream.uses_sender(packing) and stream.uses_export(packing))
+
     def test_command_line_by_two_ports(self):
         """With a second path the driver's export goes by both ports (--link where a path's far end
         takes less than its port), and the senders by both addresses in turn."""
@@ -177,6 +190,11 @@ class Link(unittest.TestCase):
         self.assertAlmostEqual(export / 1e9, 2.8672, places=4)
         self.assertAlmostEqual(senders / 1e9, 1.7184, places=4)
         self.assertAlmostEqual(export + senders, stream.wire_rate('split', 320_000_000))
+        # split16: eleven chunks of sixteen are the radio's, five the senders'
+        export, senders = stream.split_rates(320_000_000, 'split16')
+        self.assertAlmostEqual(export / 1e9, 156_250 * 22 / 32 * (4100 + 82) * 8 / 1e9, places=9)
+        self.assertAlmostEqual(senders / 1e9, 156_250 * 10 / 32 * (4096 + 82) * 8 / 1e9, places=9)
+        self.assertAlmostEqual(export + senders, stream.wire_rate('split16', 320_000_000))
 
     def test_wire_rate_reduced_and_in_pieces(self):
         """A reduced chunk is 2048 samples at its bits per pair; each piece pays the 82 bytes again."""
@@ -189,6 +207,11 @@ class Link(unittest.TestCase):
         self.assertAlmostEqual(stream.wire_rate('raw', 40_000_000, 1456) / 1e9, 1.356875, places=5)  # 6 pieces
         # split: 10 chunks of 16 from the radio (3588 bytes), 6 from the senders (3584), a datagram each
         self.assertAlmostEqual(stream.wire_rate('split', 320_000_000) / 1e9, 4.585625, places=5)
+        # split16: 22 of 32 from the radio (4100 bytes), 10 from the senders (4096): more than 5 Gbit/s
+        self.assertAlmostEqual(stream.wire_rate('split16', 320_000_000) / 1e9,
+                               156_250 * (22 / 32 * (4100 + 82) + 10 / 32 * (4096 + 82)) * 8 / 1e9, places=9)
+        self.assertAlmostEqual(stream.wire_rate('split16', 320_000_000) / 1e9, 5.226, places=3)
+        self.assertEqual(stream.SPLITS, {'split': ('14', 3588), 'split16': ('16', 4100)})
 
     def test_mtu_needed(self):
         self.assertEqual(stream.mtu_needed('raw'), 8236)
@@ -198,11 +221,15 @@ class Link(unittest.TestCase):
         self.assertEqual(stream.mtu_needed('raw', 1456), 1500)
         self.assertEqual(stream.mtu_needed('8', 4000), 2048 + 44)
         self.assertEqual(stream.mtu_needed('split'), 8236, 'the driver\'s export runs too')
+        self.assertEqual(stream.mtu_needed('split16'), 8236)
 
     def test_largest_packet_and_the_receiving_mtu(self):
         self.assertEqual(stream.largest_packet('raw', None, 9216), 8236)
         self.assertEqual(stream.largest_packet('full', None, 9216), 8236)
         self.assertEqual(stream.largest_packet('split', None, 9216), 8236)
+        self.assertEqual(stream.largest_packet('split16', None, 9216), 28 + 2 * 4112,
+                         'the senders\' two slices to a datagram, larger than the export\'s')
+        self.assertEqual(stream.largest_packet('split16'), 8236, "the unit port's MTU not known: the export's")
         self.assertEqual(stream.largest_packet('14', None, 9216), 28 + 2 * 3600, 'two slices to a datagram')
         self.assertEqual(stream.largest_packet('7', None, 9216), 28 + 5 * 1808)
         self.assertEqual(stream.largest_packet('7', None, 1900), 28 + 1808, 'never less than one')

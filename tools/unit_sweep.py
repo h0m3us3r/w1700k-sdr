@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'host'), str(ROOT / 'tests'), str(ROOT / 'tools')]
 
 from w1700k import config as host_config  # noqa: E402
-from w1700k.controller import PACKINGS, REDUCED, SPLIT, Controller, Refused, packing_fits, packing_for  # noqa: E402
+from w1700k.controller import PACKINGS, REDUCED, SPLITS, Controller, Refused, packing_fits, packing_for  # noqa: E402
 from w1700k.stream import StreamError  # noqa: E402
 import stream_shm  # noqa: E402
 import test_report  # noqa: E402
@@ -54,7 +54,7 @@ RATE_TOLERANCE, RATE_SLACK_SECONDS, LOSS_ALLOWED = 0.015, 0.15, 0.002
 
 
 def reduced(packing):
-    return packing in REDUCED or packing == SPLIT
+    return packing in REDUCED or packing in SPLITS
 
 
 REFUSED = 'refused'     # in place of a packing: a rate the link cannot carry, which must be refused

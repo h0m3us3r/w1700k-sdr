@@ -320,7 +320,9 @@ error; `rerouted` has not been seen to count on a unit.]
 
 At 320 Msps neither path carries a reduced stream alone, so `--split` runs
 both (`--export ... --send ... --format 14 --split`) on a stream whose radio
-reduces 10 of every 16 chunks itself (the firmware's split schedule):
+reduces 10 of every 16 chunks itself (the firmware's split schedule), or with
+`--format 16` on one whose radio reduces 11 of every 16 to 8 bits of I and of
+Q (the split16 schedule; the shift is then the one 8 bits need):
 
 - The export is opened with `W1700K_SDR_EXPORT_SHORT` in its `flags` (the
   field that was `reserved`): it sends only completions shorter than a slice,
@@ -329,7 +331,13 @@ reduces 10 of every 16 chunks itself (the firmware's split schedule):
   own; the client lets it run on every CPU but the pump's and gives it
   priority (it must run when it wakes, or the radio's chunks trail the
   others). A module without the flag refuses the stream with `EINVAL`.
-- The senders take only the raw slices and reduce them to format 14.
+  The radio's 8-bit chunk (4100 bytes) leaves as one fragment over the
+  slice's two pages, not a page and 4 bytes: the MAC's transmit ring
+  (1024 descriptors) took 337 such datagrams with three descriptors each,
+  and the export then fell up to 22 thousand completions (0.14 s) behind;
+  with two each it holds 504, and fell at most 12 thousand behind in 27
+  streams of 5 s and 9 thousand in two of two minutes [measured on a W1700K on 2026-11-27, before this was brought to this tree; not yet run with this tree].
+- The senders take only the raw slices and reduce them to format 14 (16).
 - A third thread keeps the radio's shift (the mailbox word at `0x0090f00c`,
   written through `W1700K_SDR_CTL`, which the pump serves between sweeps)
   wide enough for twice the largest magnitude the senders saw in the last

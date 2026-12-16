@@ -114,7 +114,7 @@ class Led(unittest.TestCase):
             for packing in ('raw', 'half', 'full'):
                 self.assertEqual(self.look(self.record(packing=packing, bands=bands), flowing=1),
                                  'steady %d 1.00 0.90 0.00 0.00 turn 0' % hue, '%d Msps %s: solid' % (rate, packing))
-            for packing in ('split', '16', '14', '8', '7'):
+            for packing in ('split', 'split16', '16', '14', '8', '7'):
                 self.assertEqual(self.look(self.record(packing=packing, bands=bands), flowing=1),
                                  'breathe %d 1.00 0.90 3.00 0.65 turn 0' % hue, '%d Msps %s: breathing' % (rate, packing))
         for hue in hues.values():       # a third of the circle apart, and as clear of go, look and stop
@@ -126,8 +126,9 @@ class Led(unittest.TestCase):
         bands = {'1': {'lo_hz': 2, 'sample_rate': 320_000_000}}
         self.assertEqual(self.look(self.record(packing='half', bands=bands), flowing=1),
                          'steady 0 1.00 0.90 0.00 0.00 turn 6', 'lossless: the brightness holds')
-        self.assertEqual(self.look(self.record(packing='split', bands=bands), flowing=1),
-                         'breathe 0 1.00 0.90 2.50 0.65 turn 6', 'reduced: it breathes, out of step with the turn')
+        for packing in ('split', 'split16'):
+            self.assertEqual(self.look(self.record(packing=packing, bands=bands), flowing=1),
+                             'breathe 0 1.00 0.90 2.50 0.65 turn 6', 'reduced: it breathes, out of step with the turn')
         self.assertEqual(self.look(self.record(packing='split', bands=bands), flowing=0),
                          'blink 0 1.00 0.90 2.00 0.50 turn 6', 'nothing leaving the port')
         self.assertNotEqual(6.0 / 2.5, round(6.0 / 2.5), 'or the same colours would dim every time')

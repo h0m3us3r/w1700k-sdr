@@ -30,7 +30,7 @@ register against a trace of MediaTek's own firmware, and takes its commands
 | Front end | AGC or manual LNA/baseband gain; analog filter 20–320 MHz |
 | Occupancy | `w1700k occupancy`: what is in the air around the LO, per 64th of the sample rate and per Wi-Fi channel (how strong, what share of the time), worked out on one of the radio's own DSP cores beside the running stream, which loses nothing for it |
 | Transport | the radio DMAs into a 1 GiB ring in SoC DRAM; the kernel sends every 8 KiB slice as one UDP datagram, zero-copy, on the 10 GbE port; at 320 Msps half the slices are packed to 28 bits per sample pair on the radio's own cores to fit the link (lossless, automatic) |
-| Slower links | the stream's packing follows the link's speed: every slice packed to 28 bits (lossless) carries 160 Msps on 5 Gbit/s, and 320 Msps fits it at 14 bits per sample pair, the radio and the SoC each requantising part; below that the SoC requantises to 16, 14, 8 or 7 bits per sample pair with a scale per slice (up to 160 Msps), and can send in datagrams small enough for a 1500-byte MTU; see the table below |
+| Slower links | the stream's packing follows the link's speed: every slice packed to 28 bits (lossless) carries 160 Msps on 5 Gbit/s, and 320 Msps fits it at 14 bits per sample pair, the radio and the SoC each requantising part (at 16 bits on a link that carries 5.2 Gbit/s, set by hand); below that the SoC requantises to 16, 14, 8 or 7 bits per sample pair with a scale per slice (up to 160 Msps), and can send in datagrams small enough for a 1500-byte MTU; see the table below |
 | Host | `w1700k-stream` receives the export and serves the IQ stream to every consumer on the host (shared memory, complex int16, gap-tagged), with the receiver's own DC offset and I/Q imbalance taken out of the samples (estimated blind from the stream, per channel; switchable) and an optional correction ("flatten") of the decimation's roll-off applied to the samples themselves; `w1700k-spectrum`: 262,144-point FFT at 100 frames/s over every sample, browser UI, live controls; `sdr-recv` records the stream; a SoapySDR module (`driver=w1700k`) gives it to GNU Radio and other SoapySDR programs |
 
 ## Links slower than 10 GbE
@@ -72,6 +72,16 @@ refused with the rate the link would need.
   nine-hour run overnight 1 in 3.6 million
   ([the measurements](tools/r8152-rtl8159/README.md)): the host, not the link.) The radio's chunks follow the level with a second's memory, so
   in a band with strong bursts they are quantised for the bursts.
+- **`split16`** is the same at 16 bits per sample pair (8 bits of I and of
+  Q), for a link faster than 5 Gbit/s: it puts 5.2 Gbit/s on the wire. Cutting
+  to 8 bits costs the radio's cores less than 7 do, so they reduce 11 of every
+  16 chunks and the SoC the 5 between. It is never chosen by itself (`split`
+  stays the choice at 320 Msps on any link `half` does not fit) and is set by
+  hand (`--packing split16`, `export.packing`), which is refused where the link
+  does not carry it. Behind a 7 Gbit/s USB adapter the radio's backlog was
+  78–82 KiB in every one of 84 streams after 28 fresh loads of driver and
+  firmware (`split`: 70–81 KiB), and two-minute streams were whole at the
+  host (19.6 and 19.7 million chunks, none lost or late): measured on a W1700K on 2026-11-27, before this was brought to this tree; not yet run with this tree.
 - **No jumbo frames?** `"export": {"piece": 1456}` in the configuration sends
   every slice as datagrams a 1500-byte MTU carries (each costs 82 bytes of the
   link; the unit is asked for at most 200 thousand a second: 80 Msps lossless,

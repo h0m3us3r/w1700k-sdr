@@ -160,6 +160,17 @@
 #define MT7996_IQ_RADIO14_TRAILER	0x52443100u	/* "RD1", then the shift in [2:0] */
 #define MT7996_IQ_RADIO14_TRAILER_MASK	0xffffff00u
 #define MT7996_IQ_RADIO14_SHIFT_MAX	7u
+/* The same at 8 bits of each of I and Q (0 <= s <= 6), q = (x >> s) & 0xff, exact
+ * while -128 <= x >> s <= 127: both cores' chunks of a split16 stream (11 of
+ * every 16). Two samples make one word, nothing folded or packed,
+ *   Q(2j) in [7:0], Q(2j+1) in [15:8], I(2j) in [23:16], I(2j+1) in [31:24],
+ * 1024 words and the trailer word RADIO16_TRAILER | s: 4100 bytes, a length no
+ * other completion has. The kernel is 67 instructions for 16 samples where
+ * the 7-bit one is 87 (firmware/stream/reduce16.S). */
+#define MT7996_IQ_CHUNK_RADIO16_BYTES	4100u
+#define MT7996_IQ_RADIO16_DATA_BYTES	4096u
+#define MT7996_IQ_RADIO16_TRAILER	0x52443200u	/* "RD2", then the shift in [2:0] */
+#define MT7996_IQ_RADIO16_SHIFT_MAX	6u
 #define MT7996_IQ_CHUNK_EVENT_MAX	4095u	/* longest non-sample completion */
 #define MT7996_IQ_CHUNKS_PER_MIB	128u	/* one 1 MiB ICAP lap */
 /* Length of a ring completion from its ctrl word (DDONE | LS0 | len << 16;

@@ -44,9 +44,10 @@ class Table(unittest.TestCase):
                 if at:
                     gaps = {(b - a) % blob.PERIOD or blob.PERIOD for a, b in zip(at, at[1:] + at[:1])}
                     # Shares that are not equal take their places among the same positions, so
-                    # a packer's steps differ by one more.
-                    self.assertLessEqual(max(gaps) - min(gaps), 1 if packing.wa == packing.wm else 2,
-                                         f'{packing.name}: spread as evenly as it goes')
+                    # a packer's steps differ by one more; split16's by two more (its WA has two
+                    # neighbours in a row twice a period: see test_split16_has_the_radio_take_more).
+                    allowed = 1 if packing.wa == packing.wm else 3 if packing is blob.SPLIT16 else 2
+                    self.assertLessEqual(max(gaps) - min(gaps), allowed, f'{packing.name}: spread as evenly as it goes')
         self.assertEqual(blob.schedule(blob.RAW)[:2], (0, 0))
         self.assertEqual(blob.schedule(blob.HALF)[:2], (0x44444444, 0x11111111), 'half is what it always was')
         wa_mask, wm_mask, _ = blob.schedule(blob.FULL)
@@ -59,6 +60,24 @@ class Table(unittest.TestCase):
         self.assertEqual(wa_mask | wm_mask, 0x5B5B5B5B, 'split: the same 10 of every 16, 6 left raw for the SoC')
         self.assertEqual((blob.SPLIT.wa, blob.SPLIT.wm), (11, 9), 'the WM has the stream to publish and control to run besides')
         self.assertTrue(blob.SPLIT.reduce and not any(p.reduce for p in (blob.RAW, blob.HALF, blob.FULL)))
+
+    def test_split16_has_the_radio_take_more(self):
+        """split16 reduces at 8 bits of I and of Q (reduce16.S), which costs the radio's cores less
+        than 7 do: the WA takes 12 of every 32 chunks and the WM 10, 22 in all, and the SoC the 10
+        between. A 13th for the WA, or an 11th for the WM, overran. The turns are dealt as for every
+        schedule, which gives the WA chunks 13 and 14 (and 29 and 30) in a row; dealt so that neither
+        packer ever has two in a row, the WA's chunks cost it some 400 cycles more each and it
+        overran in 8 of 9 streams [measured on a W1700K with the firmware of the branch this
+        schedule was brought over from]. So the masks are held to what was measured."""
+        self.assertEqual(''.join('A' if blob.schedule(blob.SPLIT16)[0] >> k & 1 else
+                                 'M' if blob.schedule(blob.SPLIT16)[1] >> k & 1 else '.' for k in range(16)),
+                         'MAM.AM.AM.AM.AA.')
+        wa_mask, wm_mask, _ = blob.schedule(blob.SPLIT16)
+        self.assertEqual((blob.SPLIT16.wa, blob.SPLIT16.wm, blob.SPLIT16.reduce), (12, 10, 2))
+        self.assertEqual((wa_mask, wm_mask), (0x64926492, 0x09250925))
+        self.assertEqual(wa_mask | wm_mask, 0x6DB76DB7, 'the same 11 of every 16, 5 left raw for the SoC')
+        self.assertEqual(blob.PACKINGS.index(blob.SPLIT16), 4, 'after the ones that had their codes before it')
+        self.assertEqual(blob.schedule(blob.SPLIT)[:2], (0x52494912, 0x09121249), 'split is what it was')
 
     def test_defines(self):
         defines = blob.schedule_defines()

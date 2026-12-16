@@ -88,9 +88,9 @@ std::string stream_name(const SoapySDR::Kwargs &args)
 std::string packing_of(const SoapySDR::Kwargs &args)
 {
     const std::string packing = arg_or(args, "packing", "");
-    static const char *const known[] = {"raw", "half", "full", "split", "16", "14", "8", "7"};
+    static const char *const known[] = {"raw", "half", "full", "split", "split16", "16", "14", "8", "7"};
     if (packing.empty() || std::find(std::begin(known), std::end(known), packing) != std::end(known)) return packing;
-    throw std::runtime_error("w1700k: packing= is one of raw, half, full, split, 16, 14, 8, 7");
+    throw std::runtime_error("w1700k: packing= is one of raw, half, full, split, split16, 16, 14, 8, 7");
 }
 
 bool on_path(const std::string &program)
@@ -755,7 +755,7 @@ SoapySDR::ArgInfo W1700K::getSensorInfo(const std::string &key) const
     if (key == "streaming") return info(key, "Streaming", "the unit is sending its stream", T::BOOL);
     if (key == "packing")
         return info(key, "Packing", "how the stream fits the link: raw, half, full (lossless); "
-                                    "split, 16, 14, 8, 7 (fewer bits per sample)", T::STRING);
+                                    "split, split16, 16, 14, 8, 7 (fewer bits per sample)", T::STRING);
     if (key == "link_mbps") return info(key, "Link speed", "the stream link's speed, Mbit/s", T::INT);
     if (key == "synth_locked") return info(key, "Synthesizer locked", "the captured band's LO is in lock", T::BOOL);
     if (key == "error") return info(key, "Receiver error", "what is wrong with the receiver, or nothing", T::STRING);

@@ -251,7 +251,8 @@ static inline void led_parse_state(const char *json, struct led_status *s)
 	v = led_json_value(json, "\"packing\": ");
 	if (v && *v == '"') {
 		s->streaming = 1;
-		s->reduced = !strncmp(v, "\"split\"", 7) || (v[1] >= '0' && v[1] <= '9');
+		/* split and split16 are reduced, as the numbered formats are */
+		s->reduced = !strncmp(v, "\"split", 6) || (v[1] >= '0' && v[1] <= '9');
 	}
 	bands = led_json_value(json, "\"bands\": {");
 	snprintf(key, sizeof(key), "\"%d\": {", band);

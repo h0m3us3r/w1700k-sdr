@@ -30,7 +30,8 @@ Rules the hardware imposes:
   that fits: 160 Msps is 14 bits on 2.5 Gbit/s, 80 Msps is 8 on 1); that is not lossless, and the
   SoC does it only up to 160 Msps (its memory bus cannot read a 320 Msps capture). At 320 Msps
   the split packing shares the work: the radio's cores reduce every other chunk to 14 bits and
-  the SoC the ones between (4.6 Gbit/s: 5 Gbit/s carries it). A rate no packing fits on the
+  the SoC the ones between (4.6 Gbit/s: 5 Gbit/s carries it); split16 is the same at 16 bits
+  (5.2 Gbit/s), only by hand and only where the link carries it. A rate no packing fits on the
   link is refused. Where that choice is wrong for a link, export.packing (or
   `start --packing`, `serve --packing`) sets the packing by hand: the link is then not consulted,
   only what the packers can do.
@@ -71,7 +72,8 @@ from dataclasses import dataclass, replace
 from .radio import (DEFAULT_BANDS, DEFAULT_FILTER_MHZ, MT7975_LO_RANGE, BandConfig, Radio, actual_lo,
                     eeprom_image, lo_range, unit_eeprom)
 from .stream import (CAP_EXPORT_PLAN, EXPORT_LINK, GO_ADDR, PACKED_SHARE, REDUCED, REDUCED_MAX_RATE,
-                     SENDER_MAX_DATAGRAMS, SPLIT, Result, Stream, StreamError, check_host_mtu, datagram_rate,
+                     SENDER_MAX_DATAGRAMS, SPLIT, SPLIT16, SPLITS, Result, Stream, StreamError, check_host_mtu,
+                     datagram_rate,
                      split_rates, uses_export, uses_sender, wire_rate)
 from .service import announce_channels
 from .unit import Unit
@@ -93,6 +95,8 @@ PACKINGS = config.PACKINGS
 assert PACKINGS == tuple(PACKED_SHARE) + tuple(REDUCED)
 # The order tried: lossless first, then the deepest. split is 14 bits where the unit alone cannot
 # reduce (above REDUCED_MAX_RATE), the numbered ones where it can.
+# split16 (16 bits at 320 Msps, 5.2 Gbit/s) is not among them: it is set by hand, and only where
+# the link carries it.
 AUTOMATIC = ('raw', 'full', 'half', SPLIT) + tuple(REDUCED)
 FULL_MAX_RATE = 160_000_000       # the WM and the WA pack every chunk up to this rate, half of them above
 TUNE_PHASE = ('keep', 'relock')       # a tune's say over the phase between a band's chains (Controller.tune)
@@ -140,7 +144,7 @@ def paths_for(packing, rate, link_mbps, piece=None, second_mbps=None, senders_se
     cannot make it. A stream in pieces has one path."""
     if packing == 'full' and rate > FULL_MAX_RATE or packing in REDUCED and rate > REDUCED_MAX_RATE:
         return 0
-    if packing == SPLIT and (piece or rate <= REDUCED_MAX_RATE):
+    if packing in SPLITS and (piece or rate <= REDUCED_MAX_RATE):
         return 0                       # whole slices only, and only where the unit cannot do it alone
     if piece and datagram_rate(packing, rate, piece) > SENDER_MAX_DATAGRAMS:
         return 0
@@ -657,9 +661,15 @@ class Controller:
         if manual in REDUCED and rate > REDUCED_MAX_RATE:
             raise Refused(f'packing {manual} is set by hand, and the unit reduces the bits per sample only '
                           f'up to {REDUCED_MAX_RATE / 1e6:g} Msps, not {rate / 1e6:g}')
-        if manual == SPLIT and (rate <= REDUCED_MAX_RATE or self.config.export.piece):
-            raise Refused(f'packing split is set by hand; it is for whole slices above '
+        if manual in SPLITS and (rate <= REDUCED_MAX_RATE or self.config.export.piece):
+            raise Refused(f'packing {manual} is set by hand; it is for whole slices above '
                           f'{REDUCED_MAX_RATE / 1e6:g} Msps, where the unit cannot reduce a stream alone')
+        # More than 5 Gbit/s on the wire: by hand, and only where the link (or the two paths) carries it.
+        if manual == SPLIT16 and not packing_fits(SPLIT16, rate, self._link(), None, self._second_link(),
+                                                  self._senders_second()):
+            raise Refused(f'packing split16 is set by hand, and it needs {wire_rate(SPLIT16, rate) / 1e9:.2f} Gbit/s '
+                          f'on the link, and {_links_carry(self._link(), self._second_link())}: '
+                          f'packing split is 14 bits in {wire_rate(SPLIT, rate) / 1e9:.2f}')
         return manual
 
     def _tune(self, hz, phase=None):
@@ -1072,7 +1082,7 @@ class Controller:
                 # on a running ring is tried with one capture path only), and stay two.
                 if running and self.channels == 1 and (
                         running == needed and (manual or self._carried(running, cfg.sample_rate))
-                        or not manual and running not in REDUCED and running != SPLIT
+                        or not manual and running not in REDUCED and running not in SPLITS
                         and self._carried(running, cfg.sample_rate)):
                     self._switch_mid_stream(b)
                 else:
@@ -1274,9 +1284,9 @@ class Controller:
         unit lost 0.9 % of the datagrams inside, after every send had succeeded [measured on a
         W1701K, two 2.5 GbE links at 320 Msps]. Other streams have only the one or the other, and
         are told the links as they are."""
-        if packing != SPLIT or not second:
+        if packing not in SPLITS or not second:
             return export, second
-        senders = split_rates(rate)[1] / 2 / 1e6      # Mbit/s by each path: they take the two in turn
+        senders = split_rates(rate, packing)[1] / 2 / 1e6      # Mbit/s by each path: they take the two in turn
 
         def less(path, link):
             return replace(path, link_mbps=max(1, int((link * LINK_FILL - senders) / EXPORT_LINK)))

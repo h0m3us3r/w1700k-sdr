@@ -17,7 +17,7 @@ after `w1700k push` set them to /tmp/w1700k and /tmp/w1700k/w1700k_sdr.ko. expor
 means the MAC of the local interface that holds dst_ip. export.link_mbps caps what a stream may
 put on the link, in Mbit/s, below the unit port's negotiated speed (a USB adapter that carries less
 than its Ethernet side links at); null: the negotiated speed. export.packing ("raw", "half",
-"full", "split", or "16", "14", "8", "7" bits per I/Q pair) sets every stream's packing by hand; null:
+"full", "split", "split16", or "16", "14", "8", "7" bits per I/Q pair) sets every stream's packing by hand; null:
 chosen from the sample rate and the link. export.piece sends each slice as datagrams of at most
 that many of its bytes (1456 fits a 1500-byte MTU) for a path without jumbo frames; null: one
 datagram per slice. export.second is a second path, another port of the unit and another address
@@ -54,7 +54,8 @@ ENV_PATH = 'W1700K_CONFIG'
 # raw, half, full: the radio's lossless schedules (firmware/stream/blob.py; stream.PACKED_SHARE has
 # each one's share). 16, 14, 8, 7: bits per I/Q pair, requantised on the unit (stream.REDUCED).
 # split: 14 bits per pair at 320 Msps, half the chunks reduced by the radio and half by the unit.
-PACKINGS = ('raw', 'half', 'full', 'split', '16', '14', '8', '7')
+# split16: the same at 16 bits per pair, for a link faster than 5 Gbit/s; only by hand.
+PACKINGS = ('raw', 'half', 'full', 'split', 'split16', '16', '14', '8', '7')
 # The stages of a W1701K's MT7975 a load may ask for, in order (wm.RADIO_MT7975, radio_cmd.h
 # RADIO_MT7975_*): none, then each one's steps added to the last's; band 0 is up from "on".
 MT7975_STAGES = ('none', 'top', 'init', 'on')

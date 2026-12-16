@@ -64,6 +64,7 @@ class Kernels(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.pack = assemble('pack.S', cls.tmp.name)
         cls.reduce = assemble('reduce14.S', cls.tmp.name)
+        cls.reduce16 = assemble('reduce16.S', cls.tmp.name)
         cls.slices = slices()
 
     @classmethod
@@ -83,6 +84,18 @@ class Kernels(unittest.TestCase):
                 self.assertEqual(got, ref.radio14_encode(w, shift)[:-4], 'slice %d, shift %d' % (k, shift))
         self.assertEqual(executed, 128 * 87 + 8, '87 instructions a pass of 16 samples, and eight around them')
 
+    def test_reduce16_is_the_radio_reduced_chunk_at_8_bits(self):
+        for shift in range(ref.RADIO16_SHIFT_MAX + 1):
+            for k, w in enumerate(self.slices):
+                got, executed = run(self.reduce16, w, ref.RADIO16_BYTES - 4, shift)
+                self.assertEqual(got, ref.radio16_encode(w, shift)[:-4], 'slice %d, shift %d' % (k, shift))
+        self.assertEqual(executed, 128 * 67 + 7, '67 instructions a pass of 16 samples, and seven around them')
+        m = rv32.Machine(self.reduce16, BASE)
+        m.load(SRC, struct.pack('<%dI' % SLICE, *self.slices[0]))
+        m.load(DST, bytes(ref.RADIO16_BYTES - 8))          # one word short
+        with self.assertRaisesRegex(rv32.Trap, 'store to'):
+            m.call(BASE, SRC, DST, 8192, 0)
+
     def test_reduce14_in_the_wm_pieces(self):
         """The WM reduces a chunk a quarter at a time, each piece's output after the last's."""
         w = self.slices[0]
@@ -93,6 +106,18 @@ class Kernels(unittest.TestCase):
         for piece in range(4):
             m.call(BASE, SRC + piece * 2048, DST + piece * 896, 2048, 3)
         self.assertEqual(m.dump(DST, 3584), whole)
+
+    def test_reduce16_in_the_wm_pieces(self):
+        """The same at 8 bits (split16, where the WM reduces its share too): each piece's 1024 bytes
+        after the last's, the chunk the model makes, for every shift."""
+        for shift in range(ref.RADIO16_SHIFT_MAX + 1):
+            for k, w in enumerate(self.slices[:3]):
+                m = rv32.Machine(self.reduce16, BASE)
+                m.load(SRC, struct.pack('<%dI' % SLICE, *w))
+                m.load(DST, bytes(4096))
+                for piece in range(4):
+                    m.call(BASE, SRC + piece * 2048, DST + piece * 1024, 2048, shift)
+                self.assertEqual(m.dump(DST, 4096), ref.radio16_encode(w, shift)[:-4], 'slice %d, shift %d' % (k, shift))
 
     def test_a_kernel_touches_nothing_else(self):
         m = rv32.Machine(self.reduce, BASE)
@@ -121,6 +146,22 @@ class Kernels(unittest.TestCase):
                     for v, (i, q) in zip(w, held):
                         self.assertLessEqual(abs(i - ref.signed14(v >> 16)), max(1 << shift, 2) // 2)
                         self.assertLessEqual(abs(q - ref.signed14(v)), max(1 << shift, 2) // 2)
+        for shift in (0, 3, ref.RADIO16_SHIFT_MAX):        # and the 8-bit one's
+            chunks = subprocess.run([tool, 'radio16', str(shift)], input=raw, capture_output=True, check=True).stdout
+            back = subprocess.run([tool, 'radio16', str(shift), 'decode'], input=raw, capture_output=True, check=True).stdout
+            for k, w in enumerate(self.slices):
+                got, _ = run(self.reduce16, w, ref.RADIO16_BYTES - 4, shift)
+                chunk = chunks[k * ref.RADIO16_BYTES:(k + 1) * ref.RADIO16_BYTES]
+                self.assertEqual(chunk, got + struct.pack('<I', ref.RADIO16_TRAILER | shift), 'slice %d, shift %d' % (k, shift))
+                held = [(ref.signed14(v >> 16), ref.signed14(v))
+                        for v in struct.unpack_from('<%dI' % SLICE, back, k * SLICE * 4)]
+                self.assertEqual(held, ref.radio16_restored(w, shift), 'slice %d, shift %d' % (k, shift))
+                if ref.radio16_fits(w, shift):
+                    for v, (i, q) in zip(w, held):
+                        self.assertLessEqual(abs(i - ref.signed14(v >> 16)), max(1 << shift, 2) // 2)
+                        self.assertLessEqual(abs(q - ref.signed14(v)), max(1 << shift, 2) // 2)
+        self.assertEqual(subprocess.run([tool, 'radio16', '7'], input=raw, capture_output=True).returncode, 2,
+                         'no shift above 6: the sample\'s top bit would be lost')
 
 
 if __name__ == '__main__':

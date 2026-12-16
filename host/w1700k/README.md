@@ -30,7 +30,7 @@ Build the firmware first (`make -C firmware`); the host reads `firmware/build/fi
 | `export.dst_mac` | MAC of the local interface holding `dst_ip` | unset, the stream comes to this host, and a start is refused where that interface's MTU is below the stream's packets (`sudo init/host/link keep IFACE 10.77.0.10/24 9216`) |
 | `export.port`, `export.ports` | `7700`, `8` | UDP destination port; source ports cycle over `ports` |
 | `export.link_mbps` | the unit port's negotiated speed | what a stream may put on the link, Mbit/s, where that is less (a USB adapter that carries less than its Ethernet side links at) |
-| `export.packing` | automatic | `raw`, `half`, `full`, `split`, or `16`, `14`, `8`, `7` (bits per I/Q pair): every stream's packing set by hand, where the automatic choice is wrong for a link |
+| `export.packing` | automatic | `raw`, `half`, `full`, `split`, `split16`, or `16`, `14`, `8`, `7` (bits per I/Q pair): every stream's packing set by hand, where the automatic choice is wrong for a link |
 | `export.piece` | whole slices | bytes of a slice per datagram, 256..8192, for a path without jumbo frames (`1456` fits a 1500-byte MTU) |
 | `export.second` | none | a second path, another port of the unit and another address of the host: `{"interface", "src_ip", "dst_ip"}`, and `dst_mac` and `link_mbps` as above; the port numbers are the first path's. A stream that the first link does not carry leaves by both ([Two ports](#two-ports)). Not with `export.piece` |
 | `export.service` | `/w1700k-stream` | the shared memory of `w1700k-stream` on this host, which is told how many channels a stream has before it starts; `null` where the stream goes to another host |
@@ -115,11 +115,18 @@ analog filter. Defaults, all set by every load:
   `mt7996-stream` sets from the levels its senders see, wide enough for twice the largest of the
   last second) and the driver exports those zero-copy, while the senders reduce the 6 raw chunks
   between: 4.6 Gbit/s, which a 5 Gbit/s link carries. It needs the module and the clients of
-  this build (the export's `W1700K_SDR_EXPORT_SHORT`). A stream may take 97.5 % of the link; a
+  this build (the export's `W1700K_SDR_EXPORT_SHORT`). **`split16`** is the same at 16 bits per
+  I/Q pair: the radio's cores cut 11 of every 16 chunks to 8 bits of I and of Q, which costs them
+  less than 7 bits do, so they take one more than in `split` and leave the SoC 5, which its senders
+  reduce to `16`. That is 5.2 Gbit/s on the wire, more than 5 Gbit/s carries: it is never chosen
+  by itself (`split` stays the choice at 320 Msps), and set by hand it is refused where the link,
+  or the two paths of a stream by two ports, do not carry it (by two ports it follows `split`'s
+  rules and has not been run). A stream may take 97.5 % of the link; a
   rate that no packing fits is refused with the rate the link would need. Set by hand
   (`export.packing`, `start --packing`, `serve --packing`), the packing is used whatever the
-  link; only `full` and the numbered ones above 160 Msps, and `split` at or below it, are
-  refused; the state reports it as `stream.packing_manual`.
+  link; only `full` and the numbered ones above 160 Msps, `split` and `split16` at or below it,
+  and `split16` where the link does not carry it, are refused; the state reports it as
+  `stream.packing_manual`.
 - **Small datagrams** (`export.piece`): each chunk leaves as datagrams of at most that many of
   its bytes, through the unit's senders, whatever the packing: for a host interface or a path
   that carries no jumbo frames. Each datagram costs 82 bytes of the link and CPU on both ends;
