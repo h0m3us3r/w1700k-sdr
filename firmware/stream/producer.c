@@ -30,6 +30,7 @@
 #define PIECE (CHUNK / PIECES)
 #define PIECE_PACKED (PIECE / MT7996_IQ_PACK_GROUP_IN * MT7996_IQ_PACK_GROUP_OUT)
 #define PIECE_REDUCED (PIECE / 16 * 7)
+#define PIECE_REDUCED16 (PIECE / 2)
 
 static void rom_reclaim(void)
 {
@@ -90,7 +91,7 @@ __attribute__((used)) void producer(uint32_t packing)
 	uint32_t mstatus, mcache, status = 0, cpu = 0, desc = 0, slots = 0, g0, prev = 0, k = 0, m, wc;
 	uint32_t piece = 0, addr, len, t, pack_start = 0, max_lag = 0, pmax = 0, sent, inval_at = 0;
 	uint32_t shift = MT7996_IQ_RADIO14_SHIFT_MAX;
-	const uint32_t packed_len = s->reduce ? REDUCED : PACKED;
+	const uint32_t packed_len = packed_bytes(s);
 	uint32_t held[WM_NBUF];	/* the chunk each WM buffer last held, until TX0 is past it */
 	uint64_t lap = 0, written = 0, chunks = 0, start = 0, lag;
 	uint64_t credit_waits = 0, wa_waits = 0, wm_waits = 0, wm_packs = 0, wm_cycles = 0;
@@ -231,8 +232,13 @@ __attribute__((used)) void producer(uint32_t packing)
 					continue;
 				pack_start = rdcycle();
 				shift = host_shift();		/* one shift for the whole chunk */
+				if (s->reduce == 2 && shift > MT7996_IQ_RADIO16_SHIFT_MAX)
+					shift = MT7996_IQ_RADIO16_SHIFT_MAX;	/* 8 bits: as the WA's packer */
 			}
-			if (s->reduce)
+			if (s->reduce == 2)
+				reduce16_words(ring_at(m) + piece * PIECE, wm_buffer(s, m) + piece * PIECE_REDUCED16,
+					       PIECE, shift);
+			else if (s->reduce)
 				reduce14_words(ring_at(m) + piece * PIECE, wm_buffer(s, m) + piece * PIECE_REDUCED,
 					       PIECE, shift);
 			else
@@ -240,7 +246,9 @@ __attribute__((used)) void producer(uint32_t packing)
 			if (++piece < PIECES)
 				continue;
 			piece = 0;
-			if (s->reduce)
+			if (s->reduce == 2)
+				reduced16_trailer(wm_buffer(s, m), shift);
+			else if (s->reduce)
 				reduced_trailer(wm_buffer(s, m), shift);
 			t = rdcycle() - pack_start;
 			wm_cycles += t;

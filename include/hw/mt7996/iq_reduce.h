@@ -449,6 +449,68 @@ static inline int iq_radio14_decode(const uint8_t *in, uint32_t *words)
 	return (int)shift;
 }
 
+/* ------------------------------------------------------------------------ */
+/* The radio-reduced chunk at 8 bits (iq_format.h MT7996_IQ_CHUNK_RADIO16_BYTES): */
+/* what the MT7996's own cores make of 11 of every 16 chunks of a split16      */
+/* stream (firmware/stream/reduce16.S). The encoder here is that kernel's      */
+/* model.                                                                      */
+/* ------------------------------------------------------------------------ */
+#define IQ_RADIO16_BYTES	4100u
+#define IQ_RADIO16_DATA_BYTES	4096u
+#define IQ_RADIO16_TRAILER	0x52443200u
+#define IQ_RADIO16_SHIFT_MAX	6u
+
+/* The largest magnitude a chunk under shift s holds without wrapping. */
+static inline unsigned iq_radio16_range(unsigned shift)
+{
+	return (128u << shift) - 1;
+}
+
+/* The shift for such chunks beside slices whose largest magnitude is `peak`: the smallest that
+ * holds twice as much (as iq_radio14_shift_for). */
+static inline unsigned iq_radio16_shift_for(unsigned peak)
+{
+	unsigned shift = 0, need = 2 * peak;
+
+	while (shift < IQ_RADIO16_SHIFT_MAX && need > iq_radio16_range(shift))
+		shift++;
+	return shift;
+}
+
+/* One raw slice (2048 words, spare bits clear) to out[0 .. IQ_RADIO16_BYTES). */
+static inline void iq_radio16_encode(unsigned shift, const uint32_t *words, uint8_t *out)
+{
+	uint32_t o, trailer = IQ_RADIO16_TRAILER | shift;
+	unsigned j;
+
+	for (j = 0; j < IQ_REDUCE_SAMPLES; j += 2, out += 4) {
+		o = ((words[j] >> shift) & 0x00ff00ffu) | ((words[j + 1] << (8 - shift)) & 0xff00ff00u);
+		memcpy(out, &o, 4);	/* little-endian hosts */
+	}
+	memcpy(out, &trailer, 4);
+}
+
+/* Such a chunk back to 2048 sample words. Returns its shift, or -1 where the trailer is not
+ * one. A sample is read back as the middle of its step, as a radio-reduced chunk's of 7 bits. */
+static inline int iq_radio16_decode(const uint8_t *in, uint32_t *words)
+{
+	uint32_t lut[256], trailer, o;
+	unsigned shift, j, k;
+
+	memcpy(&trailer, in + IQ_RADIO16_DATA_BYTES, 4);
+	shift = trailer & 0xffu;
+	if ((trailer & 0xffffff00u) != IQ_RADIO16_TRAILER || shift > IQ_RADIO16_SHIFT_MAX)
+		return -1;
+	for (k = 0; k < 256; k++)
+		lut[k] = (uint32_t)(((int)(k ^ 128) - 128) * (int)(1u << shift) + (int)((1u << shift) >> 1)) & 0x3fffu;
+	for (j = 0; j < IQ_REDUCE_SAMPLES; j += 2, in += 4) {
+		memcpy(&o, in, 4);
+		words[j] = lut[(o >> 16) & 0xff] << 16 | lut[o & 0xff];
+		words[j + 1] = lut[o >> 24] << 16 | lut[(o >> 8) & 0xff];
+	}
+	return (int)shift;
+}
+
 /* The least a slice's largest magnitude can have been for the encoder to give
  * it scale code `code` in `format`: the code before it did not fit. */
 static inline unsigned iq_reduce_peak_floor(unsigned format, unsigned code)

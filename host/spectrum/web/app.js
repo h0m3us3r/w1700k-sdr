@@ -1210,6 +1210,10 @@ const PACKING = {
             detail: 'I and Q requantised to 7 bits each, every other block of 2048 samples by the radio itself ' +
                 'under a shift that follows the signal, the ones between on the unit with their own scale: not ' +
                 'lossless, the quantisation noise lies about 41 to 47 dB below the blocks\' peaks.'},
+    split16: {label: '8-bit, reduced (16 b/sample)',
+              detail: 'I and Q requantised to 8 bits each, most blocks of 2048 samples by the radio itself under a ' +
+                  'shift that follows the signal, the ones between on the unit with their own scale: not lossless, ' +
+                  'the quantisation noise lies about 47 to 53 dB below the blocks\' peaks.'},
     16: reduced(16, '8-bit', 53),
     14: reduced(14, '7-bit', 47),
     8: reduced(8, '4-bit', 28),

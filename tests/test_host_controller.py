@@ -574,6 +574,46 @@ class Streaming(ControllerTest):
         with self.assertRaisesRegex(ControlError, 'packing split is set by hand; it is for whole slices above 160'):
             self.ctl.start('split')
 
+    def test_split16_by_hand_where_the_link_carries_it(self):
+        """The same at 16 bits (5.23 Gbit/s at 320 Msps): never chosen by itself, split staying the
+        packing a link gives; set by hand it streams where the link carries it, on the radio's
+        split16 schedule with the senders at 16 bits, and is refused where it does not (5 Gbit/s)
+        and below 320 Msps."""
+        self.assertAlmostEqual(stream.wire_rate('split16', 320_000_000) / 1e9, 5.2259375, places=6)
+        for mbps in (5000, 7000, 10000):
+            self.assertNotEqual(packing_for(320_000_000, mbps), 'split16', mbps)
+        self.assertEqual(packing_for(320_000_000, 7000), 'split', 'split stays the one chosen at 320 Msps')
+        self.assertFalse(packing_fits('split16', 320_000_000, 5000))
+        self.assertTrue(packing_fits('split16', 320_000_000, 7000))
+        self.assertFalse(packing_fits('split16', 160_000_000, 10000), 'where the SoC alone cannot, as split')
+        self.loaded(1)
+        self.dev.link_mbps = 10000
+        self.ctl.start('split16')
+        self.assertEqual(self.dev.radio_commands, [('stream', (4,))])
+        self.assertTrue(self.dev.wa_up)
+        state = self.ctl.state()['stream']
+        self.assertEqual((state['packing'], state['packing_manual']), ('split16', True))
+        text = ' '.join(self.dev.pump_argv)
+        self.assertIn('--export eth1 10.77.0.1 10.77.0.10 ', text)
+        self.assertIn('--drain-ms 3000 --send 10.77.0.1 10.77.0.10 7700 --ports 8 --senders 2 --format 16 --split '
+                      '--datagram 9188 --cpu 3', text)
+        self.ctl.stop()
+        self.assertFalse(self.dev.streaming or self.dev.route_armed)
+        self.dev.radio_commands.clear()
+        self.dev.link_mbps = 5000
+        with self.assertRaisesRegex(ControlError, r'packing split16 is set by hand, and it needs 5\.23 Gbit/s on the '
+                                                  r'link, and the link carries 5 .*packing split is 14 bits in 4\.59'):
+            self.ctl.start('split16')
+        self.assertEqual(self.dev.radio_commands, [])
+        self.assertFalse(self.dev.streaming)
+        self.ctl.start()
+        self.assertEqual(self.ctl.state()['stream']['packing'], 'split', 'chosen, on the same link')
+        self.ctl.stop()
+        self.dev.link_mbps = 10000
+        self.ctl.configure(1, sample_rate=160_000_000)
+        with self.assertRaisesRegex(ControlError, 'packing split16 is set by hand; it is for whole slices above 160'):
+            self.ctl.start('split16')
+
     def test_a_reduced_packing_where_no_lossless_one_fits(self):
         """160 Msps on 2.5 Gbit/s: the radio streams raw and the unit's senders reduce it to 14 bits."""
         self.loaded(1)
@@ -1023,6 +1063,31 @@ class TwoPorts(ControllerTest):
         self.two(first=4500, link_mbps=4000)
         self.ctl.start('split')
         self.assertIn(self.paced(3637, 3134) + ' --ports 8', self.argv())
+
+    def test_split16_by_two_ports(self):
+        """split16 by hand on two 5 Gbit/s links, neither of which carries its 5.2 Gbit/s alone: by
+        both, as split goes by two, the driver's export told what the senders (at 16 bits, 0.82 Gbit/s
+        by each path) leave of each link; refused on two links that do not carry it between them.
+        This is split's rule applied to split16: by two ports it has not been run on a unit."""
+        self.at(320_000_000)
+        self.dev.far_macs = {'eth1': '02:00:00:00:00:01', 'eth2': '02:00:00:00:00:02'}
+        senders = stream.split_rates(320_000_000, 'split16')[1] / 2e6
+        self.assertAlmostEqual(senders, 816.0, places=1)
+        self.links(5000, 5000)
+        self.two()
+        self.ctl.start('split16')
+        self.assertIn(self.paced(4184, 4184) + ' --ports 8 --drain-ms 3000 --send 10.77.0.1 10.77.0.10 7700 '
+                      '--send 10.77.1.1 10.77.1.10 7700 --ports 8 --senders 2 --format 16 --split', self.argv())
+        self.assertLessEqual(4184 * 0.97 + senders, 5000 * 0.975)
+        self.assertGreaterEqual(2 * 4184 * 0.97 * 1e6, stream.split_rates(320_000_000, 'split16')[0])
+        state = self.ctl.state()['stream']
+        self.assertEqual((state['packing'], state['packing_manual'], state['needs']), ('split16', True, 2))
+        self.ctl.stop()
+        self.links(2500, 2500)
+        self.two()
+        with self.assertRaisesRegex(ControlError, r'packing split16 is set by hand, and it needs 5\.23 Gbit/s on the '
+                                                  r'link, and the two paths carry 2\.5 and 2\.5 .*split is 14 bits in 4\.59'):
+            self.ctl.start('split16')
 
     def test_a_running_stream_keeps_its_paths_through_a_band_switch(self):
         """A switch mid-stream keeps a packing that the stream's paths carry; one that needs a second

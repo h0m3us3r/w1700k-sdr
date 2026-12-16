@@ -55,7 +55,7 @@ Device arguments, beside `driver=w1700k`:
 | --- | --- | --- |
 | `stream` | `/w1700k-stream` | the stream service's shared memory |
 | `controller` | | `none` for a device that only listens: it reads the stream, and every setter is refused. Nothing else is taken here |
-| `packing` | | set every stream's packing by hand: `raw`, `half`, `full`, `split`, `16`, `14`, `8` or `7` (`w1700k serve --packing`) |
+| `packing` | | set every stream's packing by hand: `raw`, `half`, `full`, `split`, `split16`, `16`, `14`, `8` or `7` (`w1700k serve --packing`) |
 | `service` | | `none`: start no stream service when none runs. Nothing else is taken here |
 
 The two commands the module runs come from the environment of the application that loads it,

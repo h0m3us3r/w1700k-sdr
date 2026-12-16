@@ -38,7 +38,7 @@ MIN_MTU = 8192 + HEADERS          # one 8 KiB slice per datagram
 WIRE_OVERHEAD = 82
 PACKED_CHUNK = 7168               # a chunk packed to 28 bits per sample pair (iq_format.h)
 # The share of chunks each packing schedule packs (firmware/stream/blob.py PACKINGS).
-PACKED_SHARE = {'raw': 0.0, 'half': 0.5, 'full': 1.0, 'split': 0.625}
+PACKED_SHARE = {'raw': 0.0, 'half': 0.5, 'full': 1.0, 'split': 0.625, 'split16': 0.6875}
 # The reduced formats (include/hw/mt7996/iq_reduce.h): bits per I/Q pair, and a slice's bytes. The
 # firmware streams raw; the unit's SoC requantises each slice with one scale (mt7996-stream --send).
 # That reads every sample through the SoC's memory bus, which carries 1.0 GB/s of it beside the
@@ -58,6 +58,13 @@ RADIO14_CHUNK = 3588
 SENDERS = 2                       # two sender threads read more between them than three (the bus again)
 REDUCED = {'16': 16, '14': 14, '8': 8, '7': 7}
 REDUCED_CHUNK = {'16': 4096, '14': 3584, '8': 2048, '7': 1792}
+# The same at 16 bits: the radio's chunks at 8 bits of I and of Q (reduce16.S, RADIO16_CHUNK bytes),
+# 11 of every 16, the senders' in the '16' format. 5.2 Gbit/s on the wire, which a 5 Gbit/s link does
+# not carry: it is chosen by hand (export.packing, --packing), where the link or the two paths do.
+SPLIT16 = 'split16'
+RADIO16_CHUNK = 4100
+# Each split packing: the senders' format, and the bytes of each chunk the radio reduces.
+SPLITS = {SPLIT: ('14', RADIO14_CHUNK), SPLIT16: ('16', RADIO16_CHUNK)}
 PIECE_RANGE = (256, 8192)         # mt7996-stream --piece
 EXPORT_CPU, PUMP_CPU = 2, 3       # the export worker and the pump each busy-poll one CPU
 # The export by two ports (include/uapi/w1700k_sdr.h EXPORT_PLAN): the driver's capability, and the
@@ -95,12 +102,12 @@ def firmware_packing(packing):
 def uses_sender(packing, piece=None):
     """Whether the stream leaves through mt7996-stream's own senders (reduced, or in pieces) rather
     than the driver's zero-copy export alone."""
-    return packing in REDUCED or packing == SPLIT or bool(piece)
+    return packing in REDUCED or packing in SPLITS or bool(piece)
 
 
 def uses_export(packing, piece=None):
     """Whether the driver's zero-copy export carries the stream, or some of it (split)."""
-    return not uses_sender(packing, piece) or packing == SPLIT and not piece
+    return not uses_sender(packing, piece) or packing in SPLITS and not piece
 
 
 def wire_rate(packing, sample_rate, piece=None):
@@ -108,9 +115,9 @@ def wire_rate(packing, sample_rate, piece=None):
     raw, packed or reduced, as one datagram, or as datagrams of at most `piece` bytes of it."""
     def on_wire(chunk):
         return chunk + (-(-chunk // piece) if piece else 1) * WIRE_OVERHEAD
-    if packing == SPLIT:               # the radio's chunks and the senders', a datagram each at most
-        share = PACKED_SHARE[SPLIT]
-        per_chunk = share * on_wire(RADIO14_CHUNK) + (1 - share) * on_wire(REDUCED_CHUNK['14'])
+    if packing in SPLITS:              # the radio's chunks and the senders', a datagram each at most
+        share, (fmt, radio) = PACKED_SHARE[packing], SPLITS[packing]
+        per_chunk = share * on_wire(radio) + (1 - share) * on_wire(REDUCED_CHUNK[fmt])
     elif packing in REDUCED:
         per_chunk = on_wire(REDUCED_CHUNK[packing])
     else:
@@ -119,13 +126,13 @@ def wire_rate(packing, sample_rate, piece=None):
     return sample_rate * 4 / CHUNK * per_chunk * 8
 
 
-def split_rates(sample_rate):
+def split_rates(sample_rate, packing=SPLIT):
     """A split stream's bits/s on the link in its two parts (wire_rate is their sum): what the
     driver's export carries, the radio's own packed chunks, and what the unit's senders do, the
-    chunks the unit reduces."""
-    share, chunks = PACKED_SHARE[SPLIT], sample_rate * 4 / CHUNK
-    return (chunks * share * (RADIO14_CHUNK + WIRE_OVERHEAD) * 8,
-            chunks * (1 - share) * (REDUCED_CHUNK['14'] + WIRE_OVERHEAD) * 8)
+    chunks the unit reduces. `packing`: which of the split packings (SPLITS)."""
+    share, (fmt, radio), chunks = PACKED_SHARE[packing], SPLITS[packing], sample_rate * 4 / CHUNK
+    return (chunks * share * (radio + WIRE_OVERHEAD) * 8,
+            chunks * (1 - share) * (REDUCED_CHUNK[fmt] + WIRE_OVERHEAD) * 8)
 
 
 def datagram_rate(packing, sample_rate, piece):
@@ -137,7 +144,7 @@ def datagram_rate(packing, sample_rate, piece):
 
 def mtu_needed(packing, piece=None):
     """The MTU the unit's port needs for a stream's datagrams."""
-    if not uses_sender(packing, piece) or packing == SPLIT:
+    if not uses_sender(packing, piece) or packing in SPLITS:
         return MIN_MTU                 # the driver's export checks for a whole raw slice
     chunk = REDUCED_CHUNK[packing] if packing in REDUCED else PACKED_CHUNK if packing == 'full' else CHUNK
     return (min(piece, chunk) if piece else chunk) + HEADERS
@@ -146,11 +153,14 @@ def mtu_needed(packing, piece=None):
 def largest_packet(packing, piece=None, unit_mtu=None):
     """The largest IP packet of a stream, which the receiving interface's MTU must admit. The
     senders put as many whole reduced slices into a datagram as the unit port's MTU holds
-    (stream_argv's --datagram), each behind its own export header."""
+    (stream_argv's --datagram), each behind its own export header; beside the driver's export
+    (a split packing) the larger of its datagrams and theirs."""
     need = mtu_needed(packing, piece)
-    if packing in REDUCED and not piece and unit_mtu:
-        record = REDUCED_CHUNK[packing] + HEADERS - IP_UDP
-        need = IP_UDP + max(1, (unit_mtu - IP_UDP) // record) * record
+    fmt = packing if packing in REDUCED else SPLITS.get(packing, (None,))[0]
+    if fmt and not piece and unit_mtu:
+        record = REDUCED_CHUNK[fmt] + HEADERS - IP_UDP
+        senders = IP_UDP + max(1, (unit_mtu - IP_UDP) // record) * record
+        need = senders if packing in REDUCED else max(need, senders)
     return need
 
 
@@ -222,14 +232,14 @@ def stream_argv(tool, export, dst_mac, packing='raw', mtu=None, second=None):
     exported += ['--ports', str(export.ports), '--drain-ms', str(DRAIN_MS)]
     if not uses_sender(packing, export.piece):
         return argv + exported + ['--export-cpu', str(EXPORT_CPU), '--cpu', str(PUMP_CPU)]
-    if packing == SPLIT:               # both: the export thread shares the senders' CPUs, unbound
+    if packing in SPLITS:              # both: the export thread shares the senders' CPUs, unbound
         argv += exported
     argv += ['--send', export.src_ip, export.dst_ip, str(export.port)]
     if second:
         argv += ['--send', second.src_ip, second.dst_ip, str(export.port)]
     argv += ['--ports', str(export.ports), '--senders', str(SENDERS)]
-    if packing == SPLIT:
-        argv += ['--format', '14', '--split']
+    if packing in SPLITS:
+        argv += ['--format', SPLITS[packing][0], '--split']
     if packing in REDUCED:
         argv += ['--format', str(REDUCED[packing])]
     if export.piece:

@@ -97,3 +97,31 @@ def radio14_restored(words, shift):
 
 def radio14_fits(words, shift):
     return all(-(64 << shift) <= v < (64 << shift) for w in words for v in (signed14(w >> 16), signed14(w)))
+
+
+# ---- the radio-reduced chunk at 8 bits (iq_format.h MT7996_IQ_CHUNK_RADIO16_BYTES) ----
+RADIO16_BYTES = 4100
+RADIO16_TRAILER = 0x52443200
+RADIO16_SHIFT_MAX = 6
+
+
+def radio16_encode(words, shift):
+    """A raw slice as the radio's cores reduce their chunks of a split16 stream: 8 bits of I and Q under one
+    shift, two samples to a word (Q, Q, I, I from the low byte up), then the trailer naming the shift."""
+    def cut(w):
+        return (((w >> 16 & 0x3FFF) >> shift) & 0xFF) << 16 | ((w & 0x3FFF) >> shift) & 0xFF
+    out = [cut(words[j]) | cut(words[j + 1]) << 8 for j in range(0, len(words), 2)] + [RADIO16_TRAILER | shift]
+    return b''.join(v.to_bytes(4, 'little') for v in out)
+
+
+def radio16_restored(words, shift):
+    """The (I, Q) a receiver holds: the middle of each sample's step; wrapped where a sample was
+    outside the shift's range."""
+    def back(x):
+        q = (x >> shift) & 0xFF
+        return ((q ^ 128) - 128) * (1 << shift) + ((1 << shift) >> 1)
+    return [(back(signed14(w >> 16)), back(signed14(w))) for w in words]
+
+
+def radio16_fits(words, shift):
+    return all(-(128 << shift) <= v < (128 << shift) for w in words for v in (signed14(w >> 16), signed14(w)))

@@ -65,7 +65,15 @@ __attribute__((used)) void packer(void)
 			inval_at = wc;
 		}
 		t0 = rdcycle();
-		if (s->reduce) {
+		if (s->reduce == 2) {
+			/* 8 bits hold one more than 7: the host's shift is for them, and never more
+			 * than leaves the sample's top bit in place. */
+			shift = SH->shift & MT7996_IQ_RADIO14_SHIFT_MAX;
+			if (shift > MT7996_IQ_RADIO16_SHIFT_MAX)
+				shift = MT7996_IQ_RADIO16_SHIFT_MAX;
+			reduce16_words(ring_at(c), wa_buffer(s, c), CHUNK, shift);
+			reduced16_trailer(wa_buffer(s, c), shift);
+		} else if (s->reduce) {
 			shift = SH->shift & MT7996_IQ_RADIO14_SHIFT_MAX;
 			reduce14_words(ring_at(c), wa_buffer(s, c), CHUNK, shift);
 			reduced_trailer(wa_buffer(s, c), shift);

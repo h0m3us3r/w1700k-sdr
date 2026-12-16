@@ -94,6 +94,22 @@ class StreamTool(unittest.TestCase):
         with self.subTest('beside an export, outside a split stream'):
             self.refused(*self.export(), *send, *send, '--format', '14')
 
+    def test_a_split_streams_formats(self):
+        """--split has the driver's export carry the radio's chunks and the senders the raw ones, at 14
+        bits (split: the radio's at 7 of I and of Q) or 16 (split16: at 8); at no other format, and
+        never without the export, the senders or whole slices."""
+        send = ('--send', '127.0.0.1', '127.0.0.1', '7700', '--ports', '8', '--senders', '2')
+        for fmt in ('14', '16'):
+            with self.subTest(format=fmt):
+                self.taken(*self.export(), *send, '--split', '--format', fmt, '--datagram', '9188')
+        for bad in (('--format', '8'), ('--format', '7'), (), ('--format', '16', '--piece', '1456')):
+            with self.subTest(arguments=bad):
+                self.refused(*self.export(), *send, '--split', *bad)
+        with self.subTest('without the export, which carries the radio\'s chunks'):
+            self.refused(*send, '--split', '--format', '16')
+        with self.subTest('without the senders, which carry the rest'):
+            self.refused(*self.export(), '--ports', '8', '--split', '--format', '16')
+
     def test_info(self):
         """--info alone opens the device and says what the driver is; with anything else it is a usage
         error."""

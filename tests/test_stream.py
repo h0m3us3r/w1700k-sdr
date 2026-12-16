@@ -314,6 +314,73 @@ class StreamServiceTest(Service):
                 self.assertLessEqual(abs(i - signed14(v >> 16 & 0x3FFF)), (1 << shifts[s]) // 2)
                 self.assertLessEqual(abs(q - signed14(v & 0x3FFF)), (1 << shifts[s]) // 2)
 
+    def test_a_chunk_of_the_8_bit_length_without_its_trailer_is_refused(self):
+        """A completion of 4100 bytes is the radio's 8-bit chunk only with its trailer: without it the
+        datagram is counted as bad and its slot is a loss."""
+        chunk = [word(round(1500 * math.cos(0.11 * n)), round(1500 * math.sin(0.02 * n * n))) for n in range(SLICE)]
+        self.send(0, iq_reduce_ref.radio16_encode(chunk, 4))
+        self.send(1, bytes(iq_reduce_ref.RADIO16_BYTES))
+        for s in range(2, 1100):
+            self.send_words(s, noise_words(s))
+        run = self.wait_newest(1100)
+        self.assertEqual(self.shm.tag(0), tag(run, 0))
+        self.assertEqual(self.shm.samples(0), iq_reduce_ref.radio16_restored(chunk, 4))
+        self.assertEqual((self.shm.get("reduced"), self.shm.get("bad")), (1, 1))
+
+    def test_a_split16_stream(self):
+        """The split16 packing: the chunks of the radio's schedule (firmware/stream/blob.py SPLIT16) come
+        reduced by the radio to 8 bits of I and of Q, each alone in a datagram of the driver's export
+        (SDR1, 4100 bytes, the shift in its trailer), and the chunks between from the unit's senders at
+        16 bits, two to a datagram (SDR2). Both come out as one 16-bit stream, bit for bit what the
+        two encoders' rules give back; a radio chunk beside a slice of the unit's that was louder than
+        its shift holds is counted as suspect, at 8 bits as at 7."""
+        sys.path.insert(0, os.path.join(ROOT, "firmware"))
+        from stream import blob
+        wa_mask, wm_mask, _ = blob.schedule(blob.SPLIT16)
+        radio = {s for s in range(64) if (wa_mask | wm_mask) >> (s % blob.PERIOD) & 1}
+        words = {s: [word(round(1800 * math.cos(0.13 * n + s)), round(1800 * math.sin(0.04 * n * n))) for n in range(SLICE)]
+                 for s in range(64)}
+        shifts = {s: (4, 5, 6, 6, 5)[s % 5] for s in radio}
+        quiet = [word(round(90 * math.cos(0.3 * n)), round(90 * math.sin(0.3 * n))) for n in range(SLICE)]
+        to = ("127.0.0.1", self.port)
+        unit = [s for s in range(64) if s not in radio]
+        for s in sorted(radio):
+            self.send(s, iq_reduce_ref.radio16_encode(words[s], shifts[s]))
+        for a, b in zip(unit[::2], unit[1::2]):
+            records = b""
+            for s in (a, b):
+                code, data = iq_reduce_ref.encode(words[s], 16)
+                records += struct.pack("<IHHQ", iq_reduce_ref.MAGIC, 0, len(data),
+                                       iq_reduce_ref.header_word(s, 16, code)) + data
+            self.sock.sendto(records, to)
+        # A radio chunk under a small shift (range 255) beside a slice of the unit's that peaks at 1800,
+        # and one beside a quiet slice; the radio's chunks are every one at 64..95 but these two.
+        for s in range(64, 1100):
+            if s == 70:
+                self.send(s, iq_reduce_ref.radio16_encode(quiet, 1))
+            elif s == 71:
+                self.send_reduced(s, words[0], 16)
+            elif s == 80:
+                self.send(s, iq_reduce_ref.radio16_encode(quiet, 1))
+            elif s == 81:
+                self.send_reduced(s, quiet, 16)
+            else:
+                self.send_words(s, noise_words(s))
+        run = self.wait_newest(1100)
+        for s in range(64):
+            self.assertEqual(self.shm.tag(s), tag(run, s), "slot %d" % s)
+            want = iq_reduce_ref.radio16_restored(words[s], shifts[s]) if s in radio else \
+                iq_reduce_ref.restored(words[s], 16)
+            self.assertEqual(self.shm.samples(s), want, "slot %d" % s)
+        self.assertEqual(self.shm.samples(70), iq_reduce_ref.radio16_restored(quiet, 1))
+        self.assertEqual(self.shm.get("suspect"), 1, "the radio chunk beside the louder slice may have wrapped")
+        self.assertEqual((self.shm.get("reduced"), self.shm.get("lost"), self.shm.get("bad")), (64 + 4, 0, 0))
+        # in range (1800 fits shifts 4 and up): within half a step of the samples sent
+        for s in sorted(radio)[:4]:
+            for (i, q), v in zip(self.shm.samples(s), words[s]):
+                self.assertLessEqual(abs(i - signed14(v >> 16 & 0x3FFF)), (1 << shifts[s]) // 2)
+                self.assertLessEqual(abs(q - signed14(v & 0x3FFF)), (1 << shifts[s]) // 2)
+
     def test_a_reduced_slice_of_the_wrong_length_is_refused(self):
         code, data = iq_reduce_ref.encode(noise_words(1), 14)
         self.send_pieces(iq_reduce_ref.MAGIC, iq_reduce_ref.header_word(0, 16, code), data, len(data))

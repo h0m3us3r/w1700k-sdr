@@ -77,12 +77,14 @@
 
 /* Packing schedules (stream/blob.py PACKINGS, in this order): which chunks go out packed to
  * 28 bits per sample pair (lossless, 8 KiB -> 7 KiB), or with SPLIT reduced to 14 bits per
- * sample pair (iq_format.h, radio-reduced chunk), the others raw for the SoC to reduce. */
+ * sample pair and with SPLIT16 to 16 (iq_format.h, radio-reduced chunk), the others raw for the
+ * SoC to reduce. */
 #define RADIO_PACKING_RAW	0u	/* none: up to 160 Msps on one 10 GbE link */
 #define RADIO_PACKING_HALF	1u	/* every other chunk (WM 8 + WA 8 of 32): 320 Msps on 10 GbE */
 #define RADIO_PACKING_FULL	2u	/* every chunk (WM 16 + WA 16 of 32): up to 160 Msps, 7/8 of the bytes */
 #define RADIO_PACKING_SPLIT	3u	/* 10 of 16 chunks reduced to 14 bits (of 32: WM 9 + WA 11), 6 of 16 raw for the SoC to reduce: 320 Msps on 5 Gbit/s */
-#define RADIO_PACKINGS		4u
+#define RADIO_PACKING_SPLIT16	4u	/* 11 of 16 chunks reduced to 16 bits, 8 of I and of Q (of 32: WM 10 + WA 12), 5 of 16 raw for the SoC: 320 Msps in 5.2 Gbit/s */
+#define RADIO_PACKINGS		5u
 /* STREAM's results beside a producer's status (stream.h: those are below 0x100) */
 #define RADIO_STREAM_NO_WA	0x100u		/* the WA did not start */
 #define RADIO_STREAM_BAD_PACKING 0x200u		/* refused: not a packing schedule */

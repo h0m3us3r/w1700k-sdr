@@ -121,7 +121,8 @@ such a revision and at that radio's risk.
 - `layout.h`: every fixed address and protocol word; `blob.py`: the compile/link recipe and the
   packing schedules, a table in both images that the STREAM command indexes, over a period of
   32 chunks (raw; half = WM 8 + WA 8, for 320 Msps; full = WM 16 + WA 16, every chunk, up to
-  160 Msps, where each packer is 62 % busy; split = WM 9 + WA 11 reduced to 14 bits, see below).
+  160 Msps, where each packer is 62 % busy; split = WM 9 + WA 11 reduced to 14 bits, see below;
+  split16 = WM 10 + WA 12 reduced to 16).
 - `reduce14.S`: the split schedule's kernel. A 320 Msps stream on a link too slow for half
   (5 Gbit/s) must have every chunk at 14 bits per sample pair, and neither the radio's cores nor
   the SoC can requantise all of it; so the packers reduce 10 of every 16 chunks here (7 bits of I
@@ -134,6 +135,14 @@ such a revision and at that radio's risk.
   which the producer relays to the WA): the cores have no cycles left to measure a chunk's
   level, and the SoC sees the level in the chunks between. `tests/test_firmware_kernels.py`
   runs this code and `pack.S` from their machine code against the format's model.
+- `reduce16.S`: the same at 8 bits of I and of Q, two samples to a word and nothing folded
+  (4096 bytes and a trailer, shift 0 to 6): the split16 schedule's kernel in both cores.
+  67 instructions per 16 samples against reduce14's 87; on a W1700K at 320 Msps a chunk costs
+  the WA about 11,300 to 11,500 cycles where reduce14 costs it 13,000, and the WM 11,500 to
+  11,800 against 13,500. So split16 has
+  the radio take 22 of every 32 chunks (WA 12, WM 10), and the SoC reduces the 10 between to
+  16 bits: 11 of every 16 where split has 10. A thirteenth chunk for the WA or an eleventh for
+  the WM overran within a second of every start. [All of this measured on a W1700K on 2026-11-27, before this was brought to this tree; not yet run with this tree.]
 
 ## Occupancy (`dsp/`, `stream/occ.h`)
 
