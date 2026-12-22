@@ -32,6 +32,47 @@
 #define PIECE_REDUCED (PIECE / 16 * 7)
 #define PIECE_REDUCED16 (PIECE / 2)
 
+/* Keep the three-way kernel dispatch, shift read/clamp, and trailer write out of producer()'s
+ * register allocator: inlining the 3-way s->reduce checks caused clang to pin s->reduce in a
+ * callee-saved register, spilling icap_written()'s lap/written words on every outer-loop pass
+ * (overrunning 320 Msps half in ~24 ms). Each kernel is entered by a sibling tail-call.
+ */
+static __attribute__((noinline)) void wm_pack_piece(const struct sched *s, uint32_t src, uint32_t dst,
+						    uint32_t piece, uint32_t *shift_out)
+{
+	uint32_t reduce = s->reduce, shift;
+
+	src += piece * PIECE;
+	if (!reduce) {
+		pack_words(src, dst + piece * PIECE_PACKED, PIECE);
+		return;
+	}
+	if (!piece) {
+		shift = host_shift();		/* one shift for the whole chunk */
+		if (reduce == 2 && shift > MT7996_IQ_RADIO16_SHIFT_MAX)
+			shift = MT7996_IQ_RADIO16_SHIFT_MAX;	/* 8 bits: as the WA's packer */
+		*shift_out = shift;
+	} else {
+		shift = *shift_out;
+	}
+	if (reduce == 2)
+		reduce16_words(src, dst + piece * PIECE_REDUCED16, PIECE, shift);
+	else
+		reduce14_words(src, dst + piece * PIECE_REDUCED, PIECE, shift);
+}
+
+static __attribute__((noinline)) void wm_finish_trailer(const struct sched *s, uint32_t buf, uint32_t shift)
+{
+	uint32_t reduce = s->reduce;
+
+	if (!reduce)
+		return;
+	if (reduce == 2)
+		reduced16_trailer(buf, shift);
+	else
+		reduced_trailer(buf, shift);
+}
+
 static void rom_reclaim(void)
 {
 	uint32_t saved;
@@ -231,25 +272,12 @@ __attribute__((used)) void producer(uint32_t packing)
 				if ((int32_t)(sent - held[packer_index(s, m, wm_n) % WM_NBUF]) <= 0)
 					continue;
 				pack_start = rdcycle();
-				shift = host_shift();		/* one shift for the whole chunk */
-				if (s->reduce == 2 && shift > MT7996_IQ_RADIO16_SHIFT_MAX)
-					shift = MT7996_IQ_RADIO16_SHIFT_MAX;	/* 8 bits: as the WA's packer */
 			}
-			if (s->reduce == 2)
-				reduce16_words(ring_at(m) + piece * PIECE, wm_buffer(s, m) + piece * PIECE_REDUCED16,
-					       PIECE, shift);
-			else if (s->reduce)
-				reduce14_words(ring_at(m) + piece * PIECE, wm_buffer(s, m) + piece * PIECE_REDUCED,
-					       PIECE, shift);
-			else
-				pack_words(ring_at(m) + piece * PIECE, wm_buffer(s, m) + piece * PIECE_PACKED, PIECE);
+			wm_pack_piece(s, ring_at(m), wm_buffer(s, m), piece, &shift);
 			if (++piece < PIECES)
 				continue;
 			piece = 0;
-			if (s->reduce == 2)
-				reduced16_trailer(wm_buffer(s, m), shift);
-			else if (s->reduce)
-				reduced_trailer(wm_buffer(s, m), shift);
+			wm_finish_trailer(s, wm_buffer(s, m), shift);
 			t = rdcycle() - pack_start;
 			wm_cycles += t;
 			if (t > pmax)
