@@ -260,6 +260,42 @@ class Streaming(ControllerTest):
         self.assertIsNone(self.ctl.state()['stream']['packing'])
         self.assertIn('stream stopped: 1000 chunks in 1.0 s', self.logs())
 
+    def test_a_stop_says_when_the_port_sent_less_than_it_was_handed(self):
+        """The driver hands the port a million datagrams and the port's own counter gains 840,000:
+        the rest was dropped inside the unit, where nothing else counts it, and the stop says so.
+        The count from before the stream is kept with the stream's state, so the session that
+        stops it need not be the one that started it."""
+        self.loaded(0, narrow0=True)
+        self.dev.ports['eth1'].sent = 5_000                 # what the port had sent before
+        self.dev.stream_counts = {'export': {'slices': 1_000_000}}
+        self.dev.stream_frames = {'eth1': 840_000}
+        self.ctl.start()
+        other = Controller(self.config, emit=self.events.append, unit=self.unit)
+        other.attach()
+        other.stop()
+        other.close()
+        self.assertIn('160000 of the 1000000 datagrams handed to the unit\'s port did not leave it (16 %): eth1 sent '
+                      '840000 frames. Nothing else counts them: they were dropped inside the unit after the '
+                      'driver\'s queue, as when the far end holds a port back with pause frames or a link drops out',
+                      self.logs())
+
+    def test_a_stop_says_nothing_of_a_port_that_sent_what_it_was_handed(self):
+        """The port's count takes in what else it sent, and by itself runs a little low: neither a
+        port that sent more than the stream's datagrams nor one a few frames short is spoken of."""
+        self.loaded(0, narrow0=True)
+        self.dev.stream_counts = {'export': {'slices': 8_000_000}}
+        for frames in (8_000_400, 8_000_000, 7_999_700, 7_999_201):
+            with self.subTest(frames=frames):
+                self.dev.stream_frames = {'eth1': frames}
+                self.ctl.start()
+                self.ctl.stop()
+                self.assertFalse([line for line in self.logs() if 'did not leave' in line])
+                self.events.clear()
+        self.dev.stream_frames = {'eth1': 7_999_199}        # more than 1 in 10,000 short
+        self.ctl.start()
+        self.ctl.stop()
+        self.assertTrue([line for line in self.logs() if line.startswith('801 of the 8000000 datagrams')])
+
     def test_two_channels_are_asked_of_the_radio_and_cost_twice_the_rate(self):
         """Two receive chains of a band in one stream. The radio, the unit and the link carry two
         channels at a rate as they carry one at twice it, so the packing is that rate's: 2 x 80
@@ -869,6 +905,28 @@ class TwoPorts(ControllerTest):
         other.close()
         self.ctl.stop()
         self.assertEqual(self.ctl.state()['stream']['interfaces'], [])
+
+    def test_a_stop_says_when_the_two_ports_sent_less_than_they_were_handed(self):
+        """By two ports the datagrams of the driver's export and of the unit's senders are counted
+        together against what the two ports sent, and each port's part is named."""
+        self.at(160_000_000)
+        self.links(5000, 5000)
+        self.two()
+        self.dev.stream_counts = {'export': {'slices': 600_000},
+                                  'send': {'senders': 2, 'slices': 400_000, 'datagrams': 400_000}}
+        self.dev.stream_frames = {'eth1': 500_000, 'eth2': 300_000}
+        self.ctl.start()
+        self.ctl.stop()
+        self.assertTrue([line for line in self.logs() if line.startswith(
+            '200000 of the 1000000 datagrams handed to the unit\'s ports did not leave it (20 %): eth1 sent 500000 '
+            'and eth2 sent 300000 frames.')], self.logs())
+        self.events.clear()
+        self.dev.stream_frames = {'eth1': 500_200, 'eth2': 500_000}
+        self.ctl.start()
+        self.ctl.stop()
+        self.assertFalse([line for line in self.logs() if 'did not leave' in line])
+        self.dev.ports.pop('eth2')                          # a port whose count cannot be read: nothing is said
+        self.assertEqual(self.ctl.stream.port_frames(['eth1', 'eth2']), {'eth1': self.dev.ports['eth1'].sent})
 
     def test_the_packing_is_chosen_for_what_the_two_carry(self):
         """The driver's export: the two links together, 97 % of each. The unit's senders, which take

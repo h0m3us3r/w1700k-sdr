@@ -138,11 +138,12 @@ CAPS = 0x1CF | stream.CAP_EXPORT_PLAN     # every capability of this build's dri
 
 
 class FakePort:
-    """A port of the unit as /sys shows it: its link's speed (None: not reported), its MTU, and
-    whether it is up."""
+    """A port of the unit as /sys shows it: its link's speed (None: not reported), its MTU,
+    whether it is up, and how many frames it has sent."""
 
     def __init__(self, speed=10000, mtu=9216, up=True):
         self.speed, self.mtu, self.up = speed, mtu, up
+        self.sent = 0
 
 
 class FakeDevice:
@@ -195,6 +196,8 @@ class FakeDevice:
         self.dropped = set()              # addresses whose writes (host or W32 op) do not land
         self.calls = []                   # (fn, args) our WM was asked to call
         self.ports = {'eth1': FakePort(), 'eth2': FakePort()}
+        self.stream_counts = {}           # what a stream's summary says of its export and its senders
+        self.stream_frames = {}           # port: the frames its counter gains over a stream
         self.capabilities = CAPS          # the driver's (GET_INFO)
         self.stream_tool = 'current'      # mt7996-stream: 'current', or 'old' (no --info)
         self.far_macs = {}                # port: the MAC that answers an ARP probe from it (none: nothing answers)
@@ -843,7 +846,9 @@ class FakeUnit:
     def end_stream(self, status=7):
         """The stream job ends (SIGINT: stopped; or on its own): the pump's summary and done files."""
         if self.device.pump_end(status):
-            summary = {'at': 'stream', 'errno': 0, 'result': 0, 'buffers': 1000}
+            summary = {'at': 'stream', 'errno': 0, 'result': 0, 'buffers': 1000, **self.device.stream_counts}
+            for name, frames in self.device.stream_frames.items():
+                self.device.ports[name].sent += frames
             self.files[stream.OUT_FILE] = (json.dumps(summary, separators=(',', ':')) + '\n').encode()
             self.files[stream.DONE_FILE] = b'done\n'
 
@@ -881,6 +886,11 @@ class FakeUnit:
             return self._done()
         if command == 'pidof mt7996-stream > /dev/null':
             return self._done(rc=0 if d.pump else 1)
+        match = re.fullmatch(r'for p in (.+); do echo "\$p \$\(cat /sys/class/net/\$p/statistics/tx_packets '
+                             r'2>/dev/null\)"; done', command)
+        if match:                                 # stream.port_frames
+            return self._done(''.join(f'{name} {d.ports[name].sent if name in d.ports else ""}\n'
+                                      for name in match.group(1).split()).encode())
         match = re.match(r'cat /sys/class/net/(\S+)/mtu ', command)
         if match:
             port = d.ports.get(match.group(1))

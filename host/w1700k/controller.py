@@ -105,6 +105,13 @@ TWO_CHANNELS_GAIN = (2, 5)            # LNA and LPF index both chains are given 
 DEFAULT_LINK_MBPS = 10_000        # a port that reports no speed: the unit's 10 GbE
 LINK_FILL = 0.975                 # the share of the link a stream may take (320 Msps half is 97.0 % of 10 GbE)
 START_TIMEOUT = 10.0
+# What a stream's ports sent is said at its stop where it is short of what they were handed by more
+# than this share (and this many frames). The ports' counts run a little low by themselves
+# [measured on a W1700K2, 2026-12-22: over a minute of 320 Msps by one port, 8.4 million frames, the
+# adapter at the far end of eth2 counted 220 more than the port said it sent, and eth1's 288 more];
+# the driver reads a port's counter and then clears it, which loses what is sent between the two.
+PORTS_SHORT_SHARE = 1e-4
+PORTS_SHORT_FRAMES = 100
 COMMAND_TIMEOUT = 60.0
 
 
@@ -253,6 +260,7 @@ class Controller:
         self.link_mbps = None             # the export link's capacity, read at a stream start; None: not yet
         self.second_mbps = None           # the second path's (export.second), read so; None: none to use
         self.interfaces = []              # the unit's ports the running stream leaves by
+        self.ports_sent = {}              # what each had sent when the stream started (stream.port_frames)
         self.needs = 1                    # how many of them it needs: 1 of two is a stream either carries
         self.packing_manual = None        # the running stream's packing as set by hand; None: chosen automatically
         self.filter_follows_rate = True   # each band's analog filter is filter_for() its sample rate
@@ -303,6 +311,7 @@ class Controller:
                   'bands': {str(b): c.as_dict() for b, c in self.bands.items()},
                   'bands_ready': self.bands_ready, 'packing': self.packing, 'link_mbps': self.link_mbps,
                   'second_mbps': self.second_mbps, 'interfaces': self.interfaces, 'needs': self.needs,
+                  'ports_sent': self.ports_sent,
                   'bands_up': list(self.bands_up), 'mt7975': self.mt7975,
                   'channels': self.channels, 'gain_was_agc': self.gain_was_agc,
                   'packing_manual': self.packing_manual, 'filter_follows_rate': self.filter_follows_rate,
@@ -383,6 +392,9 @@ class Controller:
         self.interfaces = list(ports) if self.packing and isinstance(ports, list) and len(ports) <= 2 and \
             all(isinstance(p, str) for p in ports) else []
         self.needs = 1 if record.get('needs') == 1 else max(1, len(self.interfaces))
+        sent = record.get('ports_sent')
+        self.ports_sent = {p: n for p, n in sent.items() if p in self.interfaces and isinstance(n, int)
+                           and not isinstance(n, bool)} if isinstance(sent, dict) else {}
         manual = record.get('packing_manual')
         self.packing_manual = manual if manual in PACKINGS and self.packing else None
         self.filter_follows_rate = bool(record.get('filter_follows_rate', True))
@@ -1208,9 +1220,11 @@ class Controller:
         self._announce(channels)
         self.stream.install_own(self._wm(), packing, channels)
         paced, paced_second = self._export_paced(export, second, packing, rate)
+        ports = [export.interface] + ([second.interface] if second else [])
+        self.ports_sent = self.stream.port_frames(ports)      # before the stream's first frame
         self.stream.launch(paced, route.dst_mac, packing, mtu, paced_second)
         self.packing, self.packing_manual, self.channels = packing, manual, channels
-        self.interfaces = [export.interface] + ([second.interface] if second else [])
+        self.interfaces = ports
         self.needs = needs if second else 1
         self._save()
         try:
@@ -1376,7 +1390,7 @@ class Controller:
         except StreamError as exc:
             self._log('error', str(exc))
             self.packing = self.packing_manual = None
-            self.interfaces, self.needs = [], 1
+            self.interfaces, self.needs, self.ports_sent = [], 1, {}
             self._save()
 
     def _stop(self):
@@ -1384,6 +1398,7 @@ class Controller:
             return None
         self.stream.signal_stop()
         self.stream.wait_finished()
+        ports, ports_before = list(self.interfaces), dict(self.ports_sent)
         result = self._finish_stream()
         level = 'info' if result.ok else 'warn'
         self._log(level, f'stream {result.text}: {result.chunks} chunks in {result.seconds} s')
@@ -1413,7 +1428,37 @@ class Controller:
                       f'the radio reduced its chunks under shifts {split.get("shift_lowest")} to '
                       f'{split.get("shift_highest")} ({split.get("shift_writes", 0)} changes, '
                       f'{split.get("shift_errors", 0)} failed); the driver exported {exported.get("slices", 0)} of them')
+        self._say_ports_short(ports, ports_before, exported.get('slices', 0) + sent.get('datagrams', 0))
         return result
+
+    def _say_ports_short(self, ports, before, handed):
+        """Says so where the stream's ports sent fewer frames than they were handed: `handed`
+        datagrams by the driver's export and the unit's senders together, each one frame, against
+        what each port's own counter gained since `before` (stream.port_frames at the start).
+
+        Nothing else counts these. A port whose far end holds it back with pause frames sends
+        less than it is given; the SoC's packet switch then drops the rest after the driver's
+        queue, so the export sees nothing refused and the port's tx_dropped does not move
+        [measured on a W1700K2, 2026-12-22: 320 Msps half by two ports into adapters that took 8.1
+        of its 9.7 Gbit/s: 16 % of the datagrams, counted nowhere]. A link that drops out for a
+        moment does the same. The ports' counts take in what else they sent (the control
+        connection's frames), so what is said is at least what was lost, and a loss smaller than
+        that traffic is not seen."""
+        if not handed or not ports or set(before) != set(ports):
+            return
+        after = self.stream.port_frames(ports)
+        if set(after) != set(ports) or any(after[p] < before[p] for p in ports):
+            return
+        each = {p: after[p] - before[p] for p in ports}
+        short = handed - sum(each.values())
+        if short <= max(PORTS_SHORT_FRAMES, handed * PORTS_SHORT_SHARE):
+            return
+        by_port = ' and '.join(f'{p} sent {n}' for p, n in each.items())
+        self._log('warn', f'{short} of the {handed} datagrams handed to the unit\'s '
+                          f'{"ports" if len(ports) > 1 else "port"} did not leave it '
+                          f'({100 * short / handed:.3g} %): {by_port} frames. Nothing else counts them: '
+                          'they were dropped inside the unit after the driver\'s queue, as when the far end '
+                          'holds a port back with pause frames or a link drops out')
 
     def _finish_stream(self):
         packing = self.packing
@@ -1423,7 +1468,7 @@ class Controller:
             self._log('warn', f'stream clean-up: {exc}')
             result = Result(0, 0, 0.0, False, None)
         self.packing = self.packing_manual = None
-        self.interfaces, self.needs = [], 1
+        self.interfaces, self.needs, self.ports_sent = [], 1, {}
         self._save()
         return result
 

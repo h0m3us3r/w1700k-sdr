@@ -298,6 +298,22 @@ class Stream:
         speed = int(fields[2]) if len(fields) > 2 and fields[2].isdigit() and int(fields[2]) > 0 else None
         return speed, int(fields[0])
 
+    def port_frames(self, interfaces):
+        """How many frames each of the unit's ports has sent since it started, by the port's own
+        count (the hardware's, as the kernel reads it): {interface: frames}. A port whose count
+        cannot be read is left out."""
+        if not interfaces:
+            return {}
+        names = ' '.join(shlex.quote(name) for name in interfaces)
+        text = self.unit.run(f'for p in {names}; do echo "$p $(cat /sys/class/net/$p/statistics/tx_packets '
+                             '2>/dev/null)"; done').stdout.decode(errors='replace')
+        frames = {}
+        for line in text.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[0] in interfaces and fields[1].isdigit():
+                frames[fields[0]] = int(fields[1])
+        return frames
+
     def check_mtu(self, interface, mtu, packing, piece=None):
         """A datagram carries a whole slice (8 KiB raw: a jumbo MTU, 9216 provisioned) unless
         export.piece splits them."""
