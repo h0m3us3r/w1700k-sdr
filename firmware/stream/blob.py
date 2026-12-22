@@ -11,11 +11,17 @@ One producer and one packer serve every packing schedule; a stream's STREAM comm
 one it runs (radio/radio_cmd.h RADIO_PACKING_*, in PACKINGS' order). Over each PERIOD chunks:
 - raw: no packing; every 8 KiB chunk is published as captured (up to 160 Msps of 14-bit IQ on
   one 10 GbE link).
-- half: the WM packs 8 chunks and the WA 8 of every 32 to 28 bits (7168 bytes): 50% packed,
-  so 320 Msps fits one 10 GbE link.
+- half: every other chunk packed to 28 bits (7168 bytes), 16 of every 32: 50% packed, so 320 Msps
+  fits one 10 GbE link. The WA packs 9 of the 16 and the WM 7, not 8 each. The WM also publishes
+  every chunk and runs the control programs, and at 8 each a pack took it 15,100 to 15,500 of the
+  18,432 cycles four chunks last: a retune sent while it streamed overran the stream in 2 rounds
+  of 4, and a few instructions more in its loop overran it at every start. At 9 and 7 a pack
+  takes the WM 15,900 of 21,065 cycles and the WA 13,300 of 16,384 (81 % busy), and four retunes
+  and two gain changes left the stream running in 4 rounds of 4. [measured on a W1700K,
+  2026-12-22]
 - full: the WM packs 16 and the WA 16 of every 32, every chunk: 7/8 of the bytes, lossless, for
   links slower than the samples (160 Msps in 4.5 Gbit/s). Each packer then packs as many chunks
-  a second as in half at twice the sample rate, so it carries up to 160 Msps: there, with both
+  a second as 8 of every 32 are at twice the sample rate, so it carries up to 160 Msps: there, with both
   reading the capture ring all the time, a chunk takes either 11.4k cycles and each is 62 % busy.
 - split: 20 of every 32 reduced to 14 bits (reduce14.S), 12 left raw for the SoC: 320 Msps on
   5 Gbit/s. The WM takes 9 of the 20 and the WA 11, not 10 each. The WM also publishes every
@@ -67,7 +73,7 @@ class Packing:
 
 PERIOD = 32
 RAW = Packing('raw', 0, 0)
-HALF = Packing('half', 8, 8)
+HALF = Packing('half', 9, 7)
 FULL = Packing('full', 16, 16)
 SPLIT = Packing('split', 11, 9, True)
 SPLIT16 = Packing('split16', 12, 10, 2)

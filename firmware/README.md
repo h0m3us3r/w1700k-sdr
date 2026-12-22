@@ -120,7 +120,7 @@ such a revision and at that radio's risk.
   so 320 Msps fits one 10 GbE link; the producer raises the WA through a soft-interrupt slot.
 - `layout.h`: every fixed address and protocol word; `blob.py`: the compile/link recipe and the
   packing schedules, a table in both images that the STREAM command indexes, over a period of
-  32 chunks (raw; half = WM 8 + WA 8, for 320 Msps; full = WM 16 + WA 16, every chunk, up to
+  32 chunks (raw; half = WM 7 + WA 9, for 320 Msps; full = WM 16 + WA 16, every chunk, up to
   160 Msps, where each packer is 62 % busy; split = WM 9 + WA 11 reduced to 14 bits, see below;
   split16 = WM 10 + WA 12 reduced to 16).
 - `reduce14.S`: the split schedule's kernel. A 320 Msps stream on a link too slow for half

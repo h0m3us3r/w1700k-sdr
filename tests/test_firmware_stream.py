@@ -49,7 +49,11 @@ class Table(unittest.TestCase):
                     allowed = 1 if packing.wa == packing.wm else 3 if packing is blob.SPLIT16 else 2
                     self.assertLessEqual(max(gaps) - min(gaps), allowed, f'{packing.name}: spread as evenly as it goes')
         self.assertEqual(blob.schedule(blob.RAW)[:2], (0, 0))
-        self.assertEqual(blob.schedule(blob.HALF)[:2], (0x44444444, 0x11111111), 'half is what it always was')
+        wa_mask, wm_mask, _ = blob.schedule(blob.HALF)
+        # Which chunks are packed is what the SoC and the host go by: every other one, as always.
+        self.assertEqual(wa_mask | wm_mask, 0x55555555, 'half packs every other chunk')
+        self.assertEqual((wa_mask, wm_mask), (0x51114444, 0x04441111), 'half: 9 chunks of 32 for the WA, 7 for the WM')
+        self.assertEqual((blob.HALF.wa, blob.HALF.wm), (9, 7), 'the WM has the stream to publish and control to run besides')
         wa_mask, wm_mask, _ = blob.schedule(blob.FULL)
         self.assertEqual(wa_mask | wm_mask, (1 << blob.PERIOD) - 1, 'full packs every chunk')
         self.assertEqual((wa_mask, wm_mask), (0xAAAAAAAA, 0x55555555), 'the packers alternate')
