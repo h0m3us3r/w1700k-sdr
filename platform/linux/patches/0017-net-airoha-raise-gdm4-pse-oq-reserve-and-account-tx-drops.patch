@@ -1,0 +1,218 @@
+SPDX-License-Identifier: GPL-2.0-only
+Subject: [PATCH] net: airoha: raise GDM4 PSE reserve and account TX drops
+
+Under sustained 802.3x PAUSE bursts at 10 GbE with 8250 B IQ frames:
+
+- airoha_fe_pse_ports_init() shrank GDM4's (eth2) PSE output queue reserve
+  from the hardware default (128 pages, kept on GDM2/eth1 queues 0..5) down
+  to 64 pages. On AN7581 hardware one 8250 B frame occupies 33 PSE pages
+  (256 B/page), so 64 pages holds only about two frames and dropped 653 to
+  1695 frames per 60 s run under pause bursts where GDM2 did not. Raising
+  GDM4's two queues to 256 pages (~7 frames each, +384 of 16384 PSE pages)
+  eliminated the eth2 drops (0 drops across 8.3M frames / 39k pause frames).
+- airoha_qdma_tx_napi_poll() reclaimed descriptors marked with
+  QDMA_DESC_DROP_MASK without incrementing tx_dropped, and
+  airoha_dev_get_stats64() omitted netdev->stats.tx_dropped. Account both in
+  rtnl_link_stats64.tx_dropped.
+- Expose gdm_tx_drops, qdma_tx_drops, and pse_cdm_drops (PSE port drop
+  counters at PSE_BASE + 0x20 + 4*port: CDM1 for QDMA0, CDM2 for QDMA1)
+  through ethtool -S so PSE drops are visible without double-counting shared
+  QDMA0 drops across eth0 and eth2.
+
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.c b/drivers/net/ethernet/airoha/airoha_eth.c
+index 3e930a4..68d2441 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -21,6 +21,8 @@
+ #include "airoha_regs.h"
+ #include "airoha_eth.h"
+ 
++static const struct net_device_ops airoha_netdev_ops;
++
+ u32 airoha_rr(void __iomem *base, u32 offset)
+ {
+ 	return readl(base + offset);
+@@ -399,10 +401,13 @@ static void airoha_fe_pse_ports_init(struct airoha_eth *eth)
+ 							 q, 0);
+ 		}
+ 	}
+-	/* GDM4 */
++	/* GDM4: room for seven 8 KiB frames in each queue (256 pages; one
++	 * 8250 B frame takes 33 pages). With 64 pages (~2 frames) the port
++	 * dropped under pause where GDM2 (128-page default) did not.
++	 */
+ 	for (q = 0; q < pse_port_num_queues[FE_PSE_PORT_GDM4]; q++)
+ 		airoha_fe_set_pse_oq_rsv(eth, FE_PSE_PORT_GDM4, q,
+-					 PSE_QUEUE_RSV_PAGES);
++					 PSE_GDM4_RSV_PAGES);
+ 	/* CDM5 */
+ 	for (q = 0; q < pse_port_num_queues[FE_PSE_PORT_CDM5]; q++)
+ 		airoha_fe_set_pse_oq_rsv(eth, FE_PSE_PORT_CDM5, q,
+@@ -1253,6 +1258,14 @@ static int airoha_qdma_tx_napi_poll(struct napi_struct *napi, int budget)
+ 		if (skb) {
+ 			struct netdev_queue *txq;
+ 
++			if (unlikely(desc_ctrl & QDMA_DESC_DROP_MASK) &&
++			    skb->dev->netdev_ops == &airoha_netdev_ops) {
++				struct airoha_gdm_dev *dev =
++					netdev_priv(skb->dev);
++
++				atomic64_inc(&dev->qdma_tx_drops);
++			}
++
+ 			txq = skb_get_tx_queue(skb->dev, skb);
+ 			netdev_tx_completed_queue(txq, 1, skb->len);
+ 			dev_kfree_skb_any(skb);
+@@ -1726,14 +1739,36 @@ static int airoha_qdma_init_irq_banks(struct platform_device *pdev,
+ 	return 0;
+ }
+ 
++static u64 airoha_qdma_get_pse_drops(struct airoha_qdma *qdma)
++{
++	struct airoha_eth *eth = qdma->eth;
++	int id = qdma - &eth->qdma[0];
++	u32 cdm_port = id ? FE_PSE_PORT_CDM2 : FE_PSE_PORT_CDM1;
++	u32 cur;
++	u64 drops;
++
++	spin_lock(&qdma->pse_drop_lock);
++	cur = airoha_fe_rr(eth, REG_PSE_PORT_DROP_CNT(cdm_port));
++	qdma->pse_drops += (u32)(cur - qdma->pse_drop_last);
++	qdma->pse_drop_last = cur;
++	drops = qdma->pse_drops;
++	spin_unlock(&qdma->pse_drop_lock);
++
++	return drops;
++}
++
+ static int airoha_qdma_init(struct platform_device *pdev,
+ 			    struct airoha_eth *eth,
+ 			    struct airoha_qdma *qdma)
+ {
+ 	int err, id = qdma - &eth->qdma[0];
++	u32 cdm_port = id ? FE_PSE_PORT_CDM2 : FE_PSE_PORT_CDM1;
+ 	const char *res;
+ 
+ 	qdma->eth = eth;
++	spin_lock_init(&qdma->pse_drop_lock);
++	qdma->pse_drop_last = airoha_fe_rr(eth,
++					   REG_PSE_PORT_DROP_CNT(cdm_port));
+ 	res = devm_kasprintf(eth->dev, GFP_KERNEL, "qdma%d", id);
+ 	if (!res)
+ 		return -ENOMEM;
+@@ -2442,6 +2477,8 @@ static void airoha_dev_get_stats64(struct net_device *netdev,
+ 		storage->rx_crc_errors = dev->stats.rx_crc_error;
+ 		storage->rx_over_errors = dev->stats.rx_over_errors;
+ 	} while (u64_stats_fetch_retry(&dev->stats.syncp, start));
++	storage->tx_dropped += atomic64_read(&dev->qdma_tx_drops) +
++			       READ_ONCE(netdev->stats.tx_dropped);
+ }
+ 
+ static int airoha_dev_change_mtu(struct net_device *netdev, int mtu)
+@@ -2796,6 +2833,51 @@ airoha_ethtool_set_link_ksettings(struct net_device *netdev,
+ 	return phylink_ethtool_ksettings_set(dev->phylink, cmd);
+ }
+ 
++static const char airoha_ethtool_stats_keys[][ETH_GSTRING_LEN] = {
++	"gdm_tx_drops",
++	"qdma_tx_drops",
++	"pse_cdm_drops",
++};
++
++static int airoha_ethtool_get_sset_count(struct net_device *netdev, int sset)
++{
++	switch (sset) {
++	case ETH_SS_STATS:
++		return ARRAY_SIZE(airoha_ethtool_stats_keys);
++	default:
++		return -EOPNOTSUPP;
++	}
++}
++
++static void airoha_ethtool_get_strings(struct net_device *netdev, u32 sset,
++				       u8 *data)
++{
++	if (sset != ETH_SS_STATS)
++		return;
++
++	memcpy(data, airoha_ethtool_stats_keys,
++	       sizeof(airoha_ethtool_stats_keys));
++}
++
++static void airoha_ethtool_get_stats(struct net_device *netdev,
++				     struct ethtool_stats *stats, u64 *data)
++{
++	struct airoha_gdm_dev *dev = netdev_priv(netdev);
++	struct airoha_qdma *qdma = airoha_qdma_deref(dev);
++	unsigned int start;
++	u64 gdm_tx_drops;
++
++	airoha_update_hw_stats(dev);
++	do {
++		start = u64_stats_fetch_begin(&dev->stats.syncp);
++		gdm_tx_drops = dev->stats.tx_drops;
++	} while (u64_stats_fetch_retry(&dev->stats.syncp, start));
++
++	data[0] = gdm_tx_drops;
++	data[1] = atomic64_read(&dev->qdma_tx_drops);
++	data[2] = qdma ? airoha_qdma_get_pse_drops(qdma) : 0;
++}
++
+ static int airoha_qdma_set_chan_tx_sched(struct net_device *netdev,
+ 					 int channel, enum tx_sched_mode mode,
+ 					 const u16 *weights, u8 n_weights)
+@@ -3638,6 +3720,9 @@ static const struct ethtool_ops airoha_ethtool_ops = {
+ 	.get_drvinfo		= airoha_ethtool_get_drvinfo,
+ 	.get_eth_mac_stats      = airoha_ethtool_get_mac_stats,
+ 	.get_rmon_stats		= airoha_ethtool_get_rmon_stats,
++	.get_strings		= airoha_ethtool_get_strings,
++	.get_ethtool_stats	= airoha_ethtool_get_stats,
++	.get_sset_count		= airoha_ethtool_get_sset_count,
+ 	.get_link_ksettings	= airoha_ethtool_get_link_ksettings,
+ 	.set_link_ksettings	= airoha_ethtool_set_link_ksettings,
+ 	.get_link		= ethtool_op_get_link,
+diff --git a/drivers/net/ethernet/airoha/airoha_eth.h b/drivers/net/ethernet/airoha/airoha_eth.h
+index b62712d..ffcf095 100644
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -60,6 +60,7 @@
+ 
+ #define PSE_RSV_PAGES			128
+ #define PSE_QUEUE_RSV_PAGES		64
++#define PSE_GDM4_RSV_PAGES		256
+ 
+ #define QDMA_METER_IDX(_n)		((_n) & 0xff)
+ #define QDMA_METER_GROUP(_n)		(((_n) >> 8) & 0x3)
+@@ -548,6 +549,11 @@ struct airoha_qdma {
+ 	struct airoha_queue q_rx[AIROHA_NUM_RX_RING];
+ 
+ 	DECLARE_BITMAP(qos_channel_map, AIROHA_NUM_QOS_CHANNELS);
++
++	/* protect PSE CDM drop counter accumulation */
++	spinlock_t pse_drop_lock;
++	u32 pse_drop_last;
++	u64 pse_drops;
+ };
+ 
+ enum airoha_priv_flags {
+@@ -569,6 +575,7 @@ struct airoha_gdm_dev {
+ 	int nbq;
+ 
+ 	struct airoha_hw_stats stats;
++	atomic64_t qdma_tx_drops;
+ 
+ 	struct phylink *phylink;
+ 	struct phylink_config phylink_config;
+diff --git a/drivers/net/ethernet/airoha/airoha_regs.h b/drivers/net/ethernet/airoha/airoha_regs.h
+index 50a65bf..f205d8e 100644
+--- a/drivers/net/ethernet/airoha/airoha_regs.h
++++ b/drivers/net/ethernet/airoha/airoha_regs.h
+@@ -99,6 +99,8 @@
+ #define PSE_IQ_RES2_P5_MASK		GENMASK(15, 8)
+ #define PSE_IQ_RES2_P4_MASK		GENMASK(7, 0)
+ 
++#define REG_PSE_PORT_DROP_CNT(_n)	(PSE_BASE + 0x20 + ((_n) << 2))
++
+ #define REG_FE_VIP_EN(_n)		(0x0300 + ((_n) << 3))
+ #define PATN_FCPU_EN_MASK		BIT(7)
+ #define PATN_SWP_EN_MASK		BIT(6)
