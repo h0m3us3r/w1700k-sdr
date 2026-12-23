@@ -199,11 +199,10 @@ analog filter. Defaults, all set by every load:
   what each port sent. Nothing else counts these: a far end that holds a port back with pause
   frames makes the SoC's packet switch drop what the port cannot send, after the driver's queue,
   so the export sees nothing refused and the port's `tx_dropped` does not move [measured on a
-  W1700K2, 2026-12-22: 320 Msps `half` by two ports into two USB adapters that together took 8.1
-  of its 9.7 Gbit/s lost 16 % of its datagrams this way, and `split16` by `eth2` alone 0.03 %
-  until kernel patch 0017 gave that port more of the packet switch: `platform/README.md`, "A far
-  end that holds a port back"]. The ports' counts take in the control connection's frames, so
-  the figure is at least what was lost.
+  W1700K2, 2026-12-22 and 12-23: 320 Msps `half` by two ports into two USB adapters that together
+  took 8.1 of its 9.7 Gbit/s lost 16 % of its datagrams this way, and `split16` by `eth2` alone up
+  to 0.07 %: `platform/README.md`, "A far end that holds a port back"]. The ports' counts take in
+  the control connection's frames, so the figure is at least what was lost.
 - Nothing transmits: our firmware runs no transmit calibration and keeps the MAC's transmit
   path disabled.
 
