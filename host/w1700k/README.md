@@ -193,6 +193,16 @@ analog filter. Defaults, all set by every load:
   a start is refused if that interface's MTU is below the stream's largest packet, since an
   interface drops what is larger without a word (a USB adapter plugged in again is back at
   1500). `sudo init/host/link keep IFACE 10.77.0.10/24 9216` sets it for good.
+- A stop compares what the stream's ports were handed with what they sent: the datagrams of the
+  driver's export and of the unit's senders against each port's own frame count before and after.
+  Where the ports sent fewer by more than 1 in 10,000 it says how many did not leave the unit and
+  what each port sent. Nothing else counts these: a far end that holds a port back with pause
+  frames makes the SoC's packet switch drop what the port cannot send, after the driver's queue,
+  so the export sees nothing refused and the port's `tx_dropped` does not move [measured on a
+  W1700K2, 2026-12-22 and 12-23: 320 Msps `half` by two ports into two USB adapters that together
+  took 8.1 of its 9.7 Gbit/s lost 16 % of its datagrams this way, and `split16` by `eth2` alone up
+  to 0.07 %: `platform/README.md`, "A far end that holds a port back"]. The ports' counts take in
+  the control connection's frames, so the figure is at least what was lost.
 - Nothing transmits: our firmware runs no transmit calibration and keeps the MAC's transmit
   path disabled.
 

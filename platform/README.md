@@ -189,6 +189,71 @@ included (PHY 8 is `eth1`'s, PHY 5 `eth2`'s; extension register `0x801e`, read
 through `0xa436`/`0xa438` in MMD 31, is `0x2215` with the patch and `0x0015`
 without).
 
+## A far end that holds a port back
+
+A link partner that cannot take what a 10 GbE port sends holds it back with
+pause frames (IEEE 802.3x), and the port's MAC obeys. The stream's datagrams
+then wait in the SoC's packet switch (the PSE), which has 16,384 pages for all
+ports; past its thresholds it drops what arrives, after the driver's queue, so
+the driver is refused nothing. Two of our kernel patches make that visible and
+a setting, and `w1700k`'s stop says what the ports did not send
+(`host/w1700k/README.md`). Neither stops the drops.
+
+- **0017, `eth2`'s share of the packet switch, and its drops counted.** The
+  driver gave each queue of `eth2`'s port (GDM4) 64 pages of its own, one page
+  short of two of the stream's 8 KiB frames (one takes 33 pages [measured: the
+  free-page count falls by 33 and 65 as a stream runs]); `eth2` gets 256. That
+  does not stop `eth2`'s drops, and what else it does is not settled (below).
+  The packet switch's own drop counters for the two paths to the ports (CDM1
+  for `eth0` and `eth2`, CDM2 for `eth1`) are read out as `pse_cdm_drops` in
+  `ethtool -S`, beside `gdm_tx_drops` and `qdma_tx_drops`; a frame the
+  hardware marks dropped in the driver's ring is counted in `tx_dropped`.
+- **0018, pause is a setting.** The PCS driver switched the MAC's flow control
+  on in both directions whatever the link had agreed. It follows the link now,
+  and `ethtool -a` and `ethtool -A` read and set it (`ethtool -A eth2 autoneg
+  off rx off tx off` makes the port ignore pause frames: what the far end
+  cannot take is then lost there, not here).
+
+Measured on a W1700K2 whose two 10 GbE ports are cabled to two RTL8159 USB
+adapters that share one 10 Gbit/s USB link, 10GBASE-T on both
+[2026-12-22 and 12-23]:
+
+| | unpatched kernel | with 0017 and 0018 |
+| --- | --- | --- |
+| 320 Msps `split16` by `eth2` alone (5.4 Gbit/s), a minute a run, 240 to 850 pause frames a second | 0, 97, 737 and 1,614 frames dropped in the packet switch, counted nowhere | 0 to 5,133 in nine runs (0, 0, 1, 189, 276, 2,101, 2,209, 2,451, 5,133): as before, each counted in `pse_cdm_drops` |
+| 320 Msps `half` by both ports (9.7 Gbit/s offered, the adapters take 8.1), 34,000 and 42,000 pause frames a second on the two | 16 % of the datagrams dropped in the packet switch, every counter the kernel shows at zero | the same 16 %, counted in `pse_cdm_drops` (494,835 of 3,036,332 in 19 s) |
+| `ethtool -A eth2 autoneg off rx off tx off`, then `on` | not supported | the MAC's two flow-control bits clear, and set again |
+| `eth2` alone as in the first row, the port told to ignore pause frames | | none dropped in the unit in three runs; the adapter missed 7,351 to 11,880 of about 8.26 million |
+
+What makes `eth2` drop where `eth1` does not is not found. `eth1` alone, as in
+the first row and under 130 to 470 pause frames a second, dropped none in
+twelve runs. The drops stay with the unit's `eth2` when the two adapters are
+exchanged between the ports (four runs of each port each way: `eth2` 697 to
+5,515, `eth1` none). It takes the pause frames: with the port ignoring them the
+unit dropped nothing in six runs (three on each of the two kernels below), and
+the adapter missed 0.05 to 0.17 % instead, where the unit loses 0 to 0.07 %
+when it obeys them. It is not the
+packet switch running out of pages, which `eth1` shares.
+
+The larger reserve does not stop it. The same kernel built with the driver's
+64 pages was flashed between runs on the same unit and cabling: 0 to 5,515
+frames dropped a minute in sixteen runs with 64 pages (the unpatched kernel's
+four among them), 0 to 5,133 in nine with 256, no difference shown (an exact
+rank test: p = 0.39; the later 64-page runs had no 256-page run in the same
+hour). What it may do was seen once on each kernel: with `eth2` alone offered
+9.7 Gbit/s and dropping 19 % of it, and the unit pinged every 10 ms on `eth1`,
+on `eth2` and on its management port, no ping was lost on any of them with 256
+pages (on `eth2`, 1,398 of 1,398 answered in the 14 s of load), and with 64
+pages `eth2` lost 242 of 1,367 while the other two lost none. One run each, a
+day apart: a lead, not yet a result.
+
+What the patches do not do is make the packet switch push back on the driver.
+Marking every frame no-drop and taking the ring's own drop off was tried on
+the same unit: the packet switch dropped as much as before, the driver was
+still refused nothing, completions were held up, and two of three 320 Msps
+`half` streams by two ports ended in an overrun after six seconds. It is not
+in the tree.
+
 ### Updating the root without a console
 
 Linux cannot write `system`, and that stays so. To replace the root over the
