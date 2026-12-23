@@ -129,7 +129,7 @@ class Service(unittest.TestCase):
             try:
                 self.shm = Shm(self.name)
                 break
-            except (OSError, AssertionError):
+            except (OSError, AssertionError, ValueError):   # not there, not yet filled in, or still empty
                 if time.monotonic() > deadline or self.proc.poll() is not None:
                     raise AssertionError("w1700k-stream did not start: " + self.proc.stderr.read().decode())
                 time.sleep(0.05)
@@ -906,7 +906,13 @@ class TwoPaths(Service):
     """A stream by two of the unit's ports: two senders, from 127.0.0.2 and 127.0.0.3, to two of
     this host's addresses, the service bound to 0.0.0.0, and each completion by one of them. It is
     put in order by its sequence number whichever way it came; a path that stops costs its slices,
-    which are counted lost after the wait, and never stalls the other's."""
+    which are counted lost after the wait, and never stalls the other's.
+
+    Each test begins its run with slice 0 alone (begin). The two paths are read by a thread each,
+    and the one that reads slice 1 begins the run when the other has not yet run with slice 0: the
+    service waits 2 ms for it, and a slice 0 that comes later is counted as from before the start,
+    which leaves the run a slice short and every slot one off. Seen on hosts with no CPU to spare:
+    "published 39 of 40" once in CI, and once in 150 starts on two busy CPUs."""
     OPTIONS = ["--bind", "0.0.0.0", "--unit", "127.0.0.2", "--unit", "127.0.0.3"]
 
     def setUp(self):
@@ -925,9 +931,19 @@ class TwoPaths(Service):
         if seq % 32 == 31:
             time.sleep(0.002)  # loopback: let the receivers keep up
 
+    def begin(self):
+        """Slice 0 by the first path, and the run it begins received before anything follows it."""
+        self.send_by(0, 0, noise_words(0))
+        deadline = time.monotonic() + 10
+        while self.shm.get("received") < 1:      # refreshed every 100 ms
+            if time.monotonic() > deadline:
+                raise AssertionError("slice 0 began no run")
+            time.sleep(0.01)
+
     def test_alternate_slices_by_two_paths_come_out_as_one_stream(self):
         words = {s: noise_words(s) for s in range(1200)}
-        for s in range(1200):
+        self.begin()
+        for s in range(1, 1200):
             self.send_by(s % 2, s, words[s])
         run = self.wait_newest(1200)
         for s in (0, 1, 2, 599, 600, 1199):
@@ -937,7 +953,8 @@ class TwoPaths(Service):
                           self.shm.get("bad"), self.shm.get("late")), (1200, 0, 0, 0, 0))
 
     def test_a_path_that_stops_costs_its_slices_and_not_the_others(self):
-        for s in range(400):
+        self.begin()
+        for s in range(1, 400):
             self.send_by(s % 2, s, noise_words(s))
         for s in range(400, 2600, 2):           # the second path's cable is pulled
             self.send_by(0, s, noise_words(s))
@@ -954,7 +971,8 @@ class TwoPaths(Service):
         stranger.bind(("127.0.0.5", 0))
         for s in range(40):
             stranger.sendto(struct.pack("<IHHQ", MAGIC, 0, SLICE * 4, s) + bytes(SLICE * 4), ("127.0.0.1", self.port))
-        for s in range(40):
+        self.begin()
+        for s in range(1, 40):
             self.send_by(s % 2, s, noise_words(s))
         self.wait_newest(40)
         self.assertEqual((self.shm.get("bad"), self.shm.get("slices")), (40, 40))
