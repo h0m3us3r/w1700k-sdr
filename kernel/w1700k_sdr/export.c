@@ -220,9 +220,16 @@ static bool sdr_export_full(const struct sdr_export_path *p)
 	       atomic_read(&sdr_export_queued) >= SDR_EXPORT_NOQUEUE_INFLIGHT;
 }
 
-/* The path the next datagram leaves by, NULL for none now. One path is the one port, as ever:
- * none while its queue is full. Of two, the pick of those whose port is up with its link and
- * whose queue is not full (export-paths.c); `floor` is for sdr_paths_used.
+/* A port takes a datagram now: it is up with its link, and its queue is not full. */
+static bool sdr_export_usable(const struct sdr_export_path *p)
+{
+	return netif_running(p->dev) && netif_carrier_ok(p->dev) && !sdr_export_full(p);
+}
+
+/* The path the next datagram leaves by, NULL for none now. One path is the one port: none
+ * while it cannot take one (without its link it would drop every datagram built for it, and
+ * an export that waits for the link builds them for as long as the link is away). Of two, the
+ * pick of those that can (export-paths.c); `floor` is for sdr_paths_used.
  */
 static struct sdr_export_path *sdr_export_path_for(struct sdr_export *x, u64 now, u64 *floor)
 {
@@ -230,13 +237,10 @@ static struct sdr_export_path *sdr_export_path_for(struct sdr_export *x, u64 now
 	int pick;
 
 	if (x->paths == 1)
-		return sdr_export_full(&x->path[0]) ? NULL : &x->path[0];
-	for (p = 0; p < x->paths; p++) {
-		const struct sdr_export_path *q = &x->path[p];
-
-		if (netif_running(q->dev) && netif_carrier_ok(q->dev) && !sdr_export_full(q))
+		return sdr_export_usable(&x->path[0]) ? &x->path[0] : NULL;
+	for (p = 0; p < x->paths; p++)
+		if (sdr_export_usable(&x->path[p]))
 			usable |= 1U << p;
-	}
 	pick = sdr_paths_pick(x->rate, x->paths, usable, now, floor);
 	return pick < 0 ? NULL : &x->path[pick];
 }
@@ -325,9 +329,10 @@ static struct sk_buff *sdr_export_skb(struct sdr_export *x, struct sdr_export_pa
 }
 
 /* Send what the devices accept of the completions below `completed`. Never
- * blocks; 0, or -ENOBUFS once the oldest unsent slice may be rewritten.
+ * blocks. Once the oldest unsent slice may be rewritten it passes over what it
+ * has missed and goes on.
  */
-static int sdr_export_pump(struct sdr_export *x, u64 completed)
+static void sdr_export_pump(struct sdr_export *x, u64 completed)
 {
 	struct sdr_export_path *p;
 	struct sk_buff *skb;
@@ -338,13 +343,14 @@ static int sdr_export_pump(struct sdr_export *x, u64 completed)
 	while (x->next < completed) {
 		lag = completed - x->next;
 		if (lag > x->safe) {
-			if (!(x->flags & W1700K_SDR_EXPORT_SHORT) && x->paths == 1)
-				return -ENOBUFS;
-			/* Beside senders that carry on, giving up would cost the rest of
-			 * the stream its short completions (seen: one stall of 0.8 s, and
-			 * 62 % of every slice after it missing). By two ports, one whose
-			 * link went would cost the rest of the stream. Pass over what the
-			 * device may be rewriting, count it, and go on from the newest.
+			/* Giving up would cost the rest of the stream. Beside senders
+			 * that carry on, its short completions (seen: one stall of 0.8 s,
+			 * and 62 % of every slice after it missing). By two ports, one
+			 * whose link went. By one port, everything after a far end that
+			 * stalled for longer than the ring holds, 1.7 s at 160 Msps (seen:
+			 * a busy host, and nothing sent for the 33 s the stream ran on).
+			 * Pass over what the device may be rewriting, count it, and go on
+			 * from the newest.
 			 */
 			x->skipped += lag - SDR_EXPORT_RESUME;
 			x->next = completed - SDR_EXPORT_RESUME;
@@ -365,10 +371,10 @@ static int sdr_export_pump(struct sdr_export *x, u64 completed)
 			now = ktime_get_ns();
 		p = sdr_export_path_for(x, now, &floor);
 		if (!p)
-			return 0;
+			return;
 		skb = sdr_export_skb(x, p, x->next, len);
 		if (!skb)
-			return 0;
+			return;
 		ret = __dev_direct_xmit(skb, p->queue);
 		if (ret != NETDEV_TX_OK) {
 			/* Busy: still ours to free. Dropped (by two ports, one
@@ -381,7 +387,7 @@ static int sdr_export_pump(struct sdr_export *x, u64 completed)
 				p->dropped++;
 			p->busy++;
 			x->busy++;
-			return 0;
+			return;
 		}
 		if (x->paths > 1)
 			sdr_paths_used(&x->rate[p - x->path], sizeof(struct w1700k_sdr_export_header) + len,
@@ -394,7 +400,6 @@ static int sdr_export_pump(struct sdr_export *x, u64 completed)
 		x->last_ns = ktime_get_ns();
 		x->next++;
 	}
-	return 0;
 }
 
 /* Busy-polls the published completion count on its own CPU. */
@@ -403,17 +408,12 @@ static int sdr_export_thread(void *arg)
 	struct sdr_export *x = arg;
 	const bool polite = x->flags & W1700K_SDR_EXPORT_SHORT;
 	u64 end, sent;
-	int ret;
 
 	while (!kthread_should_stop()) {
 		/* Slices below `completed` have been synced for the CPU. */
 		end = smp_load_acquire(x->completed);
 		sent = x->sent;
-		ret = sdr_export_pump(x, end);
-		if (ret) {
-			x->result = ret;
-			break;
-		}
+		sdr_export_pump(x, end);
 		if (smp_load_acquire(&x->stopping) &&	/* drain_until is set first */
 		    (x->next >= end || ktime_get_ns() >= READ_ONCE(x->drain_until)))
 			break;
@@ -453,7 +453,7 @@ void sdr_export_finish(struct sdr_export *x, u64 end, struct w1700k_sdr_stream_r
 {
 	unsigned int waited, p;
 	bool cut = false;
-	int result;
+	int result = 0;
 	u64 took;
 
 	if (!x->paths)
@@ -472,10 +472,9 @@ void sdr_export_finish(struct sdr_export *x, u64 end, struct w1700k_sdr_stream_r
 	}
 	kthread_stop_put(x->task);
 	x->task = NULL;
-	result = x->result;
 	if (!x->done) {
 		x->unsent = end > x->next ? end - x->next : 0;
-		result = result ? result : -ETIMEDOUT;
+		result = -ETIMEDOUT;
 	}
 	for (waited = 0; waited < SDR_EXPORT_CLOSE_MS && sdr_export_inflight(); waited++)
 		usleep_range(1000, 2000);

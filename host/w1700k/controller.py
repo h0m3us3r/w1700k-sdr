@@ -1418,7 +1418,7 @@ class Controller:
             self._log('warn', f'the driver\'s export ended with {exported.get("result")}: '
                               f'{exported.get("unsent", 0)} completions were not sent')
         elif exported.get('unsent'):
-            # beside the unit's senders it goes on after falling behind (W1700K_SDR_EXPORT_SHORT)
+            # it goes on after falling behind: a far end that stalled for longer than the ring holds
             self._log('warn', f'the driver\'s export fell behind and passed over {exported.get("unsent")} '
                               f'completions (at most {exported.get("max_lag", 0)} behind)')
         split = (result.reader or {}).get('split') or {}

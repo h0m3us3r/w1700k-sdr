@@ -215,12 +215,13 @@ DF, UDP checksum filled by the MAC:
 | n | the slice's bytes |
 
 The interface needs scatter-gather and an MTU of at least `slice_bytes + 44`
-(8236 for 8 KiB slices). The device's TX queue is the only flow control; the
-export reports `-ENOBUFS` if it falls more than `slices - slots - 64`
-completions behind. With `W1700K_SDR_EXPORT_SHORT` (beside the client's own
-senders, which carry on whatever the export does) it does not end there: it
-passes over what the device may be rewriting, resumes 256 completions behind the
-newest, and counts what it passed over in `export_unsent`.
+(8236 for 8 KiB slices). The device's TX queue is the only flow control. An
+export that falls more than `slices - slots - 64` completions behind passes over
+what the device may be rewriting, resumes 256 completions behind the newest, and
+counts what it passed over in `export_unsent`. By one port it used to end there
+with `-ENOBUFS`, and a far end that had stalled for longer than the ring holds
+(1.7 s of a 160 Msps stream in a 1 GiB ring) got nothing more of a stream that
+ran on.
 
 ### By two ports
 

@@ -154,16 +154,16 @@ struct w1700k_sdr_stream_ring {
  * Optional export: every completed slice leaves as one UDP datagram straight
  * from the ring pages (no copy; the MAC computes the UDP checksum): Ethernet,
  * IPv4 (DF), UDP, struct w1700k_sdr_export_header, then the slice's bytes.
- * The network device's queue is the only flow control; a slice the device
- * could already be rewriting ends the export with -ENOBUFS. An export by two
- * ports (EXPORT_PLAN, below) goes on instead, as a SHORT one does.
+ * The network device's queue is the only flow control. An export that falls
+ * more than slices - slots - 64 completions behind passes over what the device
+ * may be rewriting and goes on from 256 behind the newest, counting what it
+ * passed over in export_unsent: a far end that stalls costs the slices of its
+ * stall, and the stream goes on.
  *
  * W1700K_SDR_EXPORT_SHORT: only completions shorter than a slice leave this
  * way (radio-reduced chunks, events); the full ones are for a reader of the
  * mapping to send (mt7996-stream --send). The export thread then sleeps when
- * it has nothing to send rather than poll, so it needs no CPU of its own, and
- * an export that falls too far behind passes over what it missed and goes on
- * (export_unsent counts it) instead of ending with -ENOBUFS.
+ * it has nothing to send rather than poll, so it needs no CPU of its own.
  */
 #define W1700K_SDR_EXPORT_SHORT 0x1U
 #define W1700K_SDR_EXPORT_FLAGS W1700K_SDR_EXPORT_SHORT
@@ -258,11 +258,9 @@ struct w1700k_sdr_stream_rx {
  * plan). No path is let fall more than a millisecond of its link's time
  * behind the other and make it up later as a burst.
  *
- * With a plan, an export that falls more than slices - slots - 64
- * completions behind passes over what the device may be rewriting and goes
- * on from 256 behind the newest, counting what it passed over in
- * export_unsent, as a W1700K_SDR_EXPORT_SHORT export does: a path that loses
- * its link costs the slices the other cannot carry, and the stream goes on.
+ * An export by two paths that falls behind passes over what it missed as any
+ * export does (above): a path that loses its link costs the slices the other
+ * cannot carry, and the stream goes on.
  * The results are the stream's export_* totals over both paths; the kernel
  * log has a line per path at the end.
  *
@@ -276,7 +274,7 @@ struct w1700k_sdr_stream_rx {
  * the stream's own port, a port that fails the export's checks (Ethernet, up,
  * scatter-gather, the MTU for a slice) and a queue its port does not have.
  * Without a plan the export is as it always was: one port, queue 0, no rate of
- * its own, -ENOBUFS when it falls behind.
+ * its own.
  */
 #define W1700K_SDR_EXPORT_PATHS 2U
 #define W1700K_SDR_EXPORT_LINK_MAX 100000U	/* Mbit/s */
