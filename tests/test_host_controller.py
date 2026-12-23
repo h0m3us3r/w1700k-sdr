@@ -279,6 +279,24 @@ class Streaming(ControllerTest):
                       'driver\'s queue, as when the far end holds a port back with pause frames or a link drops out',
                       self.logs())
 
+    def test_a_stop_says_what_an_export_that_fell_behind_passed_over(self):
+        """A far end that stalls for longer than the ring holds costs the slices of its stall: the
+        driver's export passes over them and goes on, and the stop says how many. An export that
+        did not finish sending in the time it was given ends with a result, and the stop says that."""
+        self.loaded(0, narrow0=True)
+        self.dev.stream_counts = {'export': {'slices': 1_000_000, 'unsent': 129_473, 'max_lag': 130_944}}
+        self.dev.stream_frames = {'eth1': 1_000_000}
+        self.ctl.start()
+        self.ctl.stop()
+        self.assertIn('the driver\'s export fell behind and passed over 129473 completions (at most 130944 behind)',
+                      self.logs())
+        self.assertFalse([line for line in self.logs() if 'export ended with' in line])
+        self.events.clear()
+        self.dev.stream_counts = {'export': {'slices': 1_000_000, 'unsent': 300, 'result': -110}}
+        self.ctl.start()
+        self.ctl.stop()
+        self.assertIn('the driver\'s export ended with -110: 300 completions were not sent', self.logs())
+
     def test_a_stop_says_nothing_of_a_port_that_sent_what_it_was_handed(self):
         """The port's count takes in what else it sent, and by itself runs a little low: neither a
         port that sent more than the stream's datagrams nor one a few frames short is spoken of."""

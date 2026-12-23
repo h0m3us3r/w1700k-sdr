@@ -48,7 +48,6 @@ struct sdr_export {
 	u16 ip_id;
 	u64 drain_until, started_ns;
 	bool stopping, done;
-	int result;
 	u64 sent, busy, unsent, skipped, last_ns;
 	u32 max_lag, inflight_max;
 };
