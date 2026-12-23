@@ -3,13 +3,15 @@ Subject: [PATCH] net: airoha: raise GDM4 PSE reserve and account TX drops
 
 Under sustained 802.3x PAUSE bursts at 10 GbE with 8250 B IQ frames:
 
-- airoha_fe_pse_ports_init() shrank GDM4's (eth2) PSE output queue reserve
-  from the hardware default (128 pages, kept on GDM2/eth1 queues 0..5) down
-  to 64 pages. On AN7581 hardware one 8250 B frame occupies 33 PSE pages
-  (256 B/page), so 64 pages holds only about two frames and dropped 653 to
-  1695 frames per 60 s run under pause bursts where GDM2 did not. Raising
-  GDM4's two queues to 256 pages (~7 frames each, +384 of 16384 PSE pages)
-  eliminated the eth2 drops (0 drops across 8.3M frames / 39k pause frames).
+- airoha_fe_pse_ports_init() gives each of GDM4's (eth2) two PSE output
+  queues a reserve of 64 pages (GDM2/eth1 queues 0..5 are left as the
+  hardware has them). On AN7581 hardware one 8250 B frame occupies 33 PSE
+  pages (256 B/page), so 64 pages is one page short of two frames. Raise
+  GDM4's two queues to 256 pages (7 frames each, +384 of 16384 PSE pages).
+  This does not stop eth2's drops under pause bursts: 0 to 5515 frames per
+  60 s run in sixteen runs with 64 pages, 0 to 5133 in nine with 256, where
+  GDM2 dropped none in twelve. Whether the larger reserve spares the port's
+  other traffic while its stream is being dropped is not settled.
 - airoha_qdma_tx_napi_poll() reclaimed descriptors marked with
   QDMA_DESC_DROP_MASK without incrementing tx_dropped, and
   airoha_dev_get_stats64() omitted netdev->stats.tx_dropped. Account both in
@@ -38,8 +40,8 @@ index 3e930a4..68d2441 100644
  	}
 -	/* GDM4 */
 +	/* GDM4: room for seven 8 KiB frames in each queue (256 pages; one
-+	 * 8250 B frame takes 33 pages). With 64 pages (~2 frames) the port
-+	 * dropped under pause where GDM2 (128-page default) did not.
++	 * 8250 B frame takes 33 pages), where 64 pages is one page short of
++	 * two. The port drops under pause frames with either.
 +	 */
  	for (q = 0; q < pse_port_num_queues[FE_PSE_PORT_GDM4]; q++)
  		airoha_fe_set_pse_oq_rsv(eth, FE_PSE_PORT_GDM4, q,
