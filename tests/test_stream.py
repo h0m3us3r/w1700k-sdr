@@ -979,6 +979,36 @@ class TwoPaths(Service):
 
 
 @unittest.skipIf(build_problem(), build_problem())
+@unittest.skipIf(build_problem(), build_problem())
+class LateWait(Service):
+    """The wait for an overdue slot, where slots are also given up for being half the receive ring
+    behind (8192 slices here, so 4096)."""
+
+    def test_a_slot_given_up_half_the_ring_behind_does_not_begin_the_wait_again(self):
+        """A burst with slices missing puts the newest more than half the ring ahead of the first
+        missing one; then slices come slowly, one missing more often than the longest wait (250 ms).
+        What is published comes back to the horizon (1024 slots, and what arrives during a wait)
+        behind the newest. It stayed half the ring behind for as long as slices kept coming: every
+        slot given up for the ring's sake was followed by one that had arrived, which was taken for
+        the slot waited for, and the next missing one began a wait of its own that never ran out."""
+        payload = b"\x00" * (4 * SLICE)
+        for seq in range(6000):                                # the burst: one slice in 64 missing
+            if seq % 64 != 63:
+                self.send(seq, payload)
+            if seq % 64 == 63:
+                time.sleep(0.001)
+        behind, deadline = None, time.monotonic() + 4
+        for seq in range(6000, 6000 + 2000):                   # 500 a second, one in 20 missing
+            if seq % 20 != 19:
+                self.send(seq, payload)
+            time.sleep(0.002)
+            if seq % 100 == 99:
+                behind = seq + 1 - self.shm.position()[1]
+                if behind < 2048 or time.monotonic() > deadline:
+                    break
+        self.assertLess(behind, 2048, "published %d slots behind the newest while slices still arrive" % behind)
+
+
 class TransformPlans(unittest.TestCase):
     """The service is ready at once, on FFTW's estimated plans of the correction's transforms,
     and moves to its measured ones, which a process of their own finds and keeps between runs.

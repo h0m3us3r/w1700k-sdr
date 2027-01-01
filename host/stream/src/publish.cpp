@@ -366,6 +366,7 @@ void Publisher::schedule()
             }
             if (p.newest <= resolved + kHorizon) break;
             if (p.newest > resolved + raw_.capacity_slices() / 2) {  // too far behind to wait for
+                late_out = true;  // and not come: a slot that follows it filed is not the one the wait was for
                 ++resolved;
                 continue;
             }
